@@ -61,8 +61,7 @@ jobs:
         working-directory: dist
         run: |
           cosign sign-blob --yes \
-            --output-signature SHA256SUMS.sig \
-            --output-certificate SHA256SUMS.pem \
+            --bundle SHA256SUMS.sigstore.json \
             SHA256SUMS
 
       - name: Attest build provenance
@@ -78,8 +77,7 @@ jobs:
           files: |
             dist/routesight_*
             dist/SHA256SUMS
-            dist/SHA256SUMS.sig
-            dist/SHA256SUMS.pem
+            dist/SHA256SUMS.sigstore.json
 
   container:
     runs-on: ubuntu-24.04
@@ -109,8 +107,16 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             REVISION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=routesight
+            org.opencontainers.image.description=Network reliability monitoring platform (Control Plane, Agent, and CLI)
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
           tags: |
             ghcr.io/${{ github.repository_owner }}/routesight:${{ github.ref_name }}
+            ${{ !contains(github.ref_name, '-') && format('ghcr.io/{0}/routesight:latest', github.repository_owner) || '' }}
 
       - name: Install cosign
         uses: sigstore/cosign-installer@3454372f4339914104c8f43640e8b7be5d694695 # v3.8.2

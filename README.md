@@ -49,6 +49,14 @@ flowchart LR
 - **Go 1.27+** (matching [`go/go.mod`](./go/go.mod))
 - Optional: Docker (or Apple `container` on macOS) for the local VictoriaMetrics / VictoriaLogs / Grafana stack
 
+### Container image (GHCR)
+
+Multi-arch (`linux/amd64`, `linux/arm64`) signed container images are published to GitHub Container Registry on tagged releases:
+
+```sh
+docker pull ghcr.io/jacobcase/routesight:v0.1.0-alpha.1
+```
+
 ### Build from source
 
 ```sh

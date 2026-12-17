@@ -21,4 +21,4 @@ We will acknowledge receipt within 72 hours and coordinate a fix and disclosure 
 ## Security Architecture & Verification
 
 - Full threat model, wire formats, cryptographic constructions, mTLS/authz rules, egress controls, and privilege boundaries are documented in [`docs/security-spec.md`](./docs/security-spec.md).
-- Tagged releases publish checksums (`SHA256SUMS`), keyless Sigstore Cosign signatures (`.sig` / `.pem`), SLSA build-provenance attestations, and signed multi-arch container images on `ghcr.io`.
+- Tagged releases publish checksums (`SHA256SUMS`), keyless Sigstore Cosign bundles (`SHA256SUMS.sigstore.json`), SLSA build-provenance attestations, and signed multi-arch container images on `ghcr.io`.
