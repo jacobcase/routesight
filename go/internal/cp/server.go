@@ -41,6 +41,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
@@ -647,6 +648,14 @@ func (s *Server) startListener(lc config.APIListenerConfig) error {
 		grpc.UnaryInterceptor(ic.Unary()),
 		grpc.StreamInterceptor(ic.Stream()),
 		grpc.UnknownServiceHandler(ic.UnknownServiceHandler()),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             10 * time.Second,
+			PermitWithoutStream: true,
+		}),
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time:    30 * time.Second,
+			Timeout: 10 * time.Second,
+		}),
 		grpc.WriteBufferSize(4096),
 		grpc.ReadBufferSize(8192),
 		grpc.MaxRecvMsgSize(16*1024*1024),

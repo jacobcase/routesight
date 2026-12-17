@@ -112,6 +112,7 @@ type Node struct {
 	transport   raft.Transport
 	fsm         *fsm
 	watchCancel context.CancelFunc
+	shutdownCh  chan struct{}
 
 	mu     sync.RWMutex
 	closed bool
@@ -137,7 +138,7 @@ func NewNode(cfg Config) (*Node, error) {
 			return nil, fmt.Errorf("startup HWM violation: %w", err)
 		}
 		cfg.Health.SetSafeMode("hwm_violation", err.Error())
-		return &Node{cfg: cfg}, nil
+		return &Node{cfg: cfg, shutdownCh: make(chan struct{})}, nil
 	}
 
 	rStore, err := OpenBoltRaftStore(filepath.Join(cfg.StateDir, "raft.db"))
@@ -195,13 +196,14 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 
 	n := &Node{
-		cfg:       cfg,
-		raftCfg:   rc,
-		raft:      r,
-		raftStore: rStore,
-		snapStore: snapStore,
-		transport: trans,
-		fsm:       f,
+		cfg:        cfg,
+		raftCfg:    rc,
+		raft:       r,
+		raftStore:  rStore,
+		snapStore:  snapStore,
+		transport:  trans,
+		fsm:        f,
+		shutdownCh: make(chan struct{}),
 	}
 	n.startLeaderWatcherLocked(r)
 
@@ -412,9 +414,26 @@ func (n *Node) Apply(ctx context.Context, cmd Command) (ApplyResult, error) {
 			timeout = rem
 		}
 	}
-	f := n.raftHandle().Apply(raw, timeout)
-	if err := f.Error(); err != nil {
-		return ApplyResult{}, err
+	r := n.raftHandle()
+	if r == nil {
+		return ApplyResult{}, errors.New("raft is disabled while node is in HWM safe mode")
+	}
+	f := r.Apply(raw, timeout)
+	errCh := make(chan error, 1)
+	go func() { errCh <- f.Error() }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			return ApplyResult{}, err
+		}
+	case <-n.shutdownCh:
+		return ApplyResult{}, errors.New("raft node shut down during apply")
+	case <-ctx.Done():
+		return ApplyResult{}, ctx.Err()
+	case <-timer.C:
+		return ApplyResult{}, errors.New("raft apply timed out waiting for commit")
 	}
 	res, ok := f.Response().(ApplyResult)
 	if !ok {
@@ -565,6 +584,7 @@ func (n *Node) Shutdown() error {
 		return nil
 	}
 	n.closed = true
+	close(n.shutdownCh)
 	r := n.raft
 	wc := n.watchCancel
 	n.watchCancel = nil
