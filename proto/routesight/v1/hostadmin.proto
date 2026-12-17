@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package routesight.v1;
 
+import "routesight/v1/psk.proto";
 import "routesight/v1/shared.proto";
 
 option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
@@ -15,6 +16,7 @@ service HostAdmin {
   rpc ResetHWM(ResetHWMRequest) returns (ResetHWMResponse);
   rpc CompleteRecovery(CompleteRecoveryRequest) returns (CompleteRecoveryResponse);
   rpc InspectAudit(InspectAuditRequest) returns (InspectAuditResponse);
+  rpc InspectStore(InspectStoreRequest) returns (InspectStoreResponse);
   rpc BootstrapCluster(BootstrapClusterRequest) returns (BootstrapClusterResponse);
   rpc RecoverCluster(RecoverClusterRequest) returns (RecoverClusterResponse);
   rpc GetClusterStatus(GetClusterStatusRequest) returns (GetClusterStatusResponse);
@@ -180,4 +182,98 @@ message TakeSnapshotRequest {}
 message TakeSnapshotResponse {
   MutationReceipt receipt = 1;
   uint64 snapshot_index = 2;
+}
+
+message StoreBucketEntry {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string key = 1;
+  string value_kind = 2; // "uint64" | "string" | "yaml" | "json" | "bool" | "redacted"
+  string value_text = 3;
+  uint64 size_bytes = 4;
+  bool redacted = 5;
+}
+
+message StoreBucketView {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string name = 1;
+  bool replicated = 2;
+  uint32 key_count = 3;
+  uint64 total_bytes = 4;
+  repeated StoreBucketEntry entries = 5;
+}
+
+message StoreMetaView {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  uint64 applied_index = 1;
+  uint64 mesh_generation = 2;
+  uint64 inventory_generation = 3;
+  uint64 psk_generation = 4;
+  uint64 mutation_seq = 5;
+  uint32 feature_level = 6;
+  string cluster_epoch = 7;
+  uint32 next_agent_num_id = 8;
+  uint32 next_psk_id = 9;
+}
+
+message StoreLocalMetaView {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  uint64 hwm_generation = 1;
+  uint64 external_hwm_generation = 2;
+  uint64 external_hwm_applied_index = 3;
+  bool joining = 4;
+  bool recovery_pending = 5;
+  string state_db_path = 6;
+  uint64 state_db_size_bytes = 7;
+}
+
+message StoreAgentRegView {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string agent_id = 1;
+  uint32 sender_agent_id = 2;
+  uint32 key_epoch = 3;
+}
+
+message StoreAgentRuntimeView {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string agent_id = 1;
+  string last_seen_version_token = 2;
+  int64 last_seen_unix = 3;
+}
+
+message StoreRevocationView {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string cert_serial_hex = 1;
+  string reason = 2;
+}
+
+message InspectStoreRequest {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+}
+
+message InspectStoreResponse {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  StoreMetaView meta = 1;
+  StoreLocalMetaView local_meta = 2;
+  repeated StoreBucketView buckets = 3;
+  repeated StoreAgentRegView agent_registry = 4;
+  repeated StoreAgentRuntimeView agent_runtime = 5;
+  repeated StoreRevocationView local_revocations = 6;
+  repeated PSKMetadata psks = 7;
 }

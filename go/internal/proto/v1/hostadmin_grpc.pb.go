@@ -25,6 +25,7 @@ const (
 	HostAdmin_ResetHWM_FullMethodName            = "/routesight.v1.HostAdmin/ResetHWM"
 	HostAdmin_CompleteRecovery_FullMethodName    = "/routesight.v1.HostAdmin/CompleteRecovery"
 	HostAdmin_InspectAudit_FullMethodName        = "/routesight.v1.HostAdmin/InspectAudit"
+	HostAdmin_InspectStore_FullMethodName        = "/routesight.v1.HostAdmin/InspectStore"
 	HostAdmin_BootstrapCluster_FullMethodName    = "/routesight.v1.HostAdmin/BootstrapCluster"
 	HostAdmin_RecoverCluster_FullMethodName      = "/routesight.v1.HostAdmin/RecoverCluster"
 	HostAdmin_GetClusterStatus_FullMethodName    = "/routesight.v1.HostAdmin/GetClusterStatus"
@@ -48,6 +49,7 @@ type HostAdminClient interface {
 	ResetHWM(ctx context.Context, in *ResetHWMRequest, opts ...grpc.CallOption) (*ResetHWMResponse, error)
 	CompleteRecovery(ctx context.Context, in *CompleteRecoveryRequest, opts ...grpc.CallOption) (*CompleteRecoveryResponse, error)
 	InspectAudit(ctx context.Context, in *InspectAuditRequest, opts ...grpc.CallOption) (*InspectAuditResponse, error)
+	InspectStore(ctx context.Context, in *InspectStoreRequest, opts ...grpc.CallOption) (*InspectStoreResponse, error)
 	BootstrapCluster(ctx context.Context, in *BootstrapClusterRequest, opts ...grpc.CallOption) (*BootstrapClusterResponse, error)
 	RecoverCluster(ctx context.Context, in *RecoverClusterRequest, opts ...grpc.CallOption) (*RecoverClusterResponse, error)
 	GetClusterStatus(ctx context.Context, in *GetClusterStatusRequest, opts ...grpc.CallOption) (*GetClusterStatusResponse, error)
@@ -120,6 +122,16 @@ func (c *hostAdminClient) InspectAudit(ctx context.Context, in *InspectAuditRequ
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(InspectAuditResponse)
 	err := c.cc.Invoke(ctx, HostAdmin_InspectAudit_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostAdminClient) InspectStore(ctx context.Context, in *InspectStoreRequest, opts ...grpc.CallOption) (*InspectStoreResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InspectStoreResponse)
+	err := c.cc.Invoke(ctx, HostAdmin_InspectStore_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +231,7 @@ type HostAdminServer interface {
 	ResetHWM(context.Context, *ResetHWMRequest) (*ResetHWMResponse, error)
 	CompleteRecovery(context.Context, *CompleteRecoveryRequest) (*CompleteRecoveryResponse, error)
 	InspectAudit(context.Context, *InspectAuditRequest) (*InspectAuditResponse, error)
+	InspectStore(context.Context, *InspectStoreRequest) (*InspectStoreResponse, error)
 	BootstrapCluster(context.Context, *BootstrapClusterRequest) (*BootstrapClusterResponse, error)
 	RecoverCluster(context.Context, *RecoverClusterRequest) (*RecoverClusterResponse, error)
 	GetClusterStatus(context.Context, *GetClusterStatusRequest) (*GetClusterStatusResponse, error)
@@ -254,6 +267,9 @@ func (UnimplementedHostAdminServer) CompleteRecovery(context.Context, *CompleteR
 }
 func (UnimplementedHostAdminServer) InspectAudit(context.Context, *InspectAuditRequest) (*InspectAuditResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method InspectAudit not implemented")
+}
+func (UnimplementedHostAdminServer) InspectStore(context.Context, *InspectStoreRequest) (*InspectStoreResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InspectStore not implemented")
 }
 func (UnimplementedHostAdminServer) BootstrapCluster(context.Context, *BootstrapClusterRequest) (*BootstrapClusterResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BootstrapCluster not implemented")
@@ -404,6 +420,24 @@ func _HostAdmin_InspectAudit_Handler(srv interface{}, ctx context.Context, dec f
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(HostAdminServer).InspectAudit(ctx, req.(*InspectAuditRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostAdmin_InspectStore_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectStoreRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostAdminServer).InspectStore(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: HostAdmin_InspectStore_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostAdminServer).InspectStore(ctx, req.(*InspectStoreRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -582,6 +616,10 @@ var HostAdmin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "InspectAudit",
 			Handler:    _HostAdmin_InspectAudit_Handler,
+		},
+		{
+			MethodName: "InspectStore",
+			Handler:    _HostAdmin_InspectStore_Handler,
 		},
 		{
 			MethodName: "BootstrapCluster",

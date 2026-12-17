@@ -41,6 +41,7 @@ const (
 	ActionHostHWMReset         Action = "host.hwm_reset"
 	ActionHostRecoveryComplete Action = "host.recovery_complete"
 	ActionAuditRead            Action = "audit.read"
+	ActionStoreRead            Action = "store.read"
 	ActionAgentAdminRead       Action = "agent_admin.read"
 )
 
@@ -49,7 +50,7 @@ func (a Action) IsReadOnly() bool {
 	switch a {
 	case ActionAgentFetchConfig, ActionMeshRead, ActionInventoryRead,
 		ActionPSKRead, ActionClusterRead, ActionHostPolicyRead,
-		ActionAuditRead, ActionAgentAdminRead:
+		ActionAuditRead, ActionStoreRead, ActionAgentAdminRead:
 		return true
 	default:
 		return false
@@ -61,7 +62,7 @@ func (a Action) IsHostAdminOnly() bool {
 	switch a {
 	case ActionHostPolicyRead, ActionHostPolicyWrite, ActionHostRevoke,
 		ActionHostHWMReset, ActionHostRecoveryComplete, ActionAuditRead,
-		ActionClusterAdmin:
+		ActionStoreRead, ActionClusterAdmin:
 		return true
 	default:
 		return false
@@ -135,6 +136,7 @@ var RPCActionMap = map[string]Action{
 	"/routesight.v1.HostAdmin/ResetHWM":            ActionHostHWMReset,
 	"/routesight.v1.HostAdmin/CompleteRecovery":    ActionHostRecoveryComplete,
 	"/routesight.v1.HostAdmin/InspectAudit":        ActionAuditRead,
+	"/routesight.v1.HostAdmin/InspectStore":        ActionStoreRead,
 	"/routesight.v1.HostAdmin/BootstrapCluster":    ActionClusterAdmin,
 	"/routesight.v1.HostAdmin/RecoverCluster":      ActionClusterAdmin,
 	"/routesight.v1.HostAdmin/GetClusterStatus":    ActionClusterRead,

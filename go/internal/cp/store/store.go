@@ -862,3 +862,224 @@ func RestoreFile(backupPath, stateDir string) error {
 	}
 	return nil
 }
+
+// StoreBucketEntryInspection holds one decoded/redacted bbolt key-value entry.
+type StoreBucketEntryInspection struct {
+	Key       string
+	ValueKind string
+	ValueText string
+	SizeBytes uint64
+	Redacted  bool
+}
+
+// StoreBucketInspection summarizes one bbolt bucket.
+type StoreBucketInspection struct {
+	Name       string
+	Replicated bool
+	KeyCount   uint32
+	TotalBytes uint64
+	Entries    []StoreBucketEntryInspection
+}
+
+// StoreLocalMetaInspection captures host-local HWM and recovery flags.
+type StoreLocalMetaInspection struct {
+	HWMGeneration           uint64
+	ExternalHWMGeneration   uint64
+	ExternalHWMAppliedIndex uint64
+	Joining                 bool
+	RecoveryPending         bool
+	StateDBPath             string
+	StateDBSizeBytes        uint64
+}
+
+// StoreInspection is a complete read-only snapshot of every bucket in state.db
+// with PSK ciphertext bytes strictly redacted.
+type StoreInspection struct {
+	Meta             MetaSnapshot
+	LocalMeta        StoreLocalMetaInspection
+	Buckets          []StoreBucketInspection
+	AgentRegistry    []AgentRegRecord
+	AgentRuntime     []AgentRuntimeRecord
+	LocalRevocations map[string]string
+	PSKs             []EncryptedPSK
+}
+
+// InspectAll reads every bucket in state.db atomically for UI/operator inspection,
+// strictly redacting PSK ciphertext bytes so encrypted key material never leaves the CP.
+func (s *Store) InspectAll() (*StoreInspection, error) {
+	out := &StoreInspection{
+		LocalRevocations: make(map[string]string),
+	}
+	if fi, err := os.Stat(s.path); err == nil {
+		out.LocalMeta.StateDBSizeBytes = uint64(fi.Size())
+	}
+	out.LocalMeta.StateDBPath = s.path
+	if ext, err := s.readExternalHWM(); err == nil {
+		out.LocalMeta.ExternalHWMGeneration = ext.TotalGeneration
+		out.LocalMeta.ExternalHWMAppliedIndex = ext.AppliedIndex
+	}
+
+	type bucketSpec struct {
+		name       []byte
+		replicated bool
+	}
+	specs := []bucketSpec{
+		{BucketMeta, true},
+		{BucketConfigs, true},
+		{BucketInventorySources, true},
+		{BucketPSKs, true},
+		{BucketAgentRegistry, true},
+		{BucketAgentRuntime, false},
+		{BucketLocalRevocations, false},
+		{BucketLocalMeta, false},
+	}
+
+	err := s.View(func(tx *bolt.Tx) error {
+		mb := tx.Bucket(BucketMeta)
+		if mb != nil {
+			out.Meta.AppliedIndex = getU64(mb, KeyAppliedIndex)
+			out.Meta.MeshGen = getU64(mb, KeyMeshGen)
+			out.Meta.InventoryGen = getU64(mb, KeyInventoryGen)
+			out.Meta.PSKGen = getU64(mb, KeyPSKGen)
+			out.Meta.MutationSeq = getU64(mb, KeyMutationSeq)
+			out.Meta.FeatureLevel = uint32(getU64(mb, KeyFeatureLevel))
+			if v := mb.Get([]byte(KeyClusterEpoch)); v != nil {
+				out.Meta.ClusterEpoch = string(v)
+			}
+			out.Meta.NextAgentNumID = uint32(getU64(mb, KeyNextAgentNumID))
+			out.Meta.NextPSKID = uint32(getU64(mb, KeyNextPSKID))
+		}
+		if lb := tx.Bucket(BucketLocalMeta); lb != nil {
+			out.LocalMeta.HWMGeneration = getU64(lb, LocalKeyHWMGen)
+			if v := lb.Get([]byte(LocalKeyJoining)); len(v) > 0 && v[0] == 1 {
+				out.LocalMeta.Joining = true
+			}
+			if v := lb.Get([]byte(LocalKeyRecoveryPending)); len(v) > 0 && v[0] == 1 {
+				out.LocalMeta.RecoveryPending = true
+			}
+		}
+
+		for _, sp := range specs {
+			b := tx.Bucket(sp.name)
+			bi := StoreBucketInspection{
+				Name:       string(sp.name),
+				Replicated: sp.replicated,
+			}
+			if b != nil {
+				_ = b.ForEach(func(k, v []byte) error {
+					bi.KeyCount++
+					bi.TotalBytes += uint64(len(k) + len(v))
+					ent := StoreBucketEntryInspection{
+						Key:       string(k),
+						SizeBytes: uint64(len(v)),
+					}
+					switch string(sp.name) {
+					case string(BucketMeta):
+						if string(k) == KeyClusterEpoch {
+							ent.ValueKind = "string"
+							ent.ValueText = string(v)
+						} else if len(v) == 8 {
+							ent.ValueKind = "uint64"
+							ent.ValueText = fmt.Sprintf("%d", binary.BigEndian.Uint64(v))
+						} else {
+							ent.ValueKind = "string"
+							ent.ValueText = string(v)
+						}
+					case string(BucketLocalMeta):
+						if string(k) == LocalKeyHWMGen && len(v) == 8 {
+							ent.ValueKind = "uint64"
+							ent.ValueText = fmt.Sprintf("%d", binary.BigEndian.Uint64(v))
+						} else if len(v) == 1 {
+							ent.ValueKind = "bool"
+							ent.ValueText = fmt.Sprintf("%t", v[0] == 1)
+						} else {
+							ent.ValueKind = "string"
+							ent.ValueText = string(v)
+						}
+					case string(BucketConfigs), string(BucketInventorySources):
+						ent.ValueKind = "yaml"
+						ent.ValueText = string(v)
+					case string(BucketPSKs):
+						if len(k) == 4 {
+							ent.Key = fmt.Sprintf("psk/%d", binary.BigEndian.Uint32(k))
+						}
+						var p EncryptedPSK
+						if err := json.Unmarshal(v, &p); err == nil {
+							redactedView := map[string]any{
+								"key_id":             p.KeyID,
+								"fingerprint":        p.Fingerprint,
+								"state":              p.State,
+								"created_generation": p.CreatedGeneration,
+								"ciphertext_bytes":   len(p.Ciphertext),
+								"ciphertext":         "[REDACTED]",
+							}
+							bJSON, _ := json.MarshalIndent(redactedView, "", "  ")
+							ent.ValueKind = "redacted"
+							ent.ValueText = string(bJSON)
+							ent.Redacted = true
+							p.Ciphertext = nil
+							out.PSKs = append(out.PSKs, p)
+						} else {
+							ent.ValueKind = "redacted"
+							ent.ValueText = "[REDACTED]"
+							ent.Redacted = true
+						}
+					case string(BucketAgentRegistry):
+						ent.ValueKind = "json"
+						ent.ValueText = string(v)
+						var rec AgentRegRecord
+						if err := json.Unmarshal(v, &rec); err == nil {
+							out.AgentRegistry = append(out.AgentRegistry, rec)
+						}
+					case string(BucketAgentRuntime):
+						ent.ValueKind = "json"
+						ent.ValueText = string(v)
+						var rec AgentRuntimeRecord
+						if err := json.Unmarshal(v, &rec); err == nil {
+							out.AgentRuntime = append(out.AgentRuntime, rec)
+						}
+					case string(BucketLocalRevocations):
+						ent.ValueKind = "string"
+						ent.ValueText = string(v)
+						out.LocalRevocations[string(k)] = string(v)
+					}
+					bi.Entries = append(bi.Entries, ent)
+					return nil
+				})
+			}
+			out.Buckets = append(out.Buckets, bi)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out.PSKs, func(a, b EncryptedPSK) int {
+		if a.KeyID < b.KeyID {
+			return -1
+		}
+		if a.KeyID > b.KeyID {
+			return 1
+		}
+		return 0
+	})
+	slices.SortFunc(out.AgentRegistry, func(a, b AgentRegRecord) int {
+		if a.AgentID < b.AgentID {
+			return -1
+		}
+		if a.AgentID > b.AgentID {
+			return 1
+		}
+		return 0
+	})
+	slices.SortFunc(out.AgentRuntime, func(a, b AgentRuntimeRecord) int {
+		if a.AgentID < b.AgentID {
+			return -1
+		}
+		if a.AgentID > b.AgentID {
+			return 1
+		}
+		return 0
+	})
+	return out, nil
+}

@@ -1661,11 +1661,663 @@ func (x *TakeSnapshotResponse) GetSnapshotIndex() uint64 {
 	return 0
 }
 
+type StoreBucketEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
+	ValueKind     string                 `protobuf:"bytes,2,opt,name=value_kind,json=valueKind,proto3" json:"value_kind,omitempty"` // "uint64" | "string" | "yaml" | "json" | "bool" | "redacted"
+	ValueText     string                 `protobuf:"bytes,3,opt,name=value_text,json=valueText,proto3" json:"value_text,omitempty"`
+	SizeBytes     uint64                 `protobuf:"varint,4,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	Redacted      bool                   `protobuf:"varint,5,opt,name=redacted,proto3" json:"redacted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StoreBucketEntry) Reset() {
+	*x = StoreBucketEntry{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreBucketEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreBucketEntry) ProtoMessage() {}
+
+func (x *StoreBucketEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreBucketEntry.ProtoReflect.Descriptor instead.
+func (*StoreBucketEntry) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *StoreBucketEntry) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *StoreBucketEntry) GetValueKind() string {
+	if x != nil {
+		return x.ValueKind
+	}
+	return ""
+}
+
+func (x *StoreBucketEntry) GetValueText() string {
+	if x != nil {
+		return x.ValueText
+	}
+	return ""
+}
+
+func (x *StoreBucketEntry) GetSizeBytes() uint64 {
+	if x != nil {
+		return x.SizeBytes
+	}
+	return 0
+}
+
+func (x *StoreBucketEntry) GetRedacted() bool {
+	if x != nil {
+		return x.Redacted
+	}
+	return false
+}
+
+type StoreBucketView struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Replicated    bool                   `protobuf:"varint,2,opt,name=replicated,proto3" json:"replicated,omitempty"`
+	KeyCount      uint32                 `protobuf:"varint,3,opt,name=key_count,json=keyCount,proto3" json:"key_count,omitempty"`
+	TotalBytes    uint64                 `protobuf:"varint,4,opt,name=total_bytes,json=totalBytes,proto3" json:"total_bytes,omitempty"`
+	Entries       []*StoreBucketEntry    `protobuf:"bytes,5,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StoreBucketView) Reset() {
+	*x = StoreBucketView{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreBucketView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreBucketView) ProtoMessage() {}
+
+func (x *StoreBucketView) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreBucketView.ProtoReflect.Descriptor instead.
+func (*StoreBucketView) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *StoreBucketView) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *StoreBucketView) GetReplicated() bool {
+	if x != nil {
+		return x.Replicated
+	}
+	return false
+}
+
+func (x *StoreBucketView) GetKeyCount() uint32 {
+	if x != nil {
+		return x.KeyCount
+	}
+	return 0
+}
+
+func (x *StoreBucketView) GetTotalBytes() uint64 {
+	if x != nil {
+		return x.TotalBytes
+	}
+	return 0
+}
+
+func (x *StoreBucketView) GetEntries() []*StoreBucketEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+type StoreMetaView struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	AppliedIndex        uint64                 `protobuf:"varint,1,opt,name=applied_index,json=appliedIndex,proto3" json:"applied_index,omitempty"`
+	MeshGeneration      uint64                 `protobuf:"varint,2,opt,name=mesh_generation,json=meshGeneration,proto3" json:"mesh_generation,omitempty"`
+	InventoryGeneration uint64                 `protobuf:"varint,3,opt,name=inventory_generation,json=inventoryGeneration,proto3" json:"inventory_generation,omitempty"`
+	PskGeneration       uint64                 `protobuf:"varint,4,opt,name=psk_generation,json=pskGeneration,proto3" json:"psk_generation,omitempty"`
+	MutationSeq         uint64                 `protobuf:"varint,5,opt,name=mutation_seq,json=mutationSeq,proto3" json:"mutation_seq,omitempty"`
+	FeatureLevel        uint32                 `protobuf:"varint,6,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
+	ClusterEpoch        string                 `protobuf:"bytes,7,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
+	NextAgentNumId      uint32                 `protobuf:"varint,8,opt,name=next_agent_num_id,json=nextAgentNumId,proto3" json:"next_agent_num_id,omitempty"`
+	NextPskId           uint32                 `protobuf:"varint,9,opt,name=next_psk_id,json=nextPskId,proto3" json:"next_psk_id,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *StoreMetaView) Reset() {
+	*x = StoreMetaView{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreMetaView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreMetaView) ProtoMessage() {}
+
+func (x *StoreMetaView) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreMetaView.ProtoReflect.Descriptor instead.
+func (*StoreMetaView) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *StoreMetaView) GetAppliedIndex() uint64 {
+	if x != nil {
+		return x.AppliedIndex
+	}
+	return 0
+}
+
+func (x *StoreMetaView) GetMeshGeneration() uint64 {
+	if x != nil {
+		return x.MeshGeneration
+	}
+	return 0
+}
+
+func (x *StoreMetaView) GetInventoryGeneration() uint64 {
+	if x != nil {
+		return x.InventoryGeneration
+	}
+	return 0
+}
+
+func (x *StoreMetaView) GetPskGeneration() uint64 {
+	if x != nil {
+		return x.PskGeneration
+	}
+	return 0
+}
+
+func (x *StoreMetaView) GetMutationSeq() uint64 {
+	if x != nil {
+		return x.MutationSeq
+	}
+	return 0
+}
+
+func (x *StoreMetaView) GetFeatureLevel() uint32 {
+	if x != nil {
+		return x.FeatureLevel
+	}
+	return 0
+}
+
+func (x *StoreMetaView) GetClusterEpoch() string {
+	if x != nil {
+		return x.ClusterEpoch
+	}
+	return ""
+}
+
+func (x *StoreMetaView) GetNextAgentNumId() uint32 {
+	if x != nil {
+		return x.NextAgentNumId
+	}
+	return 0
+}
+
+func (x *StoreMetaView) GetNextPskId() uint32 {
+	if x != nil {
+		return x.NextPskId
+	}
+	return 0
+}
+
+type StoreLocalMetaView struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	HwmGeneration           uint64                 `protobuf:"varint,1,opt,name=hwm_generation,json=hwmGeneration,proto3" json:"hwm_generation,omitempty"`
+	ExternalHwmGeneration   uint64                 `protobuf:"varint,2,opt,name=external_hwm_generation,json=externalHwmGeneration,proto3" json:"external_hwm_generation,omitempty"`
+	ExternalHwmAppliedIndex uint64                 `protobuf:"varint,3,opt,name=external_hwm_applied_index,json=externalHwmAppliedIndex,proto3" json:"external_hwm_applied_index,omitempty"`
+	Joining                 bool                   `protobuf:"varint,4,opt,name=joining,proto3" json:"joining,omitempty"`
+	RecoveryPending         bool                   `protobuf:"varint,5,opt,name=recovery_pending,json=recoveryPending,proto3" json:"recovery_pending,omitempty"`
+	StateDbPath             string                 `protobuf:"bytes,6,opt,name=state_db_path,json=stateDbPath,proto3" json:"state_db_path,omitempty"`
+	StateDbSizeBytes        uint64                 `protobuf:"varint,7,opt,name=state_db_size_bytes,json=stateDbSizeBytes,proto3" json:"state_db_size_bytes,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *StoreLocalMetaView) Reset() {
+	*x = StoreLocalMetaView{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreLocalMetaView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreLocalMetaView) ProtoMessage() {}
+
+func (x *StoreLocalMetaView) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreLocalMetaView.ProtoReflect.Descriptor instead.
+func (*StoreLocalMetaView) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *StoreLocalMetaView) GetHwmGeneration() uint64 {
+	if x != nil {
+		return x.HwmGeneration
+	}
+	return 0
+}
+
+func (x *StoreLocalMetaView) GetExternalHwmGeneration() uint64 {
+	if x != nil {
+		return x.ExternalHwmGeneration
+	}
+	return 0
+}
+
+func (x *StoreLocalMetaView) GetExternalHwmAppliedIndex() uint64 {
+	if x != nil {
+		return x.ExternalHwmAppliedIndex
+	}
+	return 0
+}
+
+func (x *StoreLocalMetaView) GetJoining() bool {
+	if x != nil {
+		return x.Joining
+	}
+	return false
+}
+
+func (x *StoreLocalMetaView) GetRecoveryPending() bool {
+	if x != nil {
+		return x.RecoveryPending
+	}
+	return false
+}
+
+func (x *StoreLocalMetaView) GetStateDbPath() string {
+	if x != nil {
+		return x.StateDbPath
+	}
+	return ""
+}
+
+func (x *StoreLocalMetaView) GetStateDbSizeBytes() uint64 {
+	if x != nil {
+		return x.StateDbSizeBytes
+	}
+	return 0
+}
+
+type StoreAgentRegView struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	SenderAgentId uint32                 `protobuf:"varint,2,opt,name=sender_agent_id,json=senderAgentId,proto3" json:"sender_agent_id,omitempty"`
+	KeyEpoch      uint32                 `protobuf:"varint,3,opt,name=key_epoch,json=keyEpoch,proto3" json:"key_epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StoreAgentRegView) Reset() {
+	*x = StoreAgentRegView{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreAgentRegView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreAgentRegView) ProtoMessage() {}
+
+func (x *StoreAgentRegView) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreAgentRegView.ProtoReflect.Descriptor instead.
+func (*StoreAgentRegView) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *StoreAgentRegView) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *StoreAgentRegView) GetSenderAgentId() uint32 {
+	if x != nil {
+		return x.SenderAgentId
+	}
+	return 0
+}
+
+func (x *StoreAgentRegView) GetKeyEpoch() uint32 {
+	if x != nil {
+		return x.KeyEpoch
+	}
+	return 0
+}
+
+type StoreAgentRuntimeView struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	AgentId              string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	LastSeenVersionToken string                 `protobuf:"bytes,2,opt,name=last_seen_version_token,json=lastSeenVersionToken,proto3" json:"last_seen_version_token,omitempty"`
+	LastSeenUnix         int64                  `protobuf:"varint,3,opt,name=last_seen_unix,json=lastSeenUnix,proto3" json:"last_seen_unix,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *StoreAgentRuntimeView) Reset() {
+	*x = StoreAgentRuntimeView{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreAgentRuntimeView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreAgentRuntimeView) ProtoMessage() {}
+
+func (x *StoreAgentRuntimeView) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreAgentRuntimeView.ProtoReflect.Descriptor instead.
+func (*StoreAgentRuntimeView) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *StoreAgentRuntimeView) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *StoreAgentRuntimeView) GetLastSeenVersionToken() string {
+	if x != nil {
+		return x.LastSeenVersionToken
+	}
+	return ""
+}
+
+func (x *StoreAgentRuntimeView) GetLastSeenUnix() int64 {
+	if x != nil {
+		return x.LastSeenUnix
+	}
+	return 0
+}
+
+type StoreRevocationView struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CertSerialHex string                 `protobuf:"bytes,1,opt,name=cert_serial_hex,json=certSerialHex,proto3" json:"cert_serial_hex,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StoreRevocationView) Reset() {
+	*x = StoreRevocationView{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StoreRevocationView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StoreRevocationView) ProtoMessage() {}
+
+func (x *StoreRevocationView) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StoreRevocationView.ProtoReflect.Descriptor instead.
+func (*StoreRevocationView) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *StoreRevocationView) GetCertSerialHex() string {
+	if x != nil {
+		return x.CertSerialHex
+	}
+	return ""
+}
+
+func (x *StoreRevocationView) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type InspectStoreRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InspectStoreRequest) Reset() {
+	*x = InspectStoreRequest{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InspectStoreRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InspectStoreRequest) ProtoMessage() {}
+
+func (x *InspectStoreRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InspectStoreRequest.ProtoReflect.Descriptor instead.
+func (*InspectStoreRequest) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{37}
+}
+
+type InspectStoreResponse struct {
+	state            protoimpl.MessageState   `protogen:"open.v1"`
+	Meta             *StoreMetaView           `protobuf:"bytes,1,opt,name=meta,proto3" json:"meta,omitempty"`
+	LocalMeta        *StoreLocalMetaView      `protobuf:"bytes,2,opt,name=local_meta,json=localMeta,proto3" json:"local_meta,omitempty"`
+	Buckets          []*StoreBucketView       `protobuf:"bytes,3,rep,name=buckets,proto3" json:"buckets,omitempty"`
+	AgentRegistry    []*StoreAgentRegView     `protobuf:"bytes,4,rep,name=agent_registry,json=agentRegistry,proto3" json:"agent_registry,omitempty"`
+	AgentRuntime     []*StoreAgentRuntimeView `protobuf:"bytes,5,rep,name=agent_runtime,json=agentRuntime,proto3" json:"agent_runtime,omitempty"`
+	LocalRevocations []*StoreRevocationView   `protobuf:"bytes,6,rep,name=local_revocations,json=localRevocations,proto3" json:"local_revocations,omitempty"`
+	Psks             []*PSKMetadata           `protobuf:"bytes,7,rep,name=psks,proto3" json:"psks,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *InspectStoreResponse) Reset() {
+	*x = InspectStoreResponse{}
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InspectStoreResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InspectStoreResponse) ProtoMessage() {}
+
+func (x *InspectStoreResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InspectStoreResponse.ProtoReflect.Descriptor instead.
+func (*InspectStoreResponse) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *InspectStoreResponse) GetMeta() *StoreMetaView {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
+}
+
+func (x *InspectStoreResponse) GetLocalMeta() *StoreLocalMetaView {
+	if x != nil {
+		return x.LocalMeta
+	}
+	return nil
+}
+
+func (x *InspectStoreResponse) GetBuckets() []*StoreBucketView {
+	if x != nil {
+		return x.Buckets
+	}
+	return nil
+}
+
+func (x *InspectStoreResponse) GetAgentRegistry() []*StoreAgentRegView {
+	if x != nil {
+		return x.AgentRegistry
+	}
+	return nil
+}
+
+func (x *InspectStoreResponse) GetAgentRuntime() []*StoreAgentRuntimeView {
+	if x != nil {
+		return x.AgentRuntime
+	}
+	return nil
+}
+
+func (x *InspectStoreResponse) GetLocalRevocations() []*StoreRevocationView {
+	if x != nil {
+		return x.LocalRevocations
+	}
+	return nil
+}
+
+func (x *InspectStoreResponse) GetPsks() []*PSKMetadata {
+	if x != nil {
+		return x.Psks
+	}
+	return nil
+}
+
 var File_routesight_v1_hostadmin_proto protoreflect.FileDescriptor
 
 const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"\n" +
-	"\x1droutesight/v1/hostadmin.proto\x12\rroutesight.v1\x1a\x1aroutesight/v1/shared.proto\"\x16\n" +
+	"\x1droutesight/v1/hostadmin.proto\x12\rroutesight.v1\x1a\x17routesight/v1/psk.proto\x1a\x1aroutesight/v1/shared.proto\"\x16\n" +
 	"\x14GetHostPolicyRequest\"f\n" +
 	"\x15GetHostPolicyResponse\x12\x16\n" +
 	"\x06serial\x18\x01 \x01(\x04R\x06serial\x12\x16\n" +
@@ -1772,8 +2424,64 @@ const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"\x13TakeSnapshotRequest\"w\n" +
 	"\x14TakeSnapshotResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12%\n" +
-	"\x0esnapshot_index\x18\x02 \x01(\x04R\rsnapshotIndex2\xab\n" +
+	"\x0esnapshot_index\x18\x02 \x01(\x04R\rsnapshotIndex\"\xad\x01\n" +
+	"\x10StoreBucketEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1d\n" +
 	"\n" +
+	"value_kind\x18\x02 \x01(\tR\tvalueKind\x12\x1d\n" +
+	"\n" +
+	"value_text\x18\x03 \x01(\tR\tvalueText\x12\x1d\n" +
+	"\n" +
+	"size_bytes\x18\x04 \x01(\x04R\tsizeBytes\x12\x1a\n" +
+	"\bredacted\x18\x05 \x01(\bR\bredactedJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xce\x01\n" +
+	"\x0fStoreBucketView\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1e\n" +
+	"\n" +
+	"replicated\x18\x02 \x01(\bR\n" +
+	"replicated\x12\x1b\n" +
+	"\tkey_count\x18\x03 \x01(\rR\bkeyCount\x12\x1f\n" +
+	"\vtotal_bytes\x18\x04 \x01(\x04R\n" +
+	"totalBytes\x129\n" +
+	"\aentries\x18\x05 \x03(\v2\x1f.routesight.v1.StoreBucketEntryR\aentriesJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xff\x02\n" +
+	"\rStoreMetaView\x12#\n" +
+	"\rapplied_index\x18\x01 \x01(\x04R\fappliedIndex\x12'\n" +
+	"\x0fmesh_generation\x18\x02 \x01(\x04R\x0emeshGeneration\x121\n" +
+	"\x14inventory_generation\x18\x03 \x01(\x04R\x13inventoryGeneration\x12%\n" +
+	"\x0epsk_generation\x18\x04 \x01(\x04R\rpskGeneration\x12!\n" +
+	"\fmutation_seq\x18\x05 \x01(\x04R\vmutationSeq\x12#\n" +
+	"\rfeature_level\x18\x06 \x01(\rR\ffeatureLevel\x12#\n" +
+	"\rcluster_epoch\x18\a \x01(\tR\fclusterEpoch\x12)\n" +
+	"\x11next_agent_num_id\x18\b \x01(\rR\x0enextAgentNumId\x12\x1e\n" +
+	"\vnext_psk_id\x18\t \x01(\rR\tnextPskIdJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xd8\x02\n" +
+	"\x12StoreLocalMetaView\x12%\n" +
+	"\x0ehwm_generation\x18\x01 \x01(\x04R\rhwmGeneration\x126\n" +
+	"\x17external_hwm_generation\x18\x02 \x01(\x04R\x15externalHwmGeneration\x12;\n" +
+	"\x1aexternal_hwm_applied_index\x18\x03 \x01(\x04R\x17externalHwmAppliedIndex\x12\x18\n" +
+	"\ajoining\x18\x04 \x01(\bR\ajoining\x12)\n" +
+	"\x10recovery_pending\x18\x05 \x01(\bR\x0frecoveryPending\x12\"\n" +
+	"\rstate_db_path\x18\x06 \x01(\tR\vstateDbPath\x12-\n" +
+	"\x13state_db_size_bytes\x18\a \x01(\x04R\x10stateDbSizeBytesJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x83\x01\n" +
+	"\x11StoreAgentRegView\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12&\n" +
+	"\x0fsender_agent_id\x18\x02 \x01(\rR\rsenderAgentId\x12\x1b\n" +
+	"\tkey_epoch\x18\x03 \x01(\rR\bkeyEpochJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x9f\x01\n" +
+	"\x15StoreAgentRuntimeView\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x125\n" +
+	"\x17last_seen_version_token\x18\x02 \x01(\tR\x14lastSeenVersionToken\x12$\n" +
+	"\x0elast_seen_unix\x18\x03 \x01(\x03R\flastSeenUnixJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"e\n" +
+	"\x13StoreRevocationView\x12&\n" +
+	"\x0fcert_serial_hex\x18\x01 \x01(\tR\rcertSerialHex\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reasonJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"%\n" +
+	"\x13InspectStoreRequestJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xe9\x03\n" +
+	"\x14InspectStoreResponse\x120\n" +
+	"\x04meta\x18\x01 \x01(\v2\x1c.routesight.v1.StoreMetaViewR\x04meta\x12@\n" +
+	"\n" +
+	"local_meta\x18\x02 \x01(\v2!.routesight.v1.StoreLocalMetaViewR\tlocalMeta\x128\n" +
+	"\abuckets\x18\x03 \x03(\v2\x1e.routesight.v1.StoreBucketViewR\abuckets\x12G\n" +
+	"\x0eagent_registry\x18\x04 \x03(\v2 .routesight.v1.StoreAgentRegViewR\ragentRegistry\x12I\n" +
+	"\ragent_runtime\x18\x05 \x03(\v2$.routesight.v1.StoreAgentRuntimeViewR\fagentRuntime\x12O\n" +
+	"\x11local_revocations\x18\x06 \x03(\v2\".routesight.v1.StoreRevocationViewR\x10localRevocations\x12.\n" +
+	"\x04psks\x18\a \x03(\v2\x1a.routesight.v1.PSKMetadataR\x04psksJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'2\x84\v\n" +
 	"\tHostAdmin\x12Z\n" +
 	"\rGetHostPolicy\x12#.routesight.v1.GetHostPolicyRequest\x1a$.routesight.v1.GetHostPolicyResponse\x12`\n" +
 	"\x0fApplyHostPolicy\x12%.routesight.v1.ApplyHostPolicyRequest\x1a&.routesight.v1.ApplyHostPolicyResponse\x12Q\n" +
@@ -1781,7 +2489,8 @@ const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"RevokeCert\x12 .routesight.v1.RevokeCertRequest\x1a!.routesight.v1.RevokeCertResponse\x12K\n" +
 	"\bResetHWM\x12\x1e.routesight.v1.ResetHWMRequest\x1a\x1f.routesight.v1.ResetHWMResponse\x12c\n" +
 	"\x10CompleteRecovery\x12&.routesight.v1.CompleteRecoveryRequest\x1a'.routesight.v1.CompleteRecoveryResponse\x12W\n" +
-	"\fInspectAudit\x12\".routesight.v1.InspectAuditRequest\x1a#.routesight.v1.InspectAuditResponse\x12c\n" +
+	"\fInspectAudit\x12\".routesight.v1.InspectAuditRequest\x1a#.routesight.v1.InspectAuditResponse\x12W\n" +
+	"\fInspectStore\x12\".routesight.v1.InspectStoreRequest\x1a#.routesight.v1.InspectStoreResponse\x12c\n" +
 	"\x10BootstrapCluster\x12&.routesight.v1.BootstrapClusterRequest\x1a'.routesight.v1.BootstrapClusterResponse\x12]\n" +
 	"\x0eRecoverCluster\x12$.routesight.v1.RecoverClusterRequest\x1a%.routesight.v1.RecoverClusterResponse\x12c\n" +
 	"\x10GetClusterStatus\x12&.routesight.v1.GetClusterStatusRequest\x1a'.routesight.v1.GetClusterStatusResponse\x12N\n" +
@@ -1803,7 +2512,7 @@ func file_routesight_v1_hostadmin_proto_rawDescGZIP() []byte {
 	return file_routesight_v1_hostadmin_proto_rawDescData
 }
 
-var file_routesight_v1_hostadmin_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
+var file_routesight_v1_hostadmin_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
 var file_routesight_v1_hostadmin_proto_goTypes = []any{
 	(*GetHostPolicyRequest)(nil),        // 0: routesight.v1.GetHostPolicyRequest
 	(*GetHostPolicyResponse)(nil),       // 1: routesight.v1.GetHostPolicyResponse
@@ -1835,55 +2544,75 @@ var file_routesight_v1_hostadmin_proto_goTypes = []any{
 	(*UpgradeFeatureLevelResponse)(nil), // 27: routesight.v1.UpgradeFeatureLevelResponse
 	(*TakeSnapshotRequest)(nil),         // 28: routesight.v1.TakeSnapshotRequest
 	(*TakeSnapshotResponse)(nil),        // 29: routesight.v1.TakeSnapshotResponse
-	(*MutationReceipt)(nil),             // 30: routesight.v1.MutationReceipt
+	(*StoreBucketEntry)(nil),            // 30: routesight.v1.StoreBucketEntry
+	(*StoreBucketView)(nil),             // 31: routesight.v1.StoreBucketView
+	(*StoreMetaView)(nil),               // 32: routesight.v1.StoreMetaView
+	(*StoreLocalMetaView)(nil),          // 33: routesight.v1.StoreLocalMetaView
+	(*StoreAgentRegView)(nil),           // 34: routesight.v1.StoreAgentRegView
+	(*StoreAgentRuntimeView)(nil),       // 35: routesight.v1.StoreAgentRuntimeView
+	(*StoreRevocationView)(nil),         // 36: routesight.v1.StoreRevocationView
+	(*InspectStoreRequest)(nil),         // 37: routesight.v1.InspectStoreRequest
+	(*InspectStoreResponse)(nil),        // 38: routesight.v1.InspectStoreResponse
+	(*MutationReceipt)(nil),             // 39: routesight.v1.MutationReceipt
+	(*PSKMetadata)(nil),                 // 40: routesight.v1.PSKMetadata
 }
 var file_routesight_v1_hostadmin_proto_depIdxs = []int32{
-	30, // 0: routesight.v1.ApplyHostPolicyResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 1: routesight.v1.RevokeCertResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 2: routesight.v1.ResetHWMResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 3: routesight.v1.CompleteRecoveryResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 0: routesight.v1.ApplyHostPolicyResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 1: routesight.v1.RevokeCertResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 2: routesight.v1.ResetHWMResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 3: routesight.v1.CompleteRecoveryResponse.receipt:type_name -> routesight.v1.MutationReceipt
 	10, // 4: routesight.v1.InspectAuditResponse.records:type_name -> routesight.v1.AuditRecordView
-	30, // 5: routesight.v1.BootstrapClusterResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 6: routesight.v1.RecoverClusterResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 5: routesight.v1.BootstrapClusterResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 6: routesight.v1.RecoverClusterResponse.receipt:type_name -> routesight.v1.MutationReceipt
 	17, // 7: routesight.v1.GetClusterStatusResponse.members:type_name -> routesight.v1.ClusterMember
-	30, // 8: routesight.v1.JoinVoterResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 9: routesight.v1.RemoveServerResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 10: routesight.v1.TransferLeadershipResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 11: routesight.v1.UpgradeFeatureLevelResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 12: routesight.v1.TakeSnapshotResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	0,  // 13: routesight.v1.HostAdmin.GetHostPolicy:input_type -> routesight.v1.GetHostPolicyRequest
-	2,  // 14: routesight.v1.HostAdmin.ApplyHostPolicy:input_type -> routesight.v1.ApplyHostPolicyRequest
-	4,  // 15: routesight.v1.HostAdmin.RevokeCert:input_type -> routesight.v1.RevokeCertRequest
-	6,  // 16: routesight.v1.HostAdmin.ResetHWM:input_type -> routesight.v1.ResetHWMRequest
-	8,  // 17: routesight.v1.HostAdmin.CompleteRecovery:input_type -> routesight.v1.CompleteRecoveryRequest
-	11, // 18: routesight.v1.HostAdmin.InspectAudit:input_type -> routesight.v1.InspectAuditRequest
-	13, // 19: routesight.v1.HostAdmin.BootstrapCluster:input_type -> routesight.v1.BootstrapClusterRequest
-	15, // 20: routesight.v1.HostAdmin.RecoverCluster:input_type -> routesight.v1.RecoverClusterRequest
-	18, // 21: routesight.v1.HostAdmin.GetClusterStatus:input_type -> routesight.v1.GetClusterStatusRequest
-	20, // 22: routesight.v1.HostAdmin.JoinVoter:input_type -> routesight.v1.JoinVoterRequest
-	22, // 23: routesight.v1.HostAdmin.RemoveServer:input_type -> routesight.v1.RemoveServerRequest
-	24, // 24: routesight.v1.HostAdmin.TransferLeadership:input_type -> routesight.v1.TransferLeadershipRequest
-	26, // 25: routesight.v1.HostAdmin.UpgradeFeatureLevel:input_type -> routesight.v1.UpgradeFeatureLevelRequest
-	28, // 26: routesight.v1.HostAdmin.TakeSnapshot:input_type -> routesight.v1.TakeSnapshotRequest
-	1,  // 27: routesight.v1.HostAdmin.GetHostPolicy:output_type -> routesight.v1.GetHostPolicyResponse
-	3,  // 28: routesight.v1.HostAdmin.ApplyHostPolicy:output_type -> routesight.v1.ApplyHostPolicyResponse
-	5,  // 29: routesight.v1.HostAdmin.RevokeCert:output_type -> routesight.v1.RevokeCertResponse
-	7,  // 30: routesight.v1.HostAdmin.ResetHWM:output_type -> routesight.v1.ResetHWMResponse
-	9,  // 31: routesight.v1.HostAdmin.CompleteRecovery:output_type -> routesight.v1.CompleteRecoveryResponse
-	12, // 32: routesight.v1.HostAdmin.InspectAudit:output_type -> routesight.v1.InspectAuditResponse
-	14, // 33: routesight.v1.HostAdmin.BootstrapCluster:output_type -> routesight.v1.BootstrapClusterResponse
-	16, // 34: routesight.v1.HostAdmin.RecoverCluster:output_type -> routesight.v1.RecoverClusterResponse
-	19, // 35: routesight.v1.HostAdmin.GetClusterStatus:output_type -> routesight.v1.GetClusterStatusResponse
-	21, // 36: routesight.v1.HostAdmin.JoinVoter:output_type -> routesight.v1.JoinVoterResponse
-	23, // 37: routesight.v1.HostAdmin.RemoveServer:output_type -> routesight.v1.RemoveServerResponse
-	25, // 38: routesight.v1.HostAdmin.TransferLeadership:output_type -> routesight.v1.TransferLeadershipResponse
-	27, // 39: routesight.v1.HostAdmin.UpgradeFeatureLevel:output_type -> routesight.v1.UpgradeFeatureLevelResponse
-	29, // 40: routesight.v1.HostAdmin.TakeSnapshot:output_type -> routesight.v1.TakeSnapshotResponse
-	27, // [27:41] is the sub-list for method output_type
-	13, // [13:27] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	39, // 8: routesight.v1.JoinVoterResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 9: routesight.v1.RemoveServerResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 10: routesight.v1.TransferLeadershipResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 11: routesight.v1.UpgradeFeatureLevelResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	39, // 12: routesight.v1.TakeSnapshotResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	30, // 13: routesight.v1.StoreBucketView.entries:type_name -> routesight.v1.StoreBucketEntry
+	32, // 14: routesight.v1.InspectStoreResponse.meta:type_name -> routesight.v1.StoreMetaView
+	33, // 15: routesight.v1.InspectStoreResponse.local_meta:type_name -> routesight.v1.StoreLocalMetaView
+	31, // 16: routesight.v1.InspectStoreResponse.buckets:type_name -> routesight.v1.StoreBucketView
+	34, // 17: routesight.v1.InspectStoreResponse.agent_registry:type_name -> routesight.v1.StoreAgentRegView
+	35, // 18: routesight.v1.InspectStoreResponse.agent_runtime:type_name -> routesight.v1.StoreAgentRuntimeView
+	36, // 19: routesight.v1.InspectStoreResponse.local_revocations:type_name -> routesight.v1.StoreRevocationView
+	40, // 20: routesight.v1.InspectStoreResponse.psks:type_name -> routesight.v1.PSKMetadata
+	0,  // 21: routesight.v1.HostAdmin.GetHostPolicy:input_type -> routesight.v1.GetHostPolicyRequest
+	2,  // 22: routesight.v1.HostAdmin.ApplyHostPolicy:input_type -> routesight.v1.ApplyHostPolicyRequest
+	4,  // 23: routesight.v1.HostAdmin.RevokeCert:input_type -> routesight.v1.RevokeCertRequest
+	6,  // 24: routesight.v1.HostAdmin.ResetHWM:input_type -> routesight.v1.ResetHWMRequest
+	8,  // 25: routesight.v1.HostAdmin.CompleteRecovery:input_type -> routesight.v1.CompleteRecoveryRequest
+	11, // 26: routesight.v1.HostAdmin.InspectAudit:input_type -> routesight.v1.InspectAuditRequest
+	37, // 27: routesight.v1.HostAdmin.InspectStore:input_type -> routesight.v1.InspectStoreRequest
+	13, // 28: routesight.v1.HostAdmin.BootstrapCluster:input_type -> routesight.v1.BootstrapClusterRequest
+	15, // 29: routesight.v1.HostAdmin.RecoverCluster:input_type -> routesight.v1.RecoverClusterRequest
+	18, // 30: routesight.v1.HostAdmin.GetClusterStatus:input_type -> routesight.v1.GetClusterStatusRequest
+	20, // 31: routesight.v1.HostAdmin.JoinVoter:input_type -> routesight.v1.JoinVoterRequest
+	22, // 32: routesight.v1.HostAdmin.RemoveServer:input_type -> routesight.v1.RemoveServerRequest
+	24, // 33: routesight.v1.HostAdmin.TransferLeadership:input_type -> routesight.v1.TransferLeadershipRequest
+	26, // 34: routesight.v1.HostAdmin.UpgradeFeatureLevel:input_type -> routesight.v1.UpgradeFeatureLevelRequest
+	28, // 35: routesight.v1.HostAdmin.TakeSnapshot:input_type -> routesight.v1.TakeSnapshotRequest
+	1,  // 36: routesight.v1.HostAdmin.GetHostPolicy:output_type -> routesight.v1.GetHostPolicyResponse
+	3,  // 37: routesight.v1.HostAdmin.ApplyHostPolicy:output_type -> routesight.v1.ApplyHostPolicyResponse
+	5,  // 38: routesight.v1.HostAdmin.RevokeCert:output_type -> routesight.v1.RevokeCertResponse
+	7,  // 39: routesight.v1.HostAdmin.ResetHWM:output_type -> routesight.v1.ResetHWMResponse
+	9,  // 40: routesight.v1.HostAdmin.CompleteRecovery:output_type -> routesight.v1.CompleteRecoveryResponse
+	12, // 41: routesight.v1.HostAdmin.InspectAudit:output_type -> routesight.v1.InspectAuditResponse
+	38, // 42: routesight.v1.HostAdmin.InspectStore:output_type -> routesight.v1.InspectStoreResponse
+	14, // 43: routesight.v1.HostAdmin.BootstrapCluster:output_type -> routesight.v1.BootstrapClusterResponse
+	16, // 44: routesight.v1.HostAdmin.RecoverCluster:output_type -> routesight.v1.RecoverClusterResponse
+	19, // 45: routesight.v1.HostAdmin.GetClusterStatus:output_type -> routesight.v1.GetClusterStatusResponse
+	21, // 46: routesight.v1.HostAdmin.JoinVoter:output_type -> routesight.v1.JoinVoterResponse
+	23, // 47: routesight.v1.HostAdmin.RemoveServer:output_type -> routesight.v1.RemoveServerResponse
+	25, // 48: routesight.v1.HostAdmin.TransferLeadership:output_type -> routesight.v1.TransferLeadershipResponse
+	27, // 49: routesight.v1.HostAdmin.UpgradeFeatureLevel:output_type -> routesight.v1.UpgradeFeatureLevelResponse
+	29, // 50: routesight.v1.HostAdmin.TakeSnapshot:output_type -> routesight.v1.TakeSnapshotResponse
+	36, // [36:51] is the sub-list for method output_type
+	21, // [21:36] is the sub-list for method input_type
+	21, // [21:21] is the sub-list for extension type_name
+	21, // [21:21] is the sub-list for extension extendee
+	0,  // [0:21] is the sub-list for field type_name
 }
 
 func init() { file_routesight_v1_hostadmin_proto_init() }
@@ -1891,6 +2620,7 @@ func file_routesight_v1_hostadmin_proto_init() {
 	if File_routesight_v1_hostadmin_proto != nil {
 		return
 	}
+	file_routesight_v1_psk_proto_init()
 	file_routesight_v1_shared_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -1898,7 +2628,7 @@ func file_routesight_v1_hostadmin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_routesight_v1_hostadmin_proto_rawDesc), len(file_routesight_v1_hostadmin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   30,
+			NumMessages:   39,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

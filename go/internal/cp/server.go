@@ -2173,6 +2173,97 @@ func (s *Server) InspectAudit(_ context.Context, req *v1.InspectAuditRequest) (*
 	return &v1.InspectAuditResponse{Records: out}, nil
 }
 
+func (s *Server) InspectStore(_ context.Context, _ *v1.InspectStoreRequest) (*v1.InspectStoreResponse, error) {
+	insp, err := s.store.InspectAll()
+	if err != nil {
+		return nil, auth.NewStatusError(codes.Internal, "STORE_INSPECT_FAILED", err.Error(), nil)
+	}
+	buckets := make([]*v1.StoreBucketView, 0, len(insp.Buckets))
+	for _, b := range insp.Buckets {
+		entries := make([]*v1.StoreBucketEntry, 0, len(b.Entries))
+		for _, e := range b.Entries {
+			entries = append(entries, &v1.StoreBucketEntry{
+				Key:       e.Key,
+				ValueKind: e.ValueKind,
+				ValueText: e.ValueText,
+				SizeBytes: e.SizeBytes,
+				Redacted:  e.Redacted,
+			})
+		}
+		buckets = append(buckets, &v1.StoreBucketView{
+			Name:       b.Name,
+			Replicated: b.Replicated,
+			KeyCount:   b.KeyCount,
+			TotalBytes: b.TotalBytes,
+			Entries:    entries,
+		})
+	}
+	agentReg := make([]*v1.StoreAgentRegView, 0, len(insp.AgentRegistry))
+	for _, r := range insp.AgentRegistry {
+		agentReg = append(agentReg, &v1.StoreAgentRegView{
+			AgentId:       r.AgentID,
+			SenderAgentId: r.SenderAgentID,
+			KeyEpoch:      r.KeyEpoch,
+		})
+	}
+	agentRun := make([]*v1.StoreAgentRuntimeView, 0, len(insp.AgentRuntime))
+	for _, r := range insp.AgentRuntime {
+		agentRun = append(agentRun, &v1.StoreAgentRuntimeView{
+			AgentId:              r.AgentID,
+			LastSeenVersionToken: r.LastSeenVersionToken,
+			LastSeenUnix:         r.LastSeenUnix,
+		})
+	}
+	revKeys := make([]string, 0, len(insp.LocalRevocations))
+	for k := range insp.LocalRevocations {
+		revKeys = append(revKeys, k)
+	}
+	slices.Sort(revKeys)
+	revs := make([]*v1.StoreRevocationView, 0, len(revKeys))
+	for _, k := range revKeys {
+		revs = append(revs, &v1.StoreRevocationView{
+			CertSerialHex: k,
+			Reason:        insp.LocalRevocations[k],
+		})
+	}
+	psks := make([]*v1.PSKMetadata, 0, len(insp.PSKs))
+	for _, p := range insp.PSKs {
+		psks = append(psks, &v1.PSKMetadata{
+			KeyId:             p.KeyID,
+			Fingerprint:       p.Fingerprint,
+			State:             p.State,
+			CreatedGeneration: p.CreatedGeneration,
+		})
+	}
+	return &v1.InspectStoreResponse{
+		Meta: &v1.StoreMetaView{
+			AppliedIndex:        insp.Meta.AppliedIndex,
+			MeshGeneration:      insp.Meta.MeshGen,
+			InventoryGeneration: insp.Meta.InventoryGen,
+			PskGeneration:       insp.Meta.PSKGen,
+			MutationSeq:         insp.Meta.MutationSeq,
+			FeatureLevel:        insp.Meta.FeatureLevel,
+			ClusterEpoch:        insp.Meta.ClusterEpoch,
+			NextAgentNumId:      insp.Meta.NextAgentNumID,
+			NextPskId:           insp.Meta.NextPSKID,
+		},
+		LocalMeta: &v1.StoreLocalMetaView{
+			HwmGeneration:           insp.LocalMeta.HWMGeneration,
+			ExternalHwmGeneration:   insp.LocalMeta.ExternalHWMGeneration,
+			ExternalHwmAppliedIndex: insp.LocalMeta.ExternalHWMAppliedIndex,
+			Joining:                 insp.LocalMeta.Joining,
+			RecoveryPending:         insp.LocalMeta.RecoveryPending,
+			StateDbPath:             insp.LocalMeta.StateDBPath,
+			StateDbSizeBytes:        insp.LocalMeta.StateDBSizeBytes,
+		},
+		Buckets:          buckets,
+		AgentRegistry:    agentReg,
+		AgentRuntime:     agentRun,
+		LocalRevocations: revs,
+		Psks:             psks,
+	}, nil
+}
+
 func (s *Server) BootstrapCluster(ctx context.Context, req *v1.BootstrapClusterRequest) (*v1.BootstrapClusterResponse, error) {
 	epoch, err := s.cluster.Bootstrap(ctx)
 	if err != nil {

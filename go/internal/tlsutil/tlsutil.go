@@ -480,6 +480,31 @@ func ProbeTLSConfig(base *tls.Config, serverName string) *tls.Config {
 	}
 }
 
+// InboundHTTPS builds a TLS 1.3 server *tls.Config for browser-facing HTTPS listeners
+// (such as routesight-ui) using a hot-reloading certificate.
+func InboundHTTPS(cert *ReloadingCert) (*tls.Config, error) {
+	if cert == nil {
+		return nil, errors.New("inbound HTTPS requires a server certificate")
+	}
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: false,
+		GetCertificate:     cert.GetCertificate,
+	}, nil
+}
+
+// OutboundHTTPS builds a TLS 1.3 client *tls.Config for HTTPS HTTP clients
+// (observability backends, OIDC discovery, JWKS endpoints). When rootCAs is non-nil,
+// verification pins strictly to rootCAs; when nil, Go's system WebPKI roots are used
+// (required for public OIDC IdPs like Okta, Entra ID, Google, or Cloudflare Access).
+func OutboundHTTPS(rootCAs *x509.CertPool) *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: false,
+		RootCAs:            rootCAs,
+	}
+}
+
 // HTTPClient builds a TLS 1.3 *http.Client honoring a reloading trust bundle
 // (fail-closed with no system CA fallback when trust == nil) and disabling HTTP redirects.
 func HTTPClient(trust *ReloadingTrustBundle, clientCert *ReloadingCert, timeout time.Duration) *http.Client {
