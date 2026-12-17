@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+
+FROM node:22-alpine AS ui-builder
+WORKDIR /src/ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+COPY ui ./
+RUN npx tsc -b && npx vite build --outDir /out/dist --emptyOutDir
+
+FROM golang:1.27-alpine AS go-builder
+ARG VERSION=dev
+ARG REVISION=unknown
+WORKDIR /src
+COPY go/go.mod go/go.sum ./go/
+RUN cd go && go mod download
+COPY go ./go
+COPY --from=ui-builder /out/dist ./go/internal/bff/static/dist
+RUN cd go && CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    -ldflags="-s -w" \
+    -o /out/routesight-ui ./cmd/routesight-ui
+
+FROM alpine:3.21
+RUN apk add --no-cache ca-certificates \
+    && (getent group 65534 >/dev/null || addgroup -g 65534 -S routesight-ui) \
+    && (getent passwd 65534 >/dev/null || adduser -u 65534 -S -G "$(getent group 65534 | cut -d: -f1)" -H -s /sbin/nologin routesight-ui)
+USER 65534:65534
+EXPOSE 8080
+COPY --from=go-builder /out/routesight-ui /usr/local/bin/routesight-ui
+ENTRYPOINT ["/usr/local/bin/routesight-ui"]

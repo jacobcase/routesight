@@ -1,0 +1,58 @@
+name: Web UI CI
+
+on:
+  pull_request:
+    paths:
+      - 'ui/**'
+      - 'go/internal/bff/**'
+      - 'go/cmd/routesight-ui/**'
+      - 'go/internal/cli/client/**'
+      - 'proto/**'
+      - '.github/workflows/web-ui.yml'
+  push:
+    branches: [web-ui]
+    paths:
+      - 'ui/**'
+      - 'go/internal/bff/**'
+      - 'go/cmd/routesight-ui/**'
+      - 'go/internal/cli/client/**'
+      - 'proto/**'
+      - '.github/workflows/web-ui.yml'
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
+  GOSUMDB: sum.golang.org
+  GOPROXY: https://proxy.golang.org,direct
+
+jobs:
+  verify-ui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '^1.27.5'
+          check-latest: true
+          cache-dependency-path: |
+            go/go.sum
+            go/tools.sum
+
+      - name: Build & typecheck React SPA
+        working-directory: ui
+        run: |
+          npm ci --ignore-scripts
+          npm rebuild esbuild
+          npm run typecheck
+          npm run build:embed
+
+      - name: Build & test routesight-ui BFF and CLI credential helper
+        working-directory: go
+        run: |
+          go test -race -count=1 ./internal/bff/... ./internal/cli/... ./internal/tlsutil/...
+          go build -o bin/routesight-ui ./cmd/routesight-ui
+          go vet ./internal/bff/... ./cmd/routesight-ui/... ./internal/cli/...

@@ -1,0 +1,103 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: routesight-ui
+  namespace: routesight
+  labels:
+    app.kubernetes.io/name: routesight-ui
+    app.kubernetes.io/part-of: routesight
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: routesight-ui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: routesight-ui
+        app.kubernetes.io/part-of: routesight
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: routesight-ui
+          image: ghcr.io/jacobcase/routesight-ui:dev
+          args:
+            - "--listen=0.0.0.0:8080"
+            - "--auth-mode=oidc"
+            - "--admin-groups=routesight-admins"
+            - "--viewer-groups=routesight-viewers"
+            - "--endpoint=routesight-cp-0.routesight-cp.routesight.svc.cluster.local:9443,routesight-cp-1.routesight-cp.routesight.svc.cluster.local:9443,routesight-cp-2.routesight-cp.routesight.svc.cluster.local:9443"
+            - "--server-name=cp.routesight.local"
+            - "--cert=/etc/routesight-ui/tls/tls.crt"
+            - "--key=/etc/routesight-ui/tls/tls.key"
+            - "--trust-bundle=/etc/routesight-ui/tls/ca.crt"
+          env:
+            - name: ROUTESIGHT_UI_OIDC_ISSUER
+              valueFrom:
+                secretKeyRef:
+                  name: routesight-ui-oidc
+                  key: issuer_url
+            - name: ROUTESIGHT_UI_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: routesight-ui-oidc
+                  key: client_id
+            - name: ROUTESIGHT_UI_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: routesight-ui-oidc
+                  key: client_secret
+            - name: ROUTESIGHT_UI_OIDC_REDIRECT_URL
+              valueFrom:
+                secretKeyRef:
+                  name: routesight-ui-oidc
+                  key: redirect_url
+            - name: ROUTESIGHT_UI_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: routesight-ui-oidc
+                  key: cookie_secret
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /api/v1/session
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/v1/session
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: cp-client-tls
+              mountPath: /etc/routesight-ui/tls
+              readOnly: true
+      volumes:
+        - name: cp-client-tls
+          secret:
+            secretName: routesight-ui-cp-tls
+            defaultMode: 0440

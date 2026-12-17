@@ -1,0 +1,2 @@
+# Dedicated unprivileged service account for routesight-ui (isolated from CP & agent).
+u routesight-ui - "RouteSight Web UI" /var/lib/routesight-ui /usr/sbin/nologin

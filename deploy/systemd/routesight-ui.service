@@ -1,0 +1,51 @@
+[Unit]
+Description=RouteSight Web UI (BFF + Embedded SPA)
+Documentation=https://github.com/jacobcase/routesight/blob/web-ui/ui/README.md
+After=network-online.target time-sync.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=routesight-ui
+Group=routesight-ui
+EnvironmentFile=-/etc/routesight-ui/env
+ExecStart=/usr/local/bin/routesight-ui \
+  --listen 127.0.0.1:8080 \
+  --auth-mode oidc \
+  --endpoint cp.routesight.local:7443 \
+  --cert /etc/routesight-ui/client.crt \
+  --key /etc/routesight-ui/client.key \
+  --trust-bundle /etc/routesight-ui/ca.crt \
+  --audit-log /var/lib/routesight-ui/audit.jsonl
+Restart=always
+RestartSec=5s
+TimeoutStopSec=15s
+LimitNOFILE=16384
+
+ConfigurationDirectory=routesight-ui
+ConfigurationDirectoryMode=0750
+StateDirectory=routesight-ui
+StateDirectoryMode=0700
+UMask=0077
+
+# Strict kernel & filesystem hardening (zero capabilities, isolated from CP state/secrets).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
