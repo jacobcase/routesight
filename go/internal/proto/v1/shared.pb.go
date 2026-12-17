@@ -575,6 +575,8 @@ type TriggerSpec struct {
 	MaxPerHour      *uint32                `protobuf:"varint,6,opt,name=max_per_hour,json=maxPerHour,proto3,oneof" json:"max_per_hour,omitempty"`
 	PinDstAddr      *bool                  `protobuf:"varint,7,opt,name=pin_dst_addr,json=pinDstAddr,proto3,oneof" json:"pin_dst_addr,omitempty"`
 	TargetProbeSpec *ProbeSpec             `protobuf:"bytes,8,opt,name=target_probe_spec,json=targetProbeSpec,proto3" json:"target_probe_spec,omitempty"`
+	Count           *uint32                `protobuf:"varint,9,opt,name=count,proto3,oneof" json:"count,omitempty"`
+	IntervalMs      *uint64                `protobuf:"varint,10,opt,name=interval_ms,json=intervalMs,proto3,oneof" json:"interval_ms,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -665,6 +667,20 @@ func (x *TriggerSpec) GetTargetProbeSpec() *ProbeSpec {
 	return nil
 }
 
+func (x *TriggerSpec) GetCount() uint32 {
+	if x != nil && x.Count != nil {
+		return *x.Count
+	}
+	return 0
+}
+
+func (x *TriggerSpec) GetIntervalMs() uint64 {
+	if x != nil && x.IntervalMs != nil {
+		return *x.IntervalMs
+	}
+	return 0
+}
+
 // ProbeSpec is one concrete scheduled (or trigger-target) probe instruction.
 type ProbeSpec struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
@@ -679,7 +695,7 @@ type ProbeSpec struct {
 	Type                 ProbeType              `protobuf:"varint,9,opt,name=type,proto3,enum=routesight.v1.ProbeType" json:"type,omitempty"`
 	IntervalMs           uint64                 `protobuf:"varint,10,opt,name=interval_ms,json=intervalMs,proto3" json:"interval_ms,omitempty"`
 	TimeoutMs            uint64                 `protobuf:"varint,11,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	Count                *uint32                `protobuf:"varint,12,opt,name=count,proto3,oneof" json:"count,omitempty"`
+	Count                *uint32                `protobuf:"varint,12,opt,name=count,proto3,oneof" json:"count,omitempty"` // Reserved for wire compatibility; finite fire count lives on TriggerSpec.count.
 	PayloadBytes         *uint32                `protobuf:"varint,13,opt,name=payload_bytes,json=payloadBytes,proto3,oneof" json:"payload_bytes,omitempty"`
 	Dscp                 *uint32                `protobuf:"varint,14,opt,name=dscp,proto3,oneof" json:"dscp,omitempty"`
 	DontFragment         *bool                  `protobuf:"varint,15,opt,name=dont_fragment,json=dontFragment,proto3,oneof" json:"dont_fragment,omitempty"`
@@ -1238,7 +1254,7 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"_max_connsB\x12\n" +
 	"\x10_idle_timeout_msB\x15\n" +
 	"\x13_replay_state_totalB\x1a\n" +
-	"\x18_replay_state_per_sourceJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xec\x02\n" +
+	"\x18_replay_state_per_sourceJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xc7\x03\n" +
 	"\vTriggerSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fsource_probe\x18\x02 \x01(\tR\vsourceProbe\x12!\n" +
@@ -1250,9 +1266,15 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"maxPerHour\x88\x01\x01\x12%\n" +
 	"\fpin_dst_addr\x18\a \x01(\bH\x01R\n" +
 	"pinDstAddr\x88\x01\x01\x12D\n" +
-	"\x11target_probe_spec\x18\b \x01(\v2\x18.routesight.v1.ProbeSpecR\x0ftargetProbeSpecB\x0f\n" +
+	"\x11target_probe_spec\x18\b \x01(\v2\x18.routesight.v1.ProbeSpecR\x0ftargetProbeSpec\x12\x19\n" +
+	"\x05count\x18\t \x01(\rH\x02R\x05count\x88\x01\x01\x12$\n" +
+	"\vinterval_ms\x18\n" +
+	" \x01(\x04H\x03R\n" +
+	"intervalMs\x88\x01\x01B\x0f\n" +
 	"\r_max_per_hourB\x0f\n" +
-	"\r_pin_dst_addrJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xcb\n" +
+	"\r_pin_dst_addrB\b\n" +
+	"\x06_countB\x0e\n" +
+	"\f_interval_msJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xcb\n" +
 	"\n" +
 	"\tProbeSpec\x12\"\n" +
 	"\rtest_set_name\x18\x01 \x01(\tR\vtestSetName\x12\x1d\n" +

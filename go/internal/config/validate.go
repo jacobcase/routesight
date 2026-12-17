@@ -240,6 +240,18 @@ func ValidateMeshWithOptions(mesh *MeshConfig, inv *Inventory, allowDanglingAgen
 		if tr.MaxPerHour < 0 {
 			return nil, fmt.Errorf("trigger %s max_per_hour must be non-negative", name)
 		}
+		if tr.Count < 0 || tr.Count > 100 {
+			return nil, fmt.Errorf("trigger %s count %d out of range 0..100", name, tr.Count)
+		}
+		if tr.Interval.Duration < 0 {
+			return nil, fmt.Errorf("trigger %s interval must be positive (got %s)", name, tr.Interval.Duration)
+		}
+		if tr.Interval.Duration > 0 {
+			targetDef := mesh.Probes[tr.TargetProbe]
+			if (targetDef.Type == ProbeICMP || targetDef.Type == ProbeUDPTwoWay || targetDef.Type == ProbeTCP) && tr.Interval.Duration < time.Millisecond {
+				return nil, fmt.Errorf("trigger %s interval %s below 1ms floor for %s probe", name, tr.Interval.Duration, targetDef.Type)
+			}
+		}
 		if tr.Cooldown.Duration < time.Second {
 			return nil, fmt.Errorf("trigger %s cooldown must be >= 1s (got %s)", name, tr.Cooldown.Duration)
 		}
@@ -439,9 +451,6 @@ func validateProbe(name string, p ProbeDef, listeners map[string]ListenerDef) er
 	}
 	if p.DSCP > 63 {
 		return fmt.Errorf("probe %s: dscp %d out of range 0..63", name, p.DSCP)
-	}
-	if p.Count < 0 {
-		return fmt.Errorf("probe %s: count must be non-negative", name)
 	}
 	if p.ListenerRef != "" {
 		ldef, ok := listeners[p.ListenerRef]
@@ -667,15 +676,11 @@ func estimateProbePPS(p ProbeDef) float64 {
 	if p.Interval.Duration <= 0 {
 		return 0
 	}
-	cnt := p.Count
-	if cnt < 1 {
-		cnt = 1
-	}
 	burst := p.BurstSize
 	if burst < 1 {
 		burst = 1
 	}
-	pkts := cnt * burst
+	pkts := burst
 	switch p.Type {
 	case ProbePath:
 		hops := p.MaxHops

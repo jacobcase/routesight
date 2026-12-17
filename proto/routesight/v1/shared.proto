@@ -101,6 +101,8 @@ message TriggerSpec {
   optional uint32 max_per_hour = 6;
   optional bool pin_dst_addr = 7;
   ProbeSpec target_probe_spec = 8;
+  optional uint32 count = 9;
+  optional uint64 interval_ms = 10;
 }
 
 // ProbeSpec is one concrete scheduled (or trigger-target) probe instruction.
@@ -119,7 +121,7 @@ message ProbeSpec {
   ProbeType type = 9;
   uint64 interval_ms = 10;
   uint64 timeout_ms = 11;
-  optional uint32 count = 12;
+  optional uint32 count = 12; // Reserved for wire compatibility; finite fire count lives on TriggerSpec.count.
   optional uint32 payload_bytes = 13;
   optional uint32 dscp = 14;
   optional bool dont_fragment = 15;

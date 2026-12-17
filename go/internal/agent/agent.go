@@ -673,6 +673,10 @@ func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pin
 	if spec == nil {
 		return
 	}
+	// Fixed 10-minute maximum wall-clock cap per trigger fire (docs/design.md §Cross-probe trigger mechanism).
+	fireCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+
 	r.mu.RLock()
 	var selfID uint32
 	if r.activeBundle != nil {
@@ -685,30 +689,67 @@ func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pin
 	dst := pinned
 	if !dst.IsValid() {
 		var ok bool
-		dst, ok = r.resolveAndCheckEgress(ctx, spec)
+		dst, ok = r.resolveAndCheckEgress(fireCtx, spec)
 		if !ok {
 			return
 		}
 	} else if ev != nil && !ev.Allow(dst) {
 		r.egressDeniedTotal.Inc()
-		r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
+		r.emitter.Emit(fireCtx, events.EgressDenied, map[string]any{
 			"probe_instance": tr.GetName(),
 			"dst":            dst.String(),
 		})
 		return
 	}
-	outcome := probes.RunOnce(ctx, probes.RunEnv{
+
+	count := int(tr.GetCount())
+	if count < 1 {
+		count = 1
+	} else if count > 100 {
+		count = 100
+	}
+	interval := time.Duration(tr.GetIntervalMs()) * time.Millisecond
+	if interval <= 0 {
+		interval = time.Duration(spec.GetIntervalMs()) * time.Millisecond
+	}
+	if interval <= 0 {
+		interval = time.Second
+	}
+
+	var chainRules []*triggers.CompiledRule
+	var ring *triggers.RingBuffer
+	if disp != nil && len(spec.GetTriggers()) > 0 {
+		if rules, err := disp.Compile(spec.GetTriggers()); err == nil && len(rules) > 0 {
+			chainRules = rules
+			ring = triggers.NewRingBuffer(max(64, count))
+		}
+	}
+
+	runEnv := probes.RunEnv{
 		SelfAgentID: selfID,
 		SenderState: r.senderSt,
 		KeyRing:     r.keyRing,
 		Demuxer:     r.demuxer,
 		Emitter:     r.emitter,
-	}, spec, dst, nil)
-	r.observeOutcome(spec, outcome)
-	if disp != nil && len(spec.GetTriggers()) > 0 {
-		if rules, err := disp.Compile(spec.GetTriggers()); err == nil && len(rules) > 0 {
-			ring := triggers.NewRingBuffer(64)
-			disp.Evaluate(ctx, ring, rules, outcome, depth)
+	}
+
+	for i := 0; i < count; i++ {
+		if fireCtx.Err() != nil {
+			return
+		}
+		outcome := probes.RunOnce(fireCtx, runEnv, spec, dst, nil)
+		r.observeOutcome(spec, outcome)
+		if disp != nil && len(chainRules) > 0 {
+			disp.Evaluate(fireCtx, ring, chainRules, outcome, depth)
+		}
+		if i+1 < count {
+			timer := time.NewTimer(interval)
+			select {
+			case <-fireCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		}
 	}
 }

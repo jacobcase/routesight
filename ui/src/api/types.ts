@@ -296,7 +296,6 @@ export interface ProbeDTO {
   type: ProbeType
   interval?: string
   timeout: string
-  count?: number
   payload_bytes?: number
   dscp?: number
   dont_fragment?: boolean
@@ -333,6 +332,8 @@ export interface TriggerDTO {
   source_probe: string
   target_probe: string
   condition: string
+  count?: number
+  interval?: string
   cooldown: string
   max_per_hour?: number
   pin_dst_addr?: boolean

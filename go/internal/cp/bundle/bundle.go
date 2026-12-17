@@ -367,6 +367,14 @@ func toProbeSpec(inst config.ResolvedInstance, regMap map[string]store.AgentRegR
 			v := bool(*tr.Def.PinDstAddr)
 			ts.PinDstAddr = &v
 		}
+		if tr.Def.Count > 0 {
+			v := uint32(tr.Def.Count)
+			ts.Count = &v
+		}
+		if tr.Def.Interval.Duration > 0 {
+			v := uint64(tr.Def.Interval.Milliseconds())
+			ts.IntervalMs = &v
+		}
 		spec.Triggers = append(spec.Triggers, ts)
 	}
 	return spec
@@ -380,10 +388,6 @@ func probeDefToProto(p config.ProbeDef) *v1.ProbeSpec {
 		Auth:          toProtoAuth(p.Auth),
 		TlsServerName: p.TLSServerName,
 		PathProtocol:  p.PathProtocol,
-	}
-	if p.Count > 0 {
-		v := uint32(p.Count)
-		spec.Count = &v
 	}
 	if p.PayloadBytes > 0 {
 		v := uint32(p.PayloadBytes)

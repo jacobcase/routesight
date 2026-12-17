@@ -75,7 +75,6 @@ type ProbeDTO struct {
 	Type                 string            `json:"type"`
 	Interval             string            `json:"interval,omitempty"`
 	Timeout              string            `json:"timeout"`
-	Count                int               `json:"count,omitempty"`
 	PayloadBytes         int               `json:"payload_bytes,omitempty"`
 	DSCP                 uint8             `json:"dscp,omitempty"`
 	DontFragment         *bool             `json:"dont_fragment,omitempty"`
@@ -112,6 +111,8 @@ type TriggerDTO struct {
 	SourceProbe string `json:"source_probe"`
 	TargetProbe string `json:"target_probe"`
 	Condition   string `json:"condition"`
+	Count       int    `json:"count,omitempty"`
+	Interval    string `json:"interval,omitempty"`
 	Cooldown    string `json:"cooldown"`
 	MaxPerHour  int    `json:"max_per_hour,omitempty"`
 	PinDstAddr  *bool  `json:"pin_dst_addr,omitempty"`
@@ -254,7 +255,6 @@ func meshToDTO(m *config.MeshConfig) *MeshDTO {
 			Type:                 string(p.Type),
 			Interval:             durToStr(p.Interval),
 			Timeout:              durToStr(p.Timeout),
-			Count:                p.Count,
 			PayloadBytes:         p.PayloadBytes,
 			DSCP:                 p.DSCP,
 			DontFragment:         strictBoolToPtr(p.DontFragment),
@@ -293,6 +293,8 @@ func meshToDTO(m *config.MeshConfig) *MeshDTO {
 			SourceProbe: tr.SourceProbe,
 			TargetProbe: tr.TargetProbe,
 			Condition:   tr.Condition,
+			Count:       tr.Count,
+			Interval:    durToStr(tr.Interval),
 			Cooldown:    durToStr(tr.Cooldown),
 			MaxPerHour:  tr.MaxPerHour,
 			PinDstAddr:  strictBoolToPtr(tr.PinDstAddr),
@@ -415,7 +417,6 @@ func dtoToMesh(d *MeshDTO) (*config.MeshConfig, error) {
 				Type:                 config.ProbeType(p.Type),
 				Interval:             iv,
 				Timeout:              to,
-				Count:                p.Count,
 				PayloadBytes:         p.PayloadBytes,
 				DSCP:                 p.DSCP,
 				DontFragment:         ptrToStrictBool(p.DontFragment),
@@ -460,10 +461,16 @@ func dtoToMesh(d *MeshDTO) (*config.MeshConfig, error) {
 			if err != nil {
 				return nil, fmt.Errorf("trigger %s cooldown: %w", k, err)
 			}
+			iv, err := strToDur(tr.Interval)
+			if err != nil {
+				return nil, fmt.Errorf("trigger %s interval: %w", k, err)
+			}
 			out.Triggers[k] = config.TriggerDef{
 				SourceProbe: tr.SourceProbe,
 				TargetProbe: tr.TargetProbe,
 				Condition:   tr.Condition,
+				Count:       tr.Count,
+				Interval:    iv,
 				Cooldown:    cd,
 				MaxPerHour:  tr.MaxPerHour,
 				PinDstAddr:  ptrToStrictBool(tr.PinDstAddr),

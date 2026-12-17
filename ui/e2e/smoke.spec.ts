@@ -27,10 +27,12 @@ test.describe('RouteSight Web UI E2E Smoke Suite', () => {
     await expect(page.getByText('Payload Bytes (Dummy Padding)')).toBeVisible()
     await expect(page.getByText("Set Don't Fragment (DF)")).toBeVisible()
 
-    // Switch to Triggers sub-tab inside Probe Studio and confirm DAG + editor render.
+    // Switch to Triggers sub-tab inside Probe Studio and confirm DAG + trigger count/interval controls render.
     await page.getByRole('link', { name: /Triggers/ }).click()
     await expect(page).toHaveURL(/\/studio\/triggers/)
     await expect(page.getByRole('heading', { name: 'Trigger: icmp_loss_to_path' })).toBeVisible()
+    await expect(page.getByText('Fire Count')).toBeVisible()
+    await expect(page.getByText('Fire Interval')).toBeVisible()
 
     // Navigate cleanly OUT of Probe Studio to bbolt Inspector (proves no render-loop freeze).
     await nav.getByRole('link', { name: /bbolt Inspector/ }).click()

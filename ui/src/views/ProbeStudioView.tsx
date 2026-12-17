@@ -572,7 +572,7 @@ export function ProbeStudioView({
                   </div>
 
                   {/* Core Schedule Fields */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
                       <Label hint=">= 100ms" help="Time between consecutive probe ticks (e.g. 1s, 500ms). Shorter intervals increase per-agent PPS budget usage.">
                         Interval
@@ -615,24 +615,6 @@ export function ProbeStudioView({
                         onChange={(e) =>
                           mutateDraft((m) => {
                             m.probes![selectedProbe].dscp = Number(e.target.value) || 0
-                          })
-                        }
-                        className="font-mono"
-                      />
-                    </div>
-                    <div>
-                      <Label hint="0 = default (1)" help="Optional packets/samples per scheduled execution tick (scales per-agent PPS estimate). Leave 0 for default single execution.">
-                        Count / Tick
-                      </Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={64}
-                        value={activeProbe.count ?? 0}
-                        onChange={(e) =>
-                          mutateDraft((m) => {
-                            const v = Number(e.target.value) || 0
-                            m.probes![selectedProbe].count = v > 0 ? v : undefined
                           })
                         }
                         className="font-mono"
@@ -1258,7 +1240,47 @@ export function ProbeStudioView({
                     }
                   />
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                      <Label
+                        hint="1..100 (0 = 1)"
+                        help="How many finite executions each trigger fire runs: count ICMP packets, UDP bursts, TCP runs, Path trace cycles, or PMTUD sweeps (capped at 10m wall-clock)."
+                      >
+                        Fire Count
+                      </Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={activeTrigger.count ?? 0}
+                        onChange={(e) =>
+                          mutateDraft((m) => {
+                            const v = Number(e.target.value) || 0
+                            m.triggers![selectedTrigger].count = v > 0 ? v : undefined
+                          })
+                        }
+                        placeholder="1"
+                        className="font-mono"
+                      />
+                    </div>
+                    <div>
+                      <Label
+                        hint="optional"
+                        help="Spacing between iterations when Fire Count > 1 (e.g. 500ms, 5s). Leave blank to inherit the target probe’s own interval."
+                      >
+                        Fire Interval
+                      </Label>
+                      <Input
+                        value={activeTrigger.interval || ''}
+                        onChange={(e) =>
+                          mutateDraft((m) => {
+                            m.triggers![selectedTrigger].interval = e.target.value || undefined
+                          })
+                        }
+                        placeholder="target probe interval"
+                        className="font-mono"
+                      />
+                    </div>
                     <div>
                       <Label hint=">= 1s" help="Minimum quiet period after a trigger fires for a given (source, target) pair before it may fire again.">
                         Cooldown
@@ -1290,21 +1312,21 @@ export function ProbeStudioView({
                         className="font-mono"
                       />
                     </div>
-                    <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={activeTrigger.pin_dst_addr !== false}
-                        onChange={(e) =>
-                          mutateDraft((m) => {
-                            m.triggers![selectedTrigger].pin_dst_addr = e.target.checked
-                          })
-                        }
-                        className="accent-cyan-400"
-                      />
-                      Pin $dst_addr (originating IP)
-                      <HelpTip text="Pins the fired diagnostic probe to the exact resolved destination IP that triggered the alert, preventing DNS round-robin from tracing a different host." />
-                    </label>
                   </div>
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={activeTrigger.pin_dst_addr !== false}
+                      onChange={(e) =>
+                        mutateDraft((m) => {
+                          m.triggers![selectedTrigger].pin_dst_addr = e.target.checked
+                        })
+                      }
+                      className="accent-cyan-400"
+                    />
+                    Pin $dst_addr (originating IP)
+                    <HelpTip text="Pins the fired diagnostic probe to the exact resolved destination IP that triggered the alert, preventing DNS round-robin from tracing a different host." />
+                  </label>
 
                   {/* Bindings quick-toggle across Test Sets */}
                   <div className="rounded-xl border border-slate-800 bg-[#080c14] p-3.5">

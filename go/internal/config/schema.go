@@ -240,7 +240,6 @@ type ProbeDef struct {
 	Type                 ProbeType         `yaml:"type"`
 	Interval             Duration          `yaml:"interval"`
 	Timeout              Duration          `yaml:"timeout"`
-	Count                int               `yaml:"count,omitempty"`
 	PayloadBytes         int               `yaml:"payload_bytes,omitempty"`
 	DSCP                 uint8             `yaml:"dscp,omitempty"`
 	DontFragment         *StrictBool       `yaml:"dont_fragment,omitempty"`
@@ -279,6 +278,8 @@ type TriggerDef struct {
 	SourceProbe string      `yaml:"source_probe"`
 	TargetProbe string      `yaml:"target_probe"`
 	Condition   string      `yaml:"condition"`
+	Count       int         `yaml:"count,omitempty"`
+	Interval    Duration    `yaml:"interval,omitempty"`
 	Cooldown    Duration    `yaml:"cooldown"`
 	MaxPerHour  int         `yaml:"max_per_hour,omitempty"`
 	PinDstAddr  *StrictBool `yaml:"pin_dst_addr,omitempty"`
