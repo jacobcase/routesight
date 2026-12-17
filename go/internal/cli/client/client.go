@@ -1,14 +1,17 @@
 // Package client handles CLI gRPC dialing across TCP mTLS cp_endpoints and
 // local Unix domain sockets (HostAdmin / AgentAdmin), profile resolution,
-// and leader failover (docs/design.md §CLI client).
+// cert_command credential helpers, and leader failover (docs/design.md §CLI client).
 package client
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,7 +25,13 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-// DialOptions controls how CLI commands connect to CP TCP, CP HostAdmin Unix, or AgentAdmin Unix.
+const (
+	DefaultCertRefreshMargin  = 10 * time.Minute
+	DefaultCertCommandTimeout = 120 * time.Second
+)
+
+// DialOptions controls how CLI commands (and routesight-ui) connect to CP TCP,
+// CP HostAdmin Unix, or AgentAdmin Unix.
 type DialOptions struct {
 	ConfigPath      string
 	ProfileName     string
@@ -33,11 +42,28 @@ type DialOptions struct {
 	KeyPath         string
 	TrustBundlePath string
 	ServerName      string
+
+	// ReloadContext, when non-nil (for long-lived clients such as routesight-ui),
+	// starts 30 s background cert & trust-bundle hot-reloading until canceled.
+	ReloadContext context.Context
+
+	// HelperOutput receives cert_command stdout/stderr (typically out.Err so CLI
+	// --json stdout is never corrupted). Defaults to io.Discard when nil.
+	HelperOutput io.Writer
 }
 
-// ResolveProfile merges CLI config file + profile + env + explicit flag overrides.
-func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
-	var prof config.CLIProfile
+// ResolvedProfileMeta carries the merged CLIProfile along with provenance needed
+// for safe cert_command execution.
+type ResolvedProfileMeta struct {
+	Profile     config.CLIProfile
+	ProfileName string
+	ConfigPath  string
+}
+
+// ResolveProfileMeta merges CLI config file + profile + env + explicit flag overrides
+// and returns provenance metadata.
+func ResolveProfileMeta(opts DialOptions) (ResolvedProfileMeta, error) {
+	var meta ResolvedProfileMeta
 	cfgPath := opts.ConfigPath
 	if cfgPath == "" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -48,25 +74,28 @@ func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
 		}
 	}
 	if cfgPath == "" && opts.ProfileName != "" {
-		return prof, fmt.Errorf("cli profile %q requested, but no CLI config file was found", opts.ProfileName)
+		return meta, fmt.Errorf("cli profile %q requested, but no CLI config file was found", opts.ProfileName)
 	}
+	meta.ConfigPath = cfgPath
+	var prof config.CLIProfile
 	if cfgPath != "" {
 		raw, _, err := platform.ReadRegularFileLimited(cfgPath, 1024*1024, false)
 		if err != nil {
-			return prof, fmt.Errorf("read cli config %s: %w", cfgPath, err)
+			return meta, fmt.Errorf("read cli config %s: %w", cfgPath, err)
 		}
 		cliCfg, err := config.ParseCLIConfig(raw)
 		if err != nil {
-			return prof, err
+			return meta, err
 		}
 		pName := opts.ProfileName
 		if pName == "" {
 			pName = cliCfg.DefaultProfile
 		}
+		meta.ProfileName = pName
 		if pName != "" {
 			p, ok := cliCfg.Profiles[pName]
 			if !ok {
-				return prof, fmt.Errorf("cli profile %q not found in %s", pName, cfgPath)
+				return meta, fmt.Errorf("cli profile %q not found in %s", pName, cfgPath)
 			}
 			prof = p
 		}
@@ -104,7 +133,113 @@ func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
 	if opts.ServerName != "" {
 		prof.ServerName = opts.ServerName
 	}
-	return prof, nil
+	meta.Profile = prof
+	return meta, nil
+}
+
+// ResolveProfile merges CLI config file + profile + env + explicit flag overrides.
+func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
+	meta, err := ResolveProfileMeta(opts)
+	return meta.Profile, err
+}
+
+// checkCLIConfigSafeForExec enforces docs/security-spec.md §CLI credential helper:
+// cli.yaml MUST be a regular file not writable by group or others before running cert_command.
+func checkCLIConfigSafeForExec(cfgPath string) error {
+	if cfgPath == "" {
+		return errors.New("cert_command requires a local cli.yaml file")
+	}
+	fi, err := os.Lstat(cfgPath)
+	if err != nil {
+		return fmt.Errorf("stat cli config %s: %w", cfgPath, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing cert_command: %s is not a regular file", cfgPath)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("refusing cert_command: %s has unsafe writable mode %#o (must not be group/world writable)", cfgPath, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// CertStatus reports the result of checking or refreshing a client mTLS certificate.
+type CertStatus struct {
+	Refreshed bool
+	Leaf      *x509.Certificate
+}
+
+// EnsureClientCert verifies the profile's mTLS client cert/key and invokes prof.CertCommand
+// directly (no shell, stdout -> helperOut) when missing, invalid, expiring within cert_refresh_margin,
+// or when force is true.
+func EnsureClientCert(ctx context.Context, meta ResolvedProfileMeta, helperOut io.Writer, force bool) (CertStatus, error) {
+	prof := meta.Profile
+	margin := prof.CertRefreshMargin.Duration
+	if margin <= 0 {
+		margin = DefaultCertRefreshMargin
+	}
+
+	if !force && prof.CertPath != "" && prof.KeyPath != "" {
+		if rc, err := tlsutil.NewReloadingCert(prof.CertPath, prof.KeyPath, "", nil, nil); err == nil {
+			if leaf := rc.Leaf(); leaf != nil {
+				now := time.Now()
+				if !now.Before(leaf.NotBefore) && leaf.NotAfter.Sub(now) > margin {
+					return CertStatus{Refreshed: false, Leaf: leaf}, nil
+				}
+			}
+		}
+	}
+
+	if len(prof.CertCommand) == 0 {
+		if force {
+			return CertStatus{}, errors.New("no cert_command configured in CLI profile")
+		}
+		return CertStatus{}, nil
+	}
+
+	if err := checkCLIConfigSafeForExec(meta.ConfigPath); err != nil {
+		return CertStatus{}, err
+	}
+	if strings.TrimSpace(prof.CertCommand[0]) == "" {
+		return CertStatus{}, errors.New("cert_command[0] must be a non-empty executable path or name")
+	}
+
+	timeout := prof.CertCommandTimeout.Duration
+	if timeout <= 0 {
+		timeout = DefaultCertCommandTimeout
+	}
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	// Direct argv execution — NEVER invoke a shell (docs/security-spec.md §CLI credential helper).
+	//nolint:gosec // G204: operator-configured local cli.yaml verified non-group/world-writable above; direct argv only.
+	cmd := exec.CommandContext(cmdCtx, prof.CertCommand[0], prof.CertCommand[1:]...)
+	if helperOut == nil {
+		helperOut = io.Discard
+	}
+	cmd.Stdin = os.Stdin
+	// Route helper stdout/stderr to helperOut (CLI out.Err) so --json stdout is never corrupted.
+	cmd.Stdout = helperOut
+	cmd.Stderr = helperOut
+	cmd.Env = append(os.Environ(),
+		"ROUTESIGHT_PROFILE="+meta.ProfileName,
+		"ROUTESIGHT_CERT_PATH="+prof.CertPath,
+		"ROUTESIGHT_KEY_PATH="+prof.KeyPath,
+		"ROUTESIGHT_TRUST_BUNDLE_PATH="+prof.TrustBundlePath,
+	)
+
+	if err := cmd.Run(); err != nil {
+		return CertStatus{}, fmt.Errorf("cert_command %q failed: %w", prof.CertCommand[0], err)
+	}
+
+	// Re-verify freshly written cert/key permissions, pairing, and validity window.
+	if prof.CertPath == "" || prof.KeyPath == "" {
+		return CertStatus{}, errors.New("cert_command succeeded, but cert_path and key_path must be configured")
+	}
+	rc, err := tlsutil.NewReloadingCert(prof.CertPath, prof.KeyPath, "", nil, nil)
+	if err != nil {
+		return CertStatus{}, fmt.Errorf("post-cert_command validation failed: %w", err)
+	}
+	return CertStatus{Refreshed: true, Leaf: rc.Leaf()}, nil
 }
 
 func parseUnixTarget(target string) (string, bool) {
@@ -143,16 +278,17 @@ func pickReachableEndpoint(endpoints []string) string {
 // DialControlPlane opens a gRPC connection to the CP (preferring explicit endpoint,
 // then profile cp_endpoints with failover, then host_admin_socket, then default admin.sock).
 func DialControlPlane(opts DialOptions) (*grpc.ClientConn, error) {
-	prof, err := ResolveProfile(opts)
+	meta, err := ResolveProfileMeta(opts)
 	if err != nil {
 		return nil, err
 	}
+	prof := meta.Profile
 	if len(prof.CPEndpoints) > 0 {
 		target := pickReachableEndpoint(prof.CPEndpoints)
 		if sock, isUnix := parseUnixTarget(target); isUnix {
 			return dialUnix(sock)
 		}
-		return dialMTLS(target, prof)
+		return dialMTLS(target, meta, opts.ReloadContext, opts.HelperOutput)
 	}
 	if prof.HostAdminSocket != "" {
 		return dialUnix(prof.HostAdminSocket)
@@ -164,10 +300,11 @@ func DialControlPlane(opts DialOptions) (*grpc.ClientConn, error) {
 // DialHostAdmin opens a gRPC connection to HostAdmin, honoring explicit CLI flags
 // (--host-admin-socket, --endpoint) before profile settings and default admin.sock.
 func DialHostAdmin(opts DialOptions) (*grpc.ClientConn, error) {
-	prof, err := ResolveProfile(opts)
+	meta, err := ResolveProfileMeta(opts)
 	if err != nil {
 		return nil, err
 	}
+	prof := meta.Profile
 	if opts.HostAdminSocket != "" {
 		return dialUnix(opts.HostAdminSocket)
 	}
@@ -176,7 +313,7 @@ func DialHostAdmin(opts DialOptions) (*grpc.ClientConn, error) {
 		if sock, isUnix := parseUnixTarget(target); isUnix {
 			return dialUnix(sock)
 		}
-		return dialMTLS(target, prof)
+		return dialMTLS(target, meta, opts.ReloadContext, opts.HelperOutput)
 	}
 	if prof.HostAdminSocket != "" {
 		return dialUnix(prof.HostAdminSocket)
@@ -210,7 +347,13 @@ func dialUnix(sockPath string) (*grpc.ClientConn, error) {
 	)
 }
 
-func dialMTLS(target string, prof config.CLIProfile) (*grpc.ClientConn, error) {
+func dialMTLS(target string, meta ResolvedProfileMeta, reloadCtx context.Context, helperOut io.Writer) (*grpc.ClientConn, error) {
+	prof := meta.Profile
+	if len(prof.CertCommand) > 0 {
+		if _, err := EnsureClientCert(context.Background(), meta, helperOut, false); err != nil {
+			return nil, err
+		}
+	}
 	if prof.CertPath == "" || prof.KeyPath == "" || prof.TrustBundlePath == "" {
 		return nil, errors.New("TCP CP connection requires --cert, --key, and --trust-bundle (or a CLI profile)")
 	}
@@ -221,6 +364,10 @@ func dialMTLS(target string, prof config.CLIProfile) (*grpc.ClientConn, error) {
 	tb, err := tlsutil.NewReloadingTrustBundle(prof.TrustBundlePath, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("load trust bundle: %w", err)
+	}
+	if reloadCtx != nil {
+		rc.StartPoll(reloadCtx)
+		tb.StartPoll(reloadCtx)
 	}
 	tlsCfg, err := tlsutil.Outbound(tb.Pool(), rc, prof.ServerName)
 	if err != nil {

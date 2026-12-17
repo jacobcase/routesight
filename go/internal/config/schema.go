@@ -422,13 +422,16 @@ type CLIConfig struct {
 
 // CLIProfile holds connection credentials and endpoints for one CP environment.
 type CLIProfile struct {
-	CPEndpoints     []string `yaml:"cp_endpoints,omitempty"`
-	HostAdminSocket string   `yaml:"host_admin_socket,omitempty"`
-	AgentSocket     string   `yaml:"agent_socket,omitempty"`
-	CertPath        string   `yaml:"cert_path,omitempty"`
-	KeyPath         string   `yaml:"key_path,omitempty"`
-	TrustBundlePath string   `yaml:"trust_bundle_path,omitempty"`
-	ServerName      string   `yaml:"server_name,omitempty"`
+	CPEndpoints        []string `yaml:"cp_endpoints,omitempty"`
+	HostAdminSocket    string   `yaml:"host_admin_socket,omitempty"`
+	AgentSocket        string   `yaml:"agent_socket,omitempty"`
+	CertPath           string   `yaml:"cert_path,omitempty"`
+	KeyPath            string   `yaml:"key_path,omitempty"`
+	TrustBundlePath    string   `yaml:"trust_bundle_path,omitempty"`
+	ServerName         string   `yaml:"server_name,omitempty"`
+	CertCommand        []string `yaml:"cert_command,omitempty"`
+	CertRefreshMargin  Duration `yaml:"cert_refresh_margin,omitempty"`
+	CertCommandTimeout Duration `yaml:"cert_command_timeout,omitempty"`
 }
 
 // ScanSafeConfigBytes rejects invalid UTF-8, embedded NUL, C0 controls (except \t, \n, \r),

@@ -24,6 +24,7 @@ import (
 	"github.com/expr-lang/expr"
 	"github.com/jacobcase/routesight/go/internal/agent"
 	"github.com/jacobcase/routesight/go/internal/audit"
+	"github.com/jacobcase/routesight/go/internal/auth"
 	"github.com/jacobcase/routesight/go/internal/cli/client"
 	"github.com/jacobcase/routesight/go/internal/cli/exitcode"
 	"github.com/jacobcase/routesight/go/internal/cli/output"
@@ -72,6 +73,7 @@ func NewRootCmd(out *output.Streams) *cobra.Command {
 		SilenceErrors: true,
 		PersistentPreRun: func(_ *cobra.Command, _ []string) {
 			out.JSON = opts.JSON
+			opts.Dial.HelperOutput = out.Err
 		},
 	}
 
@@ -93,6 +95,7 @@ func NewRootCmd(out *output.Streams) *cobra.Command {
 
 	root.AddCommand(
 		newVersionCmd(out),
+		newLoginCmd(opts, out),
 		newServeCmd(out),
 		newAgentCmd(opts, out),
 		newValidateCmd(out),
@@ -129,6 +132,49 @@ func newVersionCmd(out *output.Streams) *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func newLoginCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	var force bool
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Refresh short-lived client mTLS certificate via profile cert_command",
+		RunE: func(c *cobra.Command, _ []string) error {
+			meta, err := client.ResolveProfileMeta(opts.Dial)
+			if err != nil {
+				return exitcode.Wrap(exitcode.AuthFailed, "PROFILE_RESOLVE", err)
+			}
+			st, err := client.EnsureClientCert(c.Context(), meta, out.Err, force)
+			if err != nil {
+				return exitcode.Wrap(exitcode.AuthFailed, "CERT_LOGIN_FAILED", err)
+			}
+			if st.Leaf == nil {
+				return exitcode.Wrap(exitcode.AuthFailed, "NO_CLIENT_CERT",
+					fmt.Errorf("no valid client certificate loaded for profile %q", meta.ProfileName))
+			}
+			sans := auth.ExtractCertSANs(st.Leaf)
+			info := map[string]any{
+				"profile":    meta.ProfileName,
+				"refreshed":  st.Refreshed,
+				"cert_path":  meta.Profile.CertPath,
+				"not_before": st.Leaf.NotBefore.UTC().Format(time.RFC3339),
+				"not_after":  st.Leaf.NotAfter.UTC().Format(time.RFC3339),
+				"sans":       sans,
+			}
+			if out.JSON {
+				return out.WriteJSON(info)
+			}
+			action := "valid"
+			if st.Refreshed {
+				action = "refreshed"
+			}
+			out.Printf("profile=%s status=%s expires=%s sans=%v\n",
+				meta.ProfileName, action, st.Leaf.NotAfter.UTC().Format(time.RFC3339), sans)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&force, "force", false, "Invoke cert_command even if the current certificate is still valid")
+	return cmd
 }
 
 func newServeCmd(out *output.Streams) *cobra.Command {
