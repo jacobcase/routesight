@@ -42,3 +42,10 @@ CLAUDE.local.md
 .env.*
 *.pem
 *.key
+
+# Web UI build artifacts & dependencies
+ui/node_modules/
+ui/dist/
+ui/*.tsbuildinfo
+go/internal/bff/static/dist/*
+!go/internal/bff/static/dist/.gitkeep

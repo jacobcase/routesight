@@ -19,7 +19,7 @@ LDFLAGS := -X github.com/jacobcase/routesight/go/internal/cp.VersionString=$(VER
            -X github.com/jacobcase/routesight/go/internal/agent.VersionString=$(VERSION) \
            -X github.com/jacobcase/routesight/go/internal/agent.GitCommit=$(REVISION)
 
-.PHONY: proto proto-lint build test test-zero-alloc test-integ live-smoke fuzz lint fmt vuln clean
+.PHONY: proto proto-lint build build-ui run-ui-demo test test-zero-alloc test-integ live-smoke fuzz lint fmt vuln clean
 
 proto:
 	@rm -rf $(GENPROTO_DIR)
@@ -33,6 +33,14 @@ proto-lint:
 build:
 	mkdir -p bin
 	go build -ldflags "$(LDFLAGS)" -o bin/routesight ./cmd/routesight
+
+build-ui:
+	cd ../ui && npm run build:embed
+	mkdir -p bin
+	go build -ldflags "$(LDFLAGS)" -o bin/routesight-ui ./cmd/routesight-ui
+
+run-ui-demo: build-ui
+	./bin/routesight-ui --demo
 
 test:
 	go test -race ./...

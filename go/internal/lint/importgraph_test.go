@@ -188,3 +188,55 @@ func TestBboltWritesConfined(t *testing.T) {
 		return nil
 	})
 }
+
+// TestMainBinaryIsolation enforces that the core `routesight` binary (cmd/routesight)
+// never transitively imports the Web UI BFF or OIDC/JOSE/OAuth2 packages.
+func TestMainBinaryIsolation(t *testing.T) {
+	goRoot := filepath.Join("..", "..")
+	fset := token.NewFileSet()
+	visited := make(map[string]bool)
+
+	bannedPrefixes := []string{
+		modPrefix + "internal/bff",
+		"github.com/coreos/go-oidc",
+		"github.com/go-jose/go-jose",
+		"golang.org/x/oauth2",
+	}
+
+	var walkPkg func(relDir string)
+	walkPkg = func(relDir string) {
+		if visited[relDir] {
+			return
+		}
+		visited[relDir] = true
+		absDir := filepath.Join(goRoot, filepath.FromSlash(relDir))
+		entries, err := filepath.Glob(filepath.Join(absDir, "*.go"))
+		if err != nil {
+			t.Errorf("glob %s: %v", relDir, err)
+			return
+		}
+		for _, path := range entries {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Errorf("parse %s: %v", path, err)
+				continue
+			}
+			for _, imp := range f.Imports {
+				p := strings.Trim(imp.Path.Value, `"`)
+				for _, banned := range bannedPrefixes {
+					if p == banned || strings.HasPrefix(p, banned+"/") {
+						t.Errorf("cmd/routesight transitively imports forbidden package %q (via %s)", p, relDir)
+					}
+				}
+				if strings.HasPrefix(p, modPrefix) {
+					walkPkg(strings.TrimPrefix(p, modPrefix))
+				}
+			}
+		}
+	}
+
+	walkPkg("cmd/routesight")
+}
