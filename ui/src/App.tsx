@@ -8,7 +8,6 @@ import {
 } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Activity,
   Database,
   FileCode2,
   KeyRound,
@@ -24,6 +23,7 @@ import {
 import { api } from './api/client'
 import { CommandPalette } from './components/CommandPalette'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { RouteSightIcon } from './components/RouteSightIcon'
 import { Badge, Button, Card, Input, Label, Tooltip } from './components/ui'
 import { AuditTelemetryView } from './views/AuditTelemetryView'
 import { ConfigEditorView } from './views/ConfigEditorView'
@@ -159,7 +159,7 @@ export function App() {
           className="flex items-center gap-2.5 border-b border-slate-800/80 px-4 py-4 transition-colors hover:bg-slate-900/50"
         >
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-cyan-400 to-indigo-500 text-slate-950 shadow-lg shadow-cyan-950/50">
-            <Activity className="h-4.5 w-4.5 stroke-[2.5]" />
+            <RouteSightIcon className="h-8 w-8" />
           </div>
           <div>
             <div className="flex items-center gap-1.5 text-sm font-bold tracking-tight text-slate-100">
