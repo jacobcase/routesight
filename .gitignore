@@ -25,10 +25,12 @@ go/bin/
 # Reference-repo scratch space (clones of upstream tools used during research)
 /research/
 
-# Local Claude state that doesn't belong in the repo
-/.claude/settings.local.json
-/.claude/scheduled_tasks.lock
-/.claude/worktrees/
+# Local AI/editor configs & settings — never commit
+/.claude/
+/CLAUDE.md
+CLAUDE.local.md
+.cursor/
+.windsurf/
 
 # Plan-review pipeline transient state and stage prompts — regenerated per run
 /docs/reviews/prompts/

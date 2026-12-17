@@ -46,7 +46,6 @@ func (UnixPeerCreds) ServerHandshake(rawConn net.Conn) (net.Conn, credentials.Au
 func (UnixPeerCreds) Info() credentials.ProtocolInfo {
 	return credentials.ProtocolInfo{
 		SecurityProtocol: "local_uid",
-		SecurityVersion:  "1.0",
 	}
 }
 
