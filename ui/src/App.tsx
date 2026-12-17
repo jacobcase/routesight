@@ -18,9 +18,11 @@ import {
   Network,
   Radio,
   ScrollText,
+  Search,
   Zap,
 } from 'lucide-react'
 import { api } from './api/client'
+import { CommandPalette } from './components/CommandPalette'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Badge, Button, Card, Input, Label } from './components/ui'
 import { AuditTelemetryView } from './views/AuditTelemetryView'
@@ -57,7 +59,20 @@ export function App() {
   const qc = useQueryClient()
   const location = useLocation()
   const [sseConnected, setSseConnected] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
+
+  // Global Cmd+K / Ctrl+K shortcut for Quick Jump Command Palette.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   const sessionQuery = useQuery({
     queryKey: ['session'],
@@ -92,6 +107,10 @@ export function App() {
       qc.invalidateQueries({ queryKey: ['store'] })
       qc.invalidateQueries({ queryKey: ['psks'] })
       qc.invalidateQueries({ queryKey: ['audit'] })
+      qc.invalidateQueries({ queryKey: ['mesh'] })
+      qc.invalidateQueries({ queryKey: ['inventory'] })
+      qc.invalidateQueries({ queryKey: ['host-policy'] })
+      addToast('Control Plane state updated · refreshed live views', 'cyan')
     })
     es.onerror = () => setSseConnected(false)
     return () => {
@@ -244,6 +263,18 @@ export function App() {
             <p className="text-xs text-slate-400">{currentSection.desc}</p>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-800 bg-[#080c14] px-2.5 py-1.5 text-xs text-slate-400 transition-colors hover:border-cyan-500/50 hover:text-slate-200"
+              title="Quick Jump (Cmd+K / Ctrl+K)"
+            >
+              <Search className="h-3.5 w-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Quick Jump</span>
+              <kbd className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                ⌘K
+              </kbd>
+            </button>
             {hasHostAdmin && <Badge tone="indigo">HostAdmin Connected</Badge>}
             {session?.capabilities.demo_mode && (
               <Badge tone="amber">Embedded Real CP + bbolt Sandbox</Badge>
@@ -272,11 +303,11 @@ export function App() {
               <Route path="/store" element={<Navigate to="/store/buckets" replace />} />
               <Route
                 path="/store/:subTab"
-                element={<StoreInspectorView canWrite={canWrite} />}
+                element={<StoreInspectorView canWrite={canWrite} onToast={addToast} />}
               />
               <Route
                 path="/store/:subTab/:bucket"
-                element={<StoreInspectorView canWrite={canWrite} />}
+                element={<StoreInspectorView canWrite={canWrite} onToast={addToast} />}
               />
 
               <Route path="/config" element={<Navigate to="/config/mesh" replace />} />
@@ -309,6 +340,9 @@ export function App() {
           </ErrorBoundary>
         </div>
       </main>
+
+      {/* Quick Jump Command Palette */}
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
 
       {/* Toast Stack */}
       <div className="fixed right-5 bottom-5 z-50 flex max-w-md flex-col gap-2">

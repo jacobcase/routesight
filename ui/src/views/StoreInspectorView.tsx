@@ -29,7 +29,13 @@ import {
   formatRelativeUnix,
 } from '../components/ui'
 
-export function StoreInspectorView({ canWrite }: { canWrite: boolean }) {
+export function StoreInspectorView({
+  canWrite,
+  onToast,
+}: {
+  canWrite: boolean
+  onToast?: (msg: string, tone?: 'emerald' | 'rose' | 'cyan') => void
+}) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { subTab: rawSubTab, bucket: urlBucket } = useParams<{
@@ -43,6 +49,7 @@ export function StoreInspectorView({ canWrite }: { canWrite: boolean }) {
   const selectedBucket = urlBucket || 'meta'
   const selectedEntryKey = searchParams.get('key')
   const [search, setSearch] = useState('')
+  const [globalSearch, setGlobalSearch] = useState('')
 
   const { data, isLoading, error, refetch, isFetching } = useQuery({
     queryKey: ['store'],
@@ -54,18 +61,39 @@ export function StoreInspectorView({ canWrite }: { canWrite: boolean }) {
   const [revReason, setRevReason] = useState('')
   const revokeMut = useMutation({
     mutationFn: () => api.revokeCert(revSerial, revReason),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setRevSerial('')
       setRevReason('')
       qc.invalidateQueries({ queryKey: ['store'] })
       qc.invalidateQueries({ queryKey: ['audit'] })
+      onToast?.(`Revoked certificate serial ${res.cert_serial_hex}`, 'emerald')
     },
+    onError: (e) => onToast?.((e as Error).message, 'rose'),
   })
 
   const buckets = data?.buckets ?? []
   const agentRegistry = data?.agent_registry ?? []
   const agentRuntime = data?.agent_runtime ?? []
   const localRevocations = data?.local_revocations ?? []
+
+  const globalMatches = useMemo(() => {
+    const q = globalSearch.trim().toLowerCase()
+    if (!q) return []
+    const hits: Array<{ bucket: string; replicated: boolean; entry: StoreBucketEntry }> = []
+    for (const b of buckets) {
+      for (const e of b.entries ?? []) {
+        if (
+          b.name.toLowerCase().includes(q) ||
+          (e.key || '').toLowerCase().includes(q) ||
+          (e.value_text || '').toLowerCase().includes(q)
+        ) {
+          hits.push({ bucket: b.name, replicated: !!b.replicated, entry: e })
+          if (hits.length >= 40) return hits
+        }
+      }
+    }
+    return hits
+  }, [buckets, globalSearch])
 
   const activeBucket: StoreBucketView | undefined = useMemo(() => {
     if (!buckets.length) return undefined
@@ -226,11 +254,70 @@ export function StoreInspectorView({ canWrite }: { canWrite: boolean }) {
           ))}
         </div>
 
-        <Button size="sm" onClick={() => refetch()} disabled={isFetching}>
-          <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-          Snapshot Now
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-64">
+            <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-500" />
+            <Input
+              value={globalSearch}
+              onChange={(e) => setGlobalSearch(e.target.value)}
+              placeholder="Search across all 8 buckets..."
+              className="pl-8"
+            />
+          </div>
+          <Button size="sm" onClick={() => refetch()} disabled={isFetching}>
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+            Snapshot Now
+          </Button>
+        </div>
       </div>
+
+      {/* Cross-bucket global search results */}
+      {globalSearch.trim() !== '' && (
+        <Card className="border-cyan-500/35">
+          <CardHeader
+            title={`Global bbolt Search (${globalMatches.length}${globalMatches.length === 40 ? '+' : ''} matches)`}
+            subtitle={`Matching keys & values across all ${buckets.length} buckets for "${globalSearch.trim()}"`}
+            action={
+              <Button size="sm" variant="ghost" onClick={() => setGlobalSearch('')}>
+                Clear
+              </Button>
+            }
+          />
+          <div className="max-h-72 divide-y divide-slate-800/60 overflow-y-auto p-2">
+            {globalMatches.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500">
+                No matching keys or values across any bucket.
+              </div>
+            ) : (
+              globalMatches.map((m) => (
+                <button
+                  key={`${m.bucket}:${m.entry.key}`}
+                  type="button"
+                  onClick={() => {
+                    setGlobalSearch('')
+                    setSearch('')
+                    navigate(
+                      `/store/buckets/${encodeURIComponent(m.bucket)}?key=${encodeURIComponent(m.entry.key)}`
+                    )
+                  }}
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors hover:bg-slate-800/50"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 font-mono">
+                      <Badge tone={m.replicated ? 'cyan' : 'amber'}>{m.bucket}</Badge>
+                      <span className="truncate font-semibold text-slate-100">{m.entry.key}</span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[11px] text-slate-500">
+                      {(m.entry.value_text || '').replace(/\s+/g, ' ').slice(0, 100)}
+                    </div>
+                  </div>
+                  <Badge tone="slate">{m.entry.value_kind}</Badge>
+                </button>
+              ))
+            )}
+          </div>
+        </Card>
+      )}
 
       {/* Subtab 1: Full 8-Bucket Explorer */}
       {subTab === 'buckets' && (

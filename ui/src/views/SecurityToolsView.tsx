@@ -369,7 +369,45 @@ export function SecurityToolsView({
             ) : hpQuery.isLoading ? (
               <div className="h-48 animate-pulse rounded-lg bg-slate-900" />
             ) : hpQuery.data ? (
-              <CodeBlock code={hpQuery.data.yaml} maxHeight="500px" />
+              <div className="space-y-4">
+                {hpQuery.data.policy && (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {(
+                      [
+                        ['Admins (read/write)', hpQuery.data.policy.Principals?.Admins, 'rose'],
+                        ['Operators (read-only UI / CLI)', hpQuery.data.policy.Principals?.Operators, 'emerald'],
+                        ['Inventory Syncers', hpQuery.data.policy.Principals?.Inventory, 'cyan'],
+                        ['Agents', hpQuery.data.policy.Principals?.Agents, 'indigo'],
+                      ] as const
+                    ).map(([label, list, tone]) => (
+                      <div
+                        key={label}
+                        className="rounded-lg border border-slate-800 bg-[#080c14] p-3 text-xs"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="font-medium text-slate-300">{label}</span>
+                          <Badge tone={tone}>{(list ?? []).length}</Badge>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                          {(list ?? []).length > 0 ? (
+                            (list ?? []).map((t) => (
+                              <span
+                                key={t}
+                                className="rounded bg-slate-900 px-2 py-0.5 text-slate-200"
+                              >
+                                {t}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-slate-500">none configured</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <CodeBlock code={hpQuery.data.yaml} maxHeight="500px" />
+              </div>
             ) : (
               <div className="text-xs text-rose-300">Failed to load HostPolicy.</div>
             )}

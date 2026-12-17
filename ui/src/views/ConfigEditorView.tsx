@@ -8,6 +8,7 @@ import {
   FolderGit2,
   Plus,
   Rocket,
+  RotateCcw,
   Trash2,
 } from 'lucide-react'
 import { api } from '../api/client'
@@ -87,6 +88,7 @@ export function ConfigEditorView({
   const invQuery = useQuery({ queryKey: ['inventory'], queryFn: api.getInventory })
   const [selectedSource, setSelectedSource] = useState<string>(urlSource || '')
   const [newSourceName, setNewSourceName] = useState('')
+  const [confirmDeleteSrc, setConfirmDeleteSrc] = useState<string | null>(null)
   const [invYAML, setInvYAML] = useState('')
   const [invDirty, setInvDirty] = useState(false)
   const [invDiff, setInvDiff] = useState<{
@@ -195,9 +197,23 @@ export function ConfigEditorView({
           <Card className="lg:col-span-7">
             <CardHeader
               title="MeshConfig YAML"
-              subtitle="Strict YAML 1.2 (lowercase true/false, KnownFields enforced, byte-scanned)"
+              subtitle="Strict YAML 1.2 (lowercase true/false, KnownFields enforced · Cmd+Enter to Diff)"
               action={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {meshDirty && <Badge tone="amber">Unsaved</Badge>}
+                  {meshDirty && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setMeshYAML(meshQuery.data?.yaml || '')
+                        setMeshDirty(false)
+                        setMeshDiff(null)
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Revert
+                    </Button>
+                  )}
                   <CopyButton text={meshYAML} />
                   <Button size="sm" onClick={() => valMeshMut.mutate()}>
                     Validate
@@ -222,6 +238,12 @@ export function ConfigEditorView({
                 onChange={(e) => {
                   setMeshYAML(e.target.value)
                   setMeshDirty(true)
+                }}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault()
+                    diffMeshMut.mutate()
+                  }
                 }}
                 spellCheck={false}
                 rows={26}
@@ -338,7 +360,22 @@ export function ConfigEditorView({
               title={selectedSource ? `inventory/${selectedSource}` : 'Select Inventory Source'}
               action={
                 selectedSource && (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {invDirty && <Badge tone="amber">Unsaved</Badge>}
+                    {invDirty && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          const found = invQuery.data?.sources.find((s) => s.name === selectedSource)
+                          if (found) setInvYAML(found.yaml)
+                          setInvDirty(false)
+                          setInvDiff(null)
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                     <Button size="sm" onClick={() => diffInvMut.mutate()}>
                       Diff
                     </Button>
@@ -350,18 +387,39 @@ export function ConfigEditorView({
                     >
                       <Rocket className="h-3.5 w-3.5" /> Apply
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      disabled={!canWrite || deleteSrcMut.isPending}
-                      onClick={() => {
-                        if (window.confirm(`Delete inventory source "${selectedSource}"?`)) {
-                          deleteSrcMut.mutate(selectedSource)
-                        }
-                      }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
+                    {confirmDeleteSrc === selectedSource ? (
+                      <div className="flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2 py-0.5">
+                        <span className="text-[11px] text-rose-200">Delete?</span>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={deleteSrcMut.isPending}
+                          onClick={() => {
+                            const target = selectedSource
+                            setConfirmDeleteSrc(null)
+                            deleteSrcMut.mutate(target)
+                          }}
+                        >
+                          Yes
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setConfirmDeleteSrc(null)}
+                        >
+                          No
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={!canWrite || deleteSrcMut.isPending}
+                        onClick={() => setConfirmDeleteSrc(selectedSource)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
                   </div>
                 )
               }
@@ -372,6 +430,12 @@ export function ConfigEditorView({
                 onChange={(e) => {
                   setInvYAML(e.target.value)
                   setInvDirty(true)
+                }}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && selectedSource) {
+                    e.preventDefault()
+                    diffInvMut.mutate()
+                  }
                 }}
                 spellCheck={false}
                 rows={22}
