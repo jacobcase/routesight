@@ -1,0 +1,372 @@
+package metrics
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/klauspost/compress/s2"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/protobuf/encoding/protowire"
+)
+
+// NewRegistry returns an isolated Prometheus registry (never DefaultRegisterer).
+func NewRegistry() *prometheus.Registry {
+	return prometheus.NewRegistry()
+}
+
+// ValidateEndpoint enforces HTTPS unless allowInsecureLoopback is true on 127.0.0.1 / ::1.
+func ValidateEndpoint(endpoint string, allowInsecureLoopback bool) error {
+	if endpoint == "" {
+		return nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("invalid metrics_push.endpoint: %w", err)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		h := u.Hostname()
+		if allowInsecureLoopback && (h == "127.0.0.1" || h == "::1") {
+			return nil
+		}
+		return errors.New("plain http metrics_push.endpoint requires allow_insecure_loopback: true on 127.0.0.1 or ::1")
+	default:
+		return fmt.Errorf("unsupported metrics_push.endpoint scheme %q", u.Scheme)
+	}
+}
+
+// EncodeRemoteWrite encodes gathered MetricFamilies into a Snappy-compressed
+// Prometheus Remote-Write 1.0 WriteRequest, injecting extLabelName=extLabelVal.
+func EncodeRemoteWrite(mfs []*dto.MetricFamily, extLabelName, extLabelVal string, tsMillis int64) []byte {
+	var buf []byte
+	for _, mf := range mfs {
+		name := mf.GetName()
+		typ := mf.GetType()
+		for _, m := range mf.GetMetric() {
+			baseLabels := collectLabels(m.GetLabel(), extLabelName, extLabelVal)
+			switch typ {
+			case dto.MetricType_COUNTER:
+				buf = appendTimeSeries(buf, name, baseLabels, m.GetCounter().GetValue(), tsMillis)
+			case dto.MetricType_GAUGE:
+				buf = appendTimeSeries(buf, name, baseLabels, m.GetGauge().GetValue(), tsMillis)
+			case dto.MetricType_UNTYPED:
+				buf = appendTimeSeries(buf, name, baseLabels, m.GetUntyped().GetValue(), tsMillis)
+			case dto.MetricType_HISTOGRAM:
+				h := m.GetHistogram()
+				buf = appendTimeSeries(buf, name+"_sum", baseLabels, h.GetSampleSum(), tsMillis)
+				buf = appendTimeSeries(buf, name+"_count", baseLabels, float64(h.GetSampleCount()), tsMillis)
+				for _, b := range h.GetBucket() {
+					bLabels := appendLabel(baseLabels, "le", formatFloat(b.GetUpperBound()))
+					buf = appendTimeSeries(buf, name+"_bucket", bLabels, float64(b.GetCumulativeCount()), tsMillis)
+				}
+				infLabels := appendLabel(baseLabels, "le", "+Inf")
+				buf = appendTimeSeries(buf, name+"_bucket", infLabels, float64(h.GetSampleCount()), tsMillis)
+			}
+		}
+	}
+	return s2.EncodeSnappy(nil, buf)
+}
+
+// EncodeShutdownSentinel builds a minimal (<2 KiB) WriteRequest setting routesight_shutting_down = 1.
+func EncodeShutdownSentinel(extLabelName, extLabelVal string, tsMillis int64) []byte {
+	var labels []kv
+	if extLabelName != "" && extLabelVal != "" {
+		labels = []kv{{k: extLabelName, v: extLabelVal}}
+	}
+	raw := appendTimeSeries(nil, "routesight_shutting_down", labels, 1, tsMillis)
+	return s2.EncodeSnappy(nil, raw)
+}
+
+type kv struct{ k, v string }
+
+func collectLabels(pairs []*dto.LabelPair, extK, extV string) []kv {
+	out := make([]kv, 0, len(pairs)+2)
+	for _, lp := range pairs {
+		if lp.GetName() == extK {
+			continue
+		}
+		out = append(out, kv{k: lp.GetName(), v: lp.GetValue()})
+	}
+	if extK != "" && extV != "" {
+		out = append(out, kv{k: extK, v: extV})
+	}
+	return out
+}
+
+func appendLabel(base []kv, k, v string) []kv {
+	out := make([]kv, len(base)+1)
+	copy(out, base)
+	out[len(base)] = kv{k: k, v: v}
+	return out
+}
+
+func formatFloat(f float64) string {
+	if math.IsInf(f, 1) {
+		return "+Inf"
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64)
+}
+
+// Prometheus WriteRequest wire format:
+//   WriteRequest { repeated TimeSeries timeseries = 1; }
+//   TimeSeries { repeated Label labels = 1; repeated Sample samples = 2; }
+//   Label { string name = 1; string value = 2; }
+//   Sample { double value = 1; int64 timestamp = 2; }
+func appendTimeSeries(dst []byte, metricName string, extra []kv, val float64, tsMillis int64) []byte {
+	labels := make([]kv, 0, len(extra)+1)
+	labels = append(labels, kv{k: "__name__", v: metricName})
+	labels = append(labels, extra...)
+	slices.SortFunc(labels, func(a, b kv) int { return strings.Compare(a.k, b.k) })
+
+	var tsBuf []byte
+	for _, l := range labels {
+		var lBuf []byte
+		lBuf = protowire.AppendTag(lBuf, 1, protowire.BytesType)
+		lBuf = protowire.AppendString(lBuf, l.k)
+		lBuf = protowire.AppendTag(lBuf, 2, protowire.BytesType)
+		lBuf = protowire.AppendString(lBuf, l.v)
+		tsBuf = protowire.AppendTag(tsBuf, 1, protowire.BytesType)
+		tsBuf = protowire.AppendBytes(tsBuf, lBuf)
+	}
+	var sBuf []byte
+	sBuf = protowire.AppendTag(sBuf, 1, protowire.Fixed64Type)
+	sBuf = protowire.AppendFixed64(sBuf, math.Float64bits(val))
+	sBuf = protowire.AppendTag(sBuf, 2, protowire.VarintType)
+	sBuf = protowire.AppendVarint(sBuf, uint64(tsMillis))
+	tsBuf = protowire.AppendTag(tsBuf, 2, protowire.BytesType)
+	tsBuf = protowire.AppendBytes(tsBuf, sBuf)
+
+	dst = protowire.AppendTag(dst, 1, protowire.BytesType)
+	dst = protowire.AppendBytes(dst, tsBuf)
+	return dst
+}
+
+// PushConfig configures the single-flight remote-write 1.0 push loop.
+type PushConfig struct {
+	Endpoint      string
+	ExtLabelName  string // "agent" or "node"
+	ExtLabelValue string
+	FlushInterval time.Duration
+	BufferCap     int
+	Client        *http.Client
+	AuthHeader    func() string
+	Logger        *slog.Logger
+}
+
+// Pusher snapshots a Registry and pushes Snappy-compressed remote-write 1.0 blobs
+// with an in-memory ring buffer and paced oldest-first drain.
+type Pusher struct {
+	reg  prometheus.Gatherer
+	cfg  PushConfig
+	mu   sync.Mutex
+	ring [][]byte
+
+	BufferedGauge prometheus.Gauge
+	DroppedTotal  prometheus.Counter
+	FailuresTotal *prometheus.CounterVec
+}
+
+// NewPusher constructs a Pusher and registers its own push metrics on reg.
+func NewPusher(reg *prometheus.Registry, cfg PushConfig) *Pusher {
+	if cfg.FlushInterval <= 0 {
+		cfg.FlushInterval = 15 * time.Second
+	}
+	if cfg.BufferCap <= 0 {
+		cfg.BufferCap = 8
+	}
+	if cfg.Client == nil {
+		cfg.Client = &http.Client{
+			Transport: &http.Transport{
+				MaxIdleConnsPerHost:   2,
+				IdleConnTimeout:       30 * time.Second,
+				TLSHandshakeTimeout:   10 * time.Second,
+				ResponseHeaderTimeout: 30 * time.Second,
+			},
+		}
+	}
+	p := &Pusher{
+		reg: reg,
+		cfg: cfg,
+		BufferedGauge: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "routesight_metrics_push_buffered_blobs",
+			Help: "Blobs waiting in the push ring buffer.",
+		}),
+		DroppedTotal: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "routesight_metrics_push_dropped_total",
+			Help: "Blobs evicted from the push ring buffer.",
+		}),
+		FailuresTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "routesight_metrics_push_failures_total",
+			Help: "Failed metrics push attempts by reason.",
+		}, []string{"reason"}),
+	}
+	reg.MustRegister(p.BufferedGauge, p.DroppedTotal, p.FailuresTotal)
+	return p
+}
+
+// SetExtLabelValue updates the external label value (e.g., agent mesh_name).
+func (p *Pusher) SetExtLabelValue(v string) {
+	p.mu.Lock()
+	p.cfg.ExtLabelValue = v
+	p.mu.Unlock()
+}
+
+// PushOnce drains up to 2 buffered blobs oldest-first and pushes the current snapshot.
+func (p *Pusher) PushOnce(ctx context.Context) error {
+	if p.cfg.Endpoint == "" {
+		return nil
+	}
+	reqTimeout := min(10*time.Second, time.Duration(float64(p.cfg.FlushInterval)*0.67))
+	if reqTimeout < time.Second {
+		reqTimeout = time.Second
+	}
+
+	// Drain up to 2 buffered blobs oldest-first.
+	for drained := 0; drained < 2; drained++ {
+		p.mu.Lock()
+		if len(p.ring) == 0 {
+			p.mu.Unlock()
+			break
+		}
+		blob := p.ring[0]
+		p.mu.Unlock()
+
+		pctx, cancel := context.WithTimeout(ctx, reqTimeout)
+		err := p.postBlob(pctx, blob)
+		cancel()
+		if err != nil {
+			return err
+		}
+		p.mu.Lock()
+		if len(p.ring) > 0 {
+			p.ring = p.ring[1:]
+		}
+		p.BufferedGauge.Set(float64(len(p.ring)))
+		p.mu.Unlock()
+	}
+
+	blob, err := p.snapshotBlob()
+	if err != nil {
+		return err
+	}
+	pctx, cancel := context.WithTimeout(ctx, reqTimeout)
+	err = p.postBlob(pctx, blob)
+	cancel()
+	if err != nil {
+		p.enqueueRing(blob)
+		return err
+	}
+	return nil
+}
+
+// PushFinalShutdown sends the fast shutdown sentinel first, then current snapshot + ring within ctx.
+func (p *Pusher) PushFinalShutdown(ctx context.Context) {
+	if p.cfg.Endpoint == "" {
+		return
+	}
+	p.mu.Lock()
+	extK, extV := p.cfg.ExtLabelName, p.cfg.ExtLabelValue
+	p.mu.Unlock()
+	sentinel := EncodeShutdownSentinel(extK, extV, time.Now().UnixMilli())
+	_ = p.postBlob(ctx, sentinel)
+	if blob, err := p.snapshotBlob(); err == nil {
+		_ = p.postBlob(ctx, blob)
+	}
+	p.mu.Lock()
+	rem := append([][]byte(nil), p.ring...)
+	p.mu.Unlock()
+	for _, b := range rem {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := p.postBlob(ctx, b); err != nil {
+			return
+		}
+	}
+}
+
+func (p *Pusher) snapshotBlob() ([]byte, error) {
+	mfs, err := p.reg.Gather()
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	extK, extV := p.cfg.ExtLabelName, p.cfg.ExtLabelValue
+	p.mu.Unlock()
+	return EncodeRemoteWrite(mfs, extK, extV, time.Now().UnixMilli()), nil
+}
+
+func (p *Pusher) enqueueRing(blob []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.ring) >= p.cfg.BufferCap {
+		p.ring = p.ring[1:]
+		p.DroppedTotal.Inc()
+	}
+	p.ring = append(p.ring, blob)
+	p.BufferedGauge.Set(float64(len(p.ring)))
+}
+
+func (p *Pusher) postBlob(ctx context.Context, blob []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.Endpoint, bytes.NewReader(blob))
+	if err != nil {
+		p.FailuresTotal.WithLabelValues("other").Inc()
+		return err
+	}
+	req.Header.Set("Content-Encoding", "snappy")
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	req.Header.Set("X-Prometheus-Remote-Write-Version", "0.1.0")
+	if p.cfg.AuthHeader != nil {
+		if h := p.cfg.AuthHeader(); h != "" {
+			req.Header.Set("Authorization", h)
+		}
+	}
+	resp, err := p.cfg.Client.Do(req)
+	if err != nil {
+		reason := classifyNetErr(err)
+		p.FailuresTotal.WithLabelValues(reason).Inc()
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return nil
+	}
+	reason := "http_5xx"
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		reason = "auth"
+	} else if resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		reason = "http_4xx"
+	}
+	p.FailuresTotal.WithLabelValues(reason).Inc()
+	return fmt.Errorf("remote write HTTP %d", resp.StatusCode)
+}
+
+func classifyNetErr(err error) string {
+	s := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(s, "timeout"):
+		return "timeout"
+	case strings.Contains(s, "tls") || strings.Contains(s, "x509"):
+		return "tls"
+	case strings.Contains(s, "connect") || strings.Contains(s, "dial") || strings.Contains(s, "no such host"):
+		return "dial"
+	default:
+		return "other"
+	}
+}

@@ -1,0 +1,1453 @@
+// Package cmd implements the full Cobra CLI command tree for routesight
+// (docs/design.md §CLI design). Direct os.Stdout/os.Stderr usage is forbidden;
+// all output routes through internal/cli/output.
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/expr-lang/expr"
+	"github.com/jacobcase/routesight/go/internal/agent"
+	"github.com/jacobcase/routesight/go/internal/audit"
+	"github.com/jacobcase/routesight/go/internal/cli/client"
+	"github.com/jacobcase/routesight/go/internal/cli/exitcode"
+	"github.com/jacobcase/routesight/go/internal/cli/output"
+	"github.com/jacobcase/routesight/go/internal/config"
+	"github.com/jacobcase/routesight/go/internal/cp"
+	"github.com/jacobcase/routesight/go/internal/cp/store"
+	"github.com/jacobcase/routesight/go/internal/crypto"
+	"github.com/jacobcase/routesight/go/internal/listeners"
+	"github.com/jacobcase/routesight/go/internal/platform"
+	"github.com/jacobcase/routesight/go/internal/probes"
+	v1 "github.com/jacobcase/routesight/go/internal/proto/v1"
+	"github.com/jacobcase/routesight/go/internal/triggers"
+	"github.com/spf13/cobra"
+	"google.golang.org/protobuf/proto"
+)
+
+// RootOptions holds global CLI flags shared by subcommands.
+type RootOptions struct {
+	Dial client.DialOptions
+	JSON bool
+}
+
+// NewRootCmd constructs the complete routesight Cobra command tree writing all
+// output to out.
+func NewRootCmd(out *output.Streams) *cobra.Command {
+	opts := &RootOptions{}
+
+	root := &cobra.Command{
+		Use:           "routesight",
+		Short:         "RouteSight fleet-wide active network measurement platform",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		PersistentPreRun: func(_ *cobra.Command, _ []string) {
+			out.JSON = opts.JSON
+		},
+	}
+
+	pf := root.PersistentFlags()
+	pf.StringVar(&opts.Dial.ConfigPath, "cli-config", "", "Path to CLI config YAML")
+	pf.StringVar(&opts.Dial.ProfileName, "profile", "", "CLI profile name")
+	pf.StringVar(&opts.Dial.Endpoint, "endpoint", "", "Control plane gRPC endpoint (host:port or unix:///path)")
+	pf.StringVar(&opts.Dial.HostAdminSocket, "host-admin-socket", "", "Control plane HostAdmin Unix socket path")
+	pf.StringVar(&opts.Dial.AgentSocket, "agent-socket", "", "Agent AgentAdmin Unix socket path")
+	pf.StringVar(&opts.Dial.CertPath, "cert", "", "Client TLS certificate path")
+	pf.StringVar(&opts.Dial.KeyPath, "key", "", "Client TLS private key path")
+	pf.StringVar(&opts.Dial.TrustBundlePath, "trust-bundle", "", "CA trust bundle PEM path")
+	pf.StringVar(&opts.Dial.ServerName, "server-name", "", "Expected TLS server name")
+	pf.BoolVar(&opts.JSON, "json", false, "Emit machine-readable JSON output")
+
+	root.Version = fmt.Sprintf("%s (%s, %s)", cp.VersionString, cp.GitCommit, runtime.Version())
+	root.SetOut(out.Out)
+	root.SetErr(out.Err)
+
+	root.AddCommand(
+		newVersionCmd(out),
+		newServeCmd(out),
+		newAgentCmd(opts, out),
+		newValidateCmd(out),
+		newDiffCmd(opts, out),
+		newApplyCmd(opts, out),
+		newInventoryCmd(opts, out),
+		newEgressCmd(opts, out),
+		newTriggerCmd(out),
+		newProbeCmd(out),
+		newInspectCmd(opts, out),
+		newPSKCmd(opts, out),
+		newCPCmd(opts, out),
+	)
+	return root
+}
+
+func newVersionCmd(out *output.Streams) *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print binary version and schema info",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			info := map[string]any{
+				"version":            cp.VersionString,
+				"git_commit":         cp.GitCommit,
+				"go_version":         runtime.Version(),
+				"api_schema_version": cp.APISchemaVersion,
+				"max_feature_level":  cp.MaxFeatureLevel,
+			}
+			if out.JSON {
+				return out.WriteJSON(info)
+			}
+			out.Printf("routesight %s (commit=%s go=%s schema=v%d feature_level=%d)\n",
+				cp.VersionString, cp.GitCommit, runtime.Version(), cp.APISchemaVersion, cp.MaxFeatureLevel)
+			return nil
+		},
+	}
+}
+
+func newServeCmd(out *output.Streams) *cobra.Command {
+	var cfgPath string
+	cmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Run the RouteSight Control Plane daemon",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if cfgPath == "" {
+				return exitcode.Wrap(exitcode.Usage, "USAGE", errors.New("--config is required"))
+			}
+			raw, _, err := platform.ReadRegularFileLimited(cfgPath, 2*1024*1024, false)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "CONFIG_READ", err)
+			}
+			cfg, err := config.ParseCPConfig(raw)
+			if err != nil {
+				return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+			}
+			logger := slog.New(slog.NewJSONHandler(out.Err, nil))
+			srv, err := cp.New(cp.Options{Config: cfg, Logger: logger})
+			if err != nil {
+				return exitcode.Wrap(exitcode.Config, "CP_INIT", err)
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			if err := srv.Start(ctx); err != nil {
+				return exitcode.Wrap(exitcode.Software, "CP_START", err)
+			}
+			<-ctx.Done()
+			_ = srv.Stop()
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&cfgPath, "config", "c", "", "Path to CPConfig YAML")
+	return cmd
+}
+
+func newAgentCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	var cfgPath string
+	cmd := &cobra.Command{
+		Use:   "agent",
+		Short: "Run the RouteSight Agent daemon or inspect local agent state",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if cfgPath == "" {
+				return exitcode.Wrap(exitcode.Usage, "USAGE", errors.New("--config is required"))
+			}
+			raw, _, err := platform.ReadRegularFileLimited(cfgPath, 2*1024*1024, false)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "CONFIG_READ", err)
+			}
+			cfg, err := config.ParseAgentConfig(raw)
+			if err != nil {
+				return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+			}
+			logger := slog.New(slog.NewJSONHandler(out.Err, nil))
+			rt, err := agent.New(agent.Options{Config: cfg, Logger: logger})
+			if err != nil {
+				return exitcode.Wrap(exitcode.Config, "AGENT_INIT", err)
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			if err := rt.Start(ctx); err != nil {
+				return exitcode.Wrap(exitcode.Software, "AGENT_START", err)
+			}
+			<-ctx.Done()
+			_ = rt.Stop()
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&cfgPath, "config", "c", "", "Path to AgentConfig YAML")
+
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Query local AgentAdmin socket for agent runtime status",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			c, done, err := client.NewAgentAdminClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := c.GetStatus(ctx, &v1.AgentAdminGetStatusRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Table([]string{"FIELD", "VALUE"}, [][]string{
+				{"agent_id", resp.GetAgentId()},
+				{"sender_agent_id", strconv.FormatUint(uint64(resp.GetSenderAgentId()), 10)},
+				{"key_epoch", strconv.FormatUint(uint64(resp.GetKeyEpoch()), 10)},
+				{"bundle_version", resp.GetBundleVersionToken()},
+				{"config_gen", strconv.FormatUint(resp.GetConfigGeneration(), 10)},
+				{"psk_gen", strconv.FormatUint(resp.GetPskGeneration(), 10)},
+				{"active_probes", strconv.FormatUint(uint64(resp.GetActiveProbes()), 10)},
+				{"active_listeners", strconv.FormatUint(uint64(resp.GetActiveListeners()), 10)},
+				{"cp_connected", strconv.FormatBool(resp.GetCpConnected())},
+				{"using_cached_bundle", strconv.FormatBool(resp.GetUsingCachedBundle())},
+				{"total_probes_sent", strconv.FormatUint(resp.GetTotalProbesSent(), 10)},
+				{"total_triggers_fired", strconv.FormatUint(resp.GetTotalTriggersFired(), 10)},
+			})
+			return nil
+		},
+	}
+
+	var initStateDir string
+	initCmd := &cobra.Command{
+		Use:   "init-state-dir",
+		Short: "Initialize agent state directory and sender.state with mode 0700/0600",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if initStateDir == "" {
+				_, initStateDir, _ = platform.DefaultDirs(platform.RoleAgent)
+			}
+			if err := os.MkdirAll(initStateDir, 0o700); err != nil {
+				return exitcode.Wrap(exitcode.CantCreat, "MKDIR", err)
+			}
+			if _, _, err := probes.LoadOrInitSenderState(initStateDir); err != nil {
+				return exitcode.Wrap(exitcode.CantCreat, "SENDER_STATE", err)
+			}
+			out.Printf("initialized agent state dir: %s\n", initStateDir)
+			return nil
+		},
+	}
+	initCmd.Flags().StringVar(&initStateDir, "state-dir", "", "Agent state directory")
+
+	inspectCmd := &cobra.Command{Use: "inspect", Short: "Inspect local agent cached bundle or event log"}
+	var bundlePath string
+	inspectBundle := &cobra.Command{
+		Use:   "bundle",
+		Short: "Decode local last_reconciled.bundle (keys redacted)",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if bundlePath == "" {
+				_, sd, _ := platform.DefaultDirs(platform.RoleAgent)
+				bundlePath = filepath.Join(sd, "last_reconciled.bundle")
+			}
+			raw, _, err := platform.ReadRegularFileLimited(bundlePath, 32*1024*1024, true)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "BUNDLE_READ", err)
+			}
+			var b v1.AgentBundle
+			if err := proto.Unmarshal(raw, &b); err != nil {
+				return exitcode.Wrap(exitcode.DataErr, "BUNDLE_DECODE", err)
+			}
+			for _, k := range b.Keys {
+				k.PairKey = nil
+			}
+			return out.WriteJSON(&b)
+		},
+	}
+	inspectBundle.Flags().StringVar(&bundlePath, "path", "", "Path to last_reconciled.bundle")
+
+	var eventsPath string
+	inspectEvents := &cobra.Command{
+		Use:   "events",
+		Short: "Print recent lines from local agent event JSONL log",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if eventsPath == "" {
+				_, sd, _ := platform.DefaultDirs(platform.RoleAgent)
+				eventsPath = filepath.Join(sd, "events.jsonl")
+			}
+			raw, err := os.ReadFile(eventsPath)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "EVENTS_READ", err)
+			}
+			out.WriteRaw(raw)
+			return nil
+		},
+	}
+	inspectEvents.Flags().StringVar(&eventsPath, "path", "", "Path to events.jsonl")
+	inspectCmd.AddCommand(inspectBundle, inspectEvents)
+
+	cmd.AddCommand(statusCmd, initCmd, inspectCmd)
+	return cmd
+}
+
+func newValidateCmd(out *output.Streams) *cobra.Command {
+	var meshFile, invFile string
+	cmd := &cobra.Command{
+		Use:   "validate",
+		Short: "Validate MeshConfig (and optional Inventory) locally without contacting CP",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if meshFile == "" {
+				return exitcode.Wrap(exitcode.Usage, "USAGE", errors.New("-f/--file is required"))
+			}
+			mBytes, err := os.ReadFile(meshFile)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "READ_MESH", err)
+			}
+			mesh, err := config.ParseMeshConfig(mBytes)
+			if err != nil {
+				return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+			}
+			var inv *config.Inventory
+			if invFile != "" {
+				iBytes, err := os.ReadFile(invFile)
+				if err != nil {
+					return exitcode.Wrap(exitcode.NoInput, "READ_INVENTORY", err)
+				}
+				inv, err = config.ParseInventory(iBytes)
+				if err != nil {
+					return exitcode.Wrap(exitcode.DataErr, "INVALID_INVENTORY", err)
+				}
+			}
+			vm, err := config.ValidateMesh(mesh, inv)
+			if err != nil {
+				return exitcode.Wrap(exitcode.DataErr, "VALIDATION_FAILED", err)
+			}
+			totalInst := 0
+			for _, p := range vm.AgentPlans {
+				totalInst += len(p.Instances)
+			}
+			if out.JSON {
+				return out.WriteJSON(map[string]any{
+					"valid":           true,
+					"agents":          len(vm.AgentPlans),
+					"total_instances": totalInst,
+					"probes":          len(mesh.Probes),
+					"listeners":       len(mesh.Listeners),
+					"triggers":        len(mesh.Triggers),
+				})
+			}
+			out.Printf("valid: agents=%d instances=%d probes=%d listeners=%d triggers=%d\n",
+				len(vm.AgentPlans), totalInst, len(mesh.Probes), len(mesh.Listeners), len(mesh.Triggers))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&meshFile, "file", "f", "", "MeshConfig YAML file")
+	cmd.Flags().StringVar(&invFile, "inventory", "", "Optional Inventory YAML file")
+	return cmd
+}
+
+func newDiffCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	var file string
+	cmd := &cobra.Command{
+		Use:   "diff",
+		Short: "Diff proposed MeshConfig YAML against live Control Plane state",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+			}
+			c, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := c.DiffMeshConfig(ctx, &v1.DiffMeshConfigRequest{YamlBytes: raw})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				_ = out.WriteJSON(resp)
+			} else if resp.GetHasChanges() {
+				out.WriteRaw([]byte(resp.GetUnifiedDiff()))
+			} else {
+				out.Println("no changes")
+			}
+			if resp.GetHasChanges() {
+				return exitcode.Wrap(exitcode.DiffFound, "DIFF_FOUND", nil)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "MeshConfig YAML file")
+	_ = cmd.MarkFlagRequired("file")
+	return cmd
+}
+
+func newApplyCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	var file string
+	var expectedGen uint64
+	var hasExpected bool
+	var dryRun bool
+	cmd := &cobra.Command{
+		Use:   "apply",
+		Short: "Apply MeshConfig YAML to the Control Plane",
+		RunE: func(c *cobra.Command, _ []string) error {
+			raw, err := os.ReadFile(file)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+			}
+			hasExpected = c.Flags().Changed("expected-generation")
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			req := &v1.ApplyMeshConfigRequest{YamlBytes: raw, DryRun: dryRun}
+			if hasExpected {
+				req.ExpectedGeneration = &expectedGen
+			}
+			resp, err := cl.ApplyMeshConfig(ctx, req)
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("applied mesh generation=%d changed=%v affected_agents=%d mutation_seq=%d\n",
+				resp.GetReceipt().GetGeneration(), resp.GetChanged(), resp.GetAffectedAgents(), resp.GetReceipt().GetMutationSeq())
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "MeshConfig YAML file")
+	cmd.Flags().Uint64Var(&expectedGen, "expected-generation", 0, "Optimistic concurrency check")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate without committing")
+	_ = cmd.MarkFlagRequired("file")
+	return cmd
+}
+
+func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	invCmd := &cobra.Command{Use: "inventory", Short: "Manage fleet agent Inventory"}
+
+	var applyFile string
+	var dryRun bool
+	applyCmd := &cobra.Command{
+		Use:   "apply",
+		Short: "Apply Inventory YAML to the Control Plane",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			raw, err := os.ReadFile(applyFile)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+			}
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.ApplyInventory(ctx, &v1.ApplyInventoryRequest{YamlBytes: raw, DryRun: dryRun})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("applied inventory generation=%d changed=%v agents=%d mutation_seq=%d\n",
+				resp.GetReceipt().GetGeneration(), resp.GetChanged(), resp.GetAgentCount(), resp.GetReceipt().GetMutationSeq())
+			return nil
+		},
+	}
+	applyCmd.Flags().StringVarP(&applyFile, "file", "f", "", "Inventory YAML file")
+	applyCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate without committing")
+	_ = applyCmd.MarkFlagRequired("file")
+
+	var diffFile string
+	diffCmd := &cobra.Command{
+		Use:   "diff",
+		Short: "Diff Inventory YAML against live Control Plane state",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			raw, err := os.ReadFile(diffFile)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+			}
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.DiffInventory(ctx, &v1.DiffInventoryRequest{YamlBytes: raw})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				_ = out.WriteJSON(resp)
+			} else if resp.GetHasChanges() {
+				out.WriteRaw([]byte(resp.GetUnifiedDiff()))
+			} else {
+				out.Println("no changes")
+			}
+			if resp.GetHasChanges() {
+				return exitcode.Wrap(exitcode.DiffFound, "DIFF_FOUND", nil)
+			}
+			return nil
+		},
+	}
+	diffCmd.Flags().StringVarP(&diffFile, "file", "f", "", "Inventory YAML file")
+	_ = diffCmd.MarkFlagRequired("file")
+
+	delCmd := &cobra.Command{
+		Use:   "delete <agent_id>",
+		Short: "Remove an agent from Inventory",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.DeleteInventoryAgent(ctx, &v1.DeleteInventoryAgentRequest{AgentId: args[0]})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("deleted agent %s (generation=%d)\n", args[0], resp.GetReceipt().GetGeneration())
+			return nil
+		},
+	}
+
+	invCmd.AddCommand(applyCmd, diffCmd, delCmd)
+	return invCmd
+}
+
+func newEgressCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	egCmd := &cobra.Command{Use: "egress", Short: "Inspect and explain egress policy decisions"}
+	var meshFile string
+	explainCmd := &cobra.Command{
+		Use:   "explain <ip>",
+		Short: "Explain how the 4-layer egress policy evaluates an IP address",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			if meshFile != "" {
+				raw, err := os.ReadFile(meshFile)
+				if err != nil {
+					return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+				}
+				mesh, err := config.ParseMeshConfig(raw)
+				if err != nil {
+					return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+				}
+				ev, err := config.NewEgressEvaluator(mesh.EgressPolicy, mesh.AddressSets)
+				if err != nil {
+					return exitcode.Wrap(exitcode.DataErr, "INVALID_EGRESS", err)
+				}
+				ip, err := config.ParseStrictIP(args[0])
+				var dec config.EgressDecision
+				if err != nil {
+					dec = config.EgressDecision{Allowed: false, Layer: 0, Rule: "invalid_or_zoned", Reason: err.Error()}
+				} else {
+					dec = ev.Explain(ip)
+				}
+				if out.JSON {
+					return out.WriteJSON(dec)
+				}
+				out.Printf("address=%s allowed=%v layer=%d rule=%s prefix=%s reason=%s\n",
+					args[0], dec.Allowed, dec.Layer, dec.Rule, dec.MatchedPrefix, dec.Reason)
+				return nil
+			}
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.ExplainEgress(ctx, &v1.ExplainEgressRequest{Address: args[0]})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp.GetDecision())
+			}
+			d := resp.GetDecision()
+			out.Printf("address=%s allowed=%v layer=%d rule=%s prefix=%s reason=%s\n",
+				args[0], d.GetAllowed(), d.GetLayer(), d.GetRule(), d.GetMatchedPrefix(), d.GetReason())
+			return nil
+		},
+	}
+	explainCmd.Flags().StringVarP(&meshFile, "file", "f", "", "Evaluate locally against MeshConfig YAML")
+	egCmd.AddCommand(explainCmd)
+	return egCmd
+}
+
+func newTriggerCmd(out *output.Streams) *cobra.Command {
+	trCmd := &cobra.Command{Use: "trigger", Short: "Validate and dry-run cross-probe trigger expressions"}
+	var exprStr string
+	var maxWin time.Duration
+	var samplesJSON string
+	testCmd := &cobra.Command{
+		Use:   "test",
+		Short: "Compile and evaluate a trigger condition expression against synthetic outcomes",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			ct, err := config.CompileTriggerExpr(exprStr, maxWin)
+			if err != nil {
+				return exitcode.Wrap(exitcode.DataErr, "INVALID_TRIGGER_EXPR", err)
+			}
+			ring := triggers.NewRingBuffer(256)
+			now := time.Now()
+			if samplesJSON != "" {
+				var items []struct {
+					Success bool    `json:"success"`
+					RTTMs   float64 `json:"rtt_ms"`
+					AgeSec  float64 `json:"age_sec"`
+				}
+				if err := json.Unmarshal([]byte(samplesJSON), &items); err != nil {
+					return exitcode.Wrap(exitcode.DataErr, "INVALID_SAMPLES", err)
+				}
+				for _, it := range items {
+					ring.Record(probes.Outcome{
+						Success: it.Success,
+						RTT:     time.Duration(it.RTTMs * float64(time.Millisecond)),
+					}, now.Add(-time.Duration(it.AgeSec*float64(time.Second))))
+				}
+			}
+			res, err := expr.Run(ct.Program, ring.Env(now))
+			if err != nil {
+				return exitcode.Wrap(exitcode.Software, "EVAL_ERROR", err)
+			}
+			matched, _ := res.(bool)
+			if out.JSON {
+				return out.WriteJSON(map[string]any{"valid": true, "matched": matched, "max_window": ct.MaxWindow.String()})
+			}
+			out.Printf("valid=true matched=%v max_window=%s\n", matched, ct.MaxWindow)
+			return nil
+		},
+	}
+	testCmd.Flags().StringVar(&exprStr, "expr", "", "Trigger condition expression")
+	testCmd.Flags().DurationVar(&maxWin, "max-window", 5*time.Minute, "Maximum allowed lookback window")
+	testCmd.Flags().StringVar(&samplesJSON, "samples", "", "Optional JSON array of synthetic outcomes")
+	_ = testCmd.MarkFlagRequired("expr")
+	trCmd.AddCommand(testCmd)
+	return trCmd
+}
+
+func newProbeCmd(out *output.Streams) *cobra.Command {
+	var port uint16
+	var count int
+	var timeout time.Duration
+	var appPing bool
+	var useTLS bool
+	var maxHops uint32
+
+	pCmd := &cobra.Command{
+		Use:   "probe <icmp|udp|tcp|path|pmtud> <target>",
+		Short: "Run a one-shot ad-hoc probe directly from the CLI",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			var pType v1.ProbeType
+			switch args[0] {
+			case "icmp":
+				pType = v1.ProbeType_PROBE_TYPE_ICMP
+			case "udp":
+				pType = v1.ProbeType_PROBE_TYPE_UDP_TWOWAY
+			case "tcp":
+				pType = v1.ProbeType_PROBE_TYPE_TCP
+			case "path":
+				pType = v1.ProbeType_PROBE_TYPE_PATH
+			case "pmtud":
+				pType = v1.ProbeType_PROBE_TYPE_PMTUD
+			default:
+				return exitcode.Wrap(exitcode.Usage, "USAGE", fmt.Errorf("unknown probe type %q", args[0]))
+			}
+			dst, err := config.ParseStrictIP(args[1])
+			if err != nil {
+				return exitcode.Wrap(exitcode.Usage, "INVALID_TARGET", err)
+			}
+			tmpDir, err := os.MkdirTemp("", "rs-probe-*")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = os.RemoveAll(tmpDir) }()
+			ss, _, err := probes.LoadOrInitSenderState(tmpDir)
+			if err != nil {
+				return err
+			}
+			spec := &v1.ProbeSpec{
+				TestSetName:   "adhoc",
+				ProbeName:     args[0],
+				TargetName:    args[1],
+				TargetAddress: args[1],
+				TargetPort:    uint32(port),
+				Type:          pType,
+				TimeoutMs:     uint64(timeout.Milliseconds()),
+				Auth:          v1.AuthMode_AUTH_MODE_NONE,
+				AppPing:       &appPing,
+				Tls:           &useTLS,
+				MaxHops:       &maxHops,
+			}
+			var results []probes.Outcome
+			for i := 0; i < count; i++ {
+				res := probes.RunOnce(context.Background(), probes.RunEnv{
+					SelfAgentID: 1,
+					SenderState: ss,
+				}, spec, dst, nil)
+				results = append(results, res)
+			}
+			if out.JSON {
+				return out.WriteJSON(results)
+			}
+			for i, r := range results {
+				out.Printf("seq=%d dst=%s success=%v rtt=%s err=%s\n", i+1, r.DstAddr, r.Success, r.RTT, r.ErrorReason)
+			}
+			return nil
+		},
+	}
+	pCmd.Flags().Uint16Var(&port, "port", 9400, "Target port for udp/tcp/path")
+	pCmd.Flags().IntVar(&count, "count", 1, "Number of probe iterations")
+	pCmd.Flags().DurationVar(&timeout, "timeout", 2*time.Second, "Per-probe timeout")
+	pCmd.Flags().BoolVar(&appPing, "app-ping", false, "Enable Probe 3 TCP app-ping framing")
+	pCmd.Flags().BoolVar(&useTLS, "tls", false, "Enable TLS 1.3 handshake on TCP probe")
+	pCmd.Flags().Uint32Var(&maxHops, "max-hops", 30, "Max hops for path probe")
+
+	var bindAddr string
+	var listenPort uint16
+	listenCmd := &cobra.Command{
+		Use:   "listen <udp|tcp>",
+		Short: "Run a foreground unauthenticated reflector listener for ad-hoc testing",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			spec := &v1.ListenerSpec{
+				Name:     "adhoc",
+				Protocol: args[0],
+				Bind:     bindAddr,
+				Port:     uint32(listenPort),
+				Auth:     v1.AuthMode_AUTH_MODE_NONE,
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+			defer stop()
+			switch args[0] {
+			case "udp":
+				l, err := listeners.StartUDPListener(ctx, spec, 1, nil, nil)
+				if err != nil {
+					return err
+				}
+				out.Printf("listening udp on %s (auth=none)\n", l.Addr())
+				<-ctx.Done()
+				return l.Close()
+			case "tcp":
+				l, err := listeners.StartTCPListener(ctx, spec, 1, nil, nil)
+				if err != nil {
+					return err
+				}
+				out.Printf("listening tcp on %s (auth=none)\n", l.Addr())
+				<-ctx.Done()
+				return l.Close()
+			default:
+				return exitcode.Wrap(exitcode.Usage, "USAGE", fmt.Errorf("protocol must be udp or tcp"))
+			}
+		},
+	}
+	listenCmd.Flags().StringVar(&bindAddr, "bind", "0.0.0.0", "Bind IP address")
+	listenCmd.Flags().Uint16Var(&listenPort, "port", 9400, "Bind port")
+	pCmd.AddCommand(listenCmd)
+	return pCmd
+}
+
+func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	ins := &cobra.Command{Use: "inspect", Short: "Inspect live Control Plane state"}
+
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Inspect CP node status and generations",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.GetStatus(ctx, &v1.GetStatusRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Table([]string{"FIELD", "VALUE"}, [][]string{
+				{"node_id", resp.GetNodeId()},
+				{"raft_state", resp.GetRaftState()},
+				{"leader_id", resp.GetLeaderId()},
+				{"serving", strconv.FormatBool(resp.GetServing())},
+				{"safe_mode", strconv.FormatBool(resp.GetSafeMode())},
+				{"mesh_gen", strconv.FormatUint(resp.GetMeshGeneration(), 10)},
+				{"inventory_gen", strconv.FormatUint(resp.GetInventoryGeneration(), 10)},
+				{"psk_gen", strconv.FormatUint(resp.GetPskGeneration(), 10)},
+				{"host_policy_serial", strconv.FormatUint(resp.GetHostPolicySerial(), 10)},
+				{"registered_agents", strconv.FormatUint(uint64(resp.GetRegisteredAgents()), 10)},
+			})
+			return nil
+		},
+	}
+
+	agentsCmd := &cobra.Command{
+		Use:   "agents",
+		Short: "List registered agents and bundle status",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.ListAgents(ctx, &v1.ListAgentsRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			rows := make([][]string, 0, len(resp.GetAgents()))
+			for _, a := range resp.GetAgents() {
+				rows = append(rows, []string{
+					a.GetAgentId(),
+					strconv.FormatUint(uint64(a.GetSenderAgentId()), 10),
+					strconv.FormatUint(uint64(a.GetKeyEpoch()), 10),
+					strconv.FormatUint(uint64(a.GetProbeCount()), 10),
+					strconv.FormatUint(uint64(a.GetListenerCount()), 10),
+					a.GetLastSeenVersionToken(),
+				})
+			}
+			out.Table([]string{"AGENT", "NUM_ID", "EPOCH", "PROBES", "LISTENERS", "LAST_SEEN_TOKEN"}, rows)
+			return nil
+		},
+	}
+
+	bundleCmd := &cobra.Command{
+		Use:   "bundle <agent_id>",
+		Short: "Inspect rendered AgentBundle (pair keys redacted)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.GetAgentBundle(ctx, &v1.GetAgentBundleRequest{AgentId: args[0], RedactKeys: true})
+			if err != nil {
+				return err
+			}
+			return out.WriteJSON(resp.GetBundle())
+		},
+	}
+
+	meshCmd := &cobra.Command{
+		Use:   "mesh",
+		Short: "Print active MeshConfig YAML from Control Plane",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.GetMeshConfig(ctx, &v1.GetMeshConfigRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.WriteRaw(resp.GetYamlBytes())
+			return nil
+		},
+	}
+
+	invCmd := &cobra.Command{
+		Use:   "inventory",
+		Short: "Print active Inventory YAML from Control Plane",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.GetInventory(ctx, &v1.GetInventoryRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.WriteRaw(resp.GetYamlBytes())
+			return nil
+		},
+	}
+
+	ins.AddCommand(statusCmd, agentsCmd, bundleCmd, meshCmd, invCmd)
+	return ins
+}
+
+func newPSKCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	pskCmd := &cobra.Command{Use: "psk", Short: "Manage probe wire-HMAC PSK generations"}
+
+	listCmd := &cobra.Command{
+		Use:   "list",
+		Short: "List active PSK generations and fingerprints",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewPSKClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.ListPSKs(ctx, &v1.ListPSKsRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			rows := make([][]string, 0, len(resp.GetKeys()))
+			for _, k := range resp.GetKeys() {
+				rows = append(rows, []string{
+					strconv.FormatUint(uint64(k.GetKeyId()), 10),
+					k.GetState(),
+					k.GetFingerprint(),
+					strconv.FormatUint(k.GetCreatedGeneration(), 10),
+				})
+			}
+			out.Table([]string{"KEY_ID", "STATE", "FINGERPRINT", "CREATED_GEN"}, rows)
+			return nil
+		},
+	}
+
+	var rotReason string
+	rotCmd := &cobra.Command{
+		Use:   "rotate",
+		Short: "Rotate primary PSK (2-generation overlap)",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewPSKClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.RotatePSK(ctx, &v1.RotatePSKRequest{Reason: rotReason})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("rotated PSK: new primary key_id=%d fingerprint=%s generation=%d\n",
+				resp.GetNewPrimary().GetKeyId(), resp.GetNewPrimary().GetFingerprint(), resp.GetReceipt().GetGeneration())
+			return nil
+		},
+	}
+	rotCmd.Flags().StringVar(&rotReason, "reason", "operator rotation", "Audit reason")
+
+	var revReason string
+	revCmd := &cobra.Command{
+		Use:   "emergency-revoke <key_id>",
+		Short: "Immediately revoke a compromised PSK and mint replacement primary",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			kid, err := strconv.ParseUint(args[0], 10, 32)
+			if err != nil {
+				return exitcode.Wrap(exitcode.Usage, "USAGE", err)
+			}
+			cl, done, err := client.NewPSKClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.EmergencyRevokePSK(ctx, &v1.EmergencyRevokePSKRequest{KeyId: uint32(kid), Reason: revReason})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("revoked key_id=%d; replacement primary key_id=%d fingerprint=%s\n",
+				kid, resp.GetReplacementPrimary().GetKeyId(), resp.GetReplacementPrimary().GetFingerprint())
+			return nil
+		},
+	}
+	revCmd.Flags().StringVar(&revReason, "reason", "emergency compromise", "Audit reason")
+
+	pskCmd.AddCommand(listCmd, rotCmd, revCmd)
+	return pskCmd
+}
+
+func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
+	cpCmd := &cobra.Command{Use: "cp", Short: "Control plane host administration, cluster, store, audit, and master-key commands"}
+
+	// cp host get|apply
+	hostCmd := &cobra.Command{Use: "host", Short: "Manage host-local HostPolicy"}
+	hostGet := &cobra.Command{
+		Use:   "get",
+		Short: "Fetch active host-policy.yaml from local HostAdmin",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewHostAdminClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.GetHostPolicy(ctx, &v1.GetHostPolicyRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.WriteRaw(resp.GetYamlBytes())
+			return nil
+		},
+	}
+	var hpFile string
+	var hpDryRun bool
+	hostApply := &cobra.Command{
+		Use:   "apply",
+		Short: "Apply host-policy.yaml via HostAdmin",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			raw, err := os.ReadFile(hpFile)
+			if err != nil {
+				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+			}
+			cl, done, err := client.NewHostAdminClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.ApplyHostPolicy(ctx, &v1.ApplyHostPolicyRequest{YamlBytes: raw, DryRun: hpDryRun})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("applied host_policy serial=%d sha256=%s changed=%v\n", resp.GetSerial(), resp.GetSha256(), resp.GetChanged())
+			return nil
+		},
+	}
+	hostApply.Flags().StringVarP(&hpFile, "file", "f", "", "HostPolicy YAML file")
+	hostApply.Flags().BoolVar(&hpDryRun, "dry-run", false, "Validate without writing")
+	_ = hostApply.MarkFlagRequired("file")
+	hostCmd.AddCommand(hostGet, hostApply)
+
+	// cp revoke
+	var certRevReason string
+	revokeCmd := &cobra.Command{
+		Use:   "revoke <cert-serial-hex>",
+		Short: "Immediately revoke a client certificate serial on this CP host",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			cl, done, err := client.NewHostAdminClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.RevokeCert(ctx, &v1.RevokeCertRequest{CertSerialHex: args[0], Reason: certRevReason})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("revoked cert serial %s\n", resp.GetCertSerialHex())
+			return nil
+		},
+	}
+	revokeCmd.Flags().StringVar(&certRevReason, "reason", "operator revoke", "Revocation reason")
+
+	// cp hwm-reset & recovery-complete
+	var hwmConfirm bool
+	var hwmReason string
+	hwmCmd := &cobra.Command{
+		Use:   "hwm-reset",
+		Short: "Reset host-local anti-rollback HWM after verified disaster recovery",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewHostAdminClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.ResetHWM(ctx, &v1.ResetHWMRequest{Confirm: hwmConfirm, Reason: hwmReason})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("hwm reset to generation=%d\n", resp.GetResetToGeneration())
+			return nil
+		},
+	}
+	hwmCmd.Flags().BoolVar(&hwmConfirm, "confirm", false, "Confirm HWM reset")
+	hwmCmd.Flags().StringVar(&hwmReason, "reason", "disaster recovery", "Audit reason")
+
+	var recReason string
+	recCompleteCmd := &cobra.Command{
+		Use:   "recovery-complete",
+		Short: "Clear recovery_pending safe mode after verifying cluster state",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewHostAdminClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.CompleteRecovery(ctx, &v1.CompleteRecoveryRequest{Reason: recReason})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("recovery complete: safe_mode_cleared=%v\n", resp.GetSafeModeCleared())
+			return nil
+		},
+	}
+	recCompleteCmd.Flags().StringVar(&recReason, "reason", "verified state", "Audit reason")
+
+	// cp cluster ...
+	clCmd := &cobra.Command{Use: "cluster", Short: "Manage embedded Raft cluster membership and snapshots"}
+	clCmd.AddCommand(
+		&cobra.Command{
+			Use:   "bootstrap",
+			Short: "Bootstrap a fresh single-node Raft cluster",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				cl, done, err := client.NewHostAdminClient(opts.Dial)
+				if err != nil {
+					return err
+				}
+				defer done()
+				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+				defer cancel()
+				resp, err := cl.BootstrapCluster(ctx, &v1.BootstrapClusterRequest{})
+				if err != nil {
+					return err
+				}
+				if out.JSON {
+					return out.WriteJSON(resp)
+				}
+				out.Printf("bootstrapped node=%s cluster_epoch=%s\n", resp.GetNodeId(), resp.GetClusterEpoch())
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "status",
+			Short: "Show Raft cluster membership and replication status",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				cl, done, err := client.NewHostAdminClient(opts.Dial)
+				if err != nil {
+					return err
+				}
+				defer done()
+				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+				defer cancel()
+				resp, err := cl.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+				if err != nil {
+					return err
+				}
+				if out.JSON {
+					return out.WriteJSON(resp)
+				}
+				rows := make([][]string, 0, len(resp.GetMembers()))
+				for _, m := range resp.GetMembers() {
+					rows = append(rows, []string{m.GetNodeId(), m.GetAddress(), m.GetSuffrage(), strconv.FormatBool(m.GetIsLeader())})
+				}
+				out.Printf("node=%s state=%s epoch=%s applied=%d feature_level=%d\n",
+					resp.GetNodeId(), resp.GetRaftState(), resp.GetClusterEpoch(), resp.GetAppliedIndex(), resp.GetFeatureLevel())
+				out.Table([]string{"NODE_ID", "ADDRESS", "SUFFRAGE", "LEADER"}, rows)
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "join <node_id> <cluster_address>",
+			Short: "Join a voting peer to the Raft cluster",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(_ *cobra.Command, args []string) error {
+				cl, done, err := client.NewHostAdminClient(opts.Dial)
+				if err != nil {
+					return err
+				}
+				defer done()
+				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+				defer cancel()
+				_, err = cl.JoinVoter(ctx, &v1.JoinVoterRequest{NodeId: args[0], Address: args[1]})
+				if err == nil {
+					out.Printf("joined voter %s at %s\n", args[0], args[1])
+				}
+				return err
+			},
+		},
+		&cobra.Command{
+			Use:   "remove <node_id>",
+			Short: "Remove a peer from the Raft cluster",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				cl, done, err := client.NewHostAdminClient(opts.Dial)
+				if err != nil {
+					return err
+				}
+				defer done()
+				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+				defer cancel()
+				_, err = cl.RemoveServer(ctx, &v1.RemoveServerRequest{NodeId: args[0]})
+				if err == nil {
+					out.Printf("removed server %s\n", args[0])
+				}
+				return err
+			},
+		},
+		&cobra.Command{
+			Use:   "transfer-leadership [target_node_id]",
+			Short: "Transfer Raft leadership to another voter",
+			Args:  cobra.MaximumNArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				var target string
+				if len(args) == 1 {
+					target = args[0]
+				}
+				cl, done, err := client.NewHostAdminClient(opts.Dial)
+				if err != nil {
+					return err
+				}
+				defer done()
+				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+				defer cancel()
+				resp, err := cl.TransferLeadership(ctx, &v1.TransferLeadershipRequest{TargetNodeId: target})
+				if err != nil {
+					return err
+				}
+				out.Printf("leadership transferred (new_leader=%s)\n", resp.GetNewLeaderId())
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "upgrade-feature-level <level>",
+			Short: "Upgrade cluster Raft feature level monotonically",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(_ *cobra.Command, args []string) error {
+				lvl, err := strconv.ParseUint(args[0], 10, 32)
+				if err != nil {
+					return exitcode.Wrap(exitcode.Usage, "USAGE", err)
+				}
+				cl, done, err := client.NewHostAdminClient(opts.Dial)
+				if err != nil {
+					return err
+				}
+				defer done()
+				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+				defer cancel()
+				resp, err := cl.UpgradeFeatureLevel(ctx, &v1.UpgradeFeatureLevelRequest{TargetFeatureLevel: uint32(lvl)})
+				if err != nil {
+					return err
+				}
+				out.Printf("feature_level=%d\n", resp.GetFeatureLevel())
+				return nil
+			},
+		},
+		&cobra.Command{
+			Use:   "snapshot",
+			Short: "Trigger an immediate Raft snapshot",
+			RunE: func(_ *cobra.Command, _ []string) error {
+				cl, done, err := client.NewHostAdminClient(opts.Dial)
+				if err != nil {
+					return err
+				}
+				defer done()
+				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+				defer cancel()
+				resp, err := cl.TakeSnapshot(ctx, &v1.TakeSnapshotRequest{})
+				if err != nil {
+					return err
+				}
+				out.Printf("snapshot taken at index=%d\n", resp.GetSnapshotIndex())
+				return nil
+			},
+		},
+		func() *cobra.Command {
+			var confirm bool
+			var reason string
+			rc := &cobra.Command{
+				Use:   "recover",
+				Short: "Enter safe-mode single-node cluster recovery",
+				RunE: func(_ *cobra.Command, _ []string) error {
+					cl, done, err := client.NewHostAdminClient(opts.Dial)
+					if err != nil {
+						return err
+					}
+					defer done()
+					ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+					defer cancel()
+					resp, err := cl.RecoverCluster(ctx, &v1.RecoverClusterRequest{Confirm: confirm, Reason: reason})
+					if err != nil {
+						return err
+					}
+					out.Printf("cluster entered recovery safe mode (epoch=%s)\n", resp.GetClusterEpoch())
+					return nil
+				},
+			}
+			rc.Flags().BoolVar(&confirm, "confirm", false, "Confirm cluster recovery")
+			rc.Flags().StringVar(&reason, "reason", "quorum loss recovery", "Audit reason")
+			return rc
+		}(),
+	)
+
+	// cp store move-aside|restore
+	storeCmd := &cobra.Command{Use: "store", Short: "Offline CP state.db / raft.db recovery helpers"}
+	var storeStateDir string
+	moveAsideCmd := &cobra.Command{
+		Use:   "move-aside",
+		Short: "Move existing state.db and raft.db aside to timestamped backups",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if storeStateDir == "" {
+				_, storeStateDir, _ = platform.DefaultDirs(platform.RoleCP)
+			}
+			moved, err := store.MoveAside(storeStateDir)
+			if err != nil {
+				return exitcode.Wrap(exitcode.CantCreat, "MOVE_ASIDE", err)
+			}
+			if out.JSON {
+				return out.WriteJSON(map[string]any{"moved": moved})
+			}
+			for _, m := range moved {
+				out.Printf("moved: %s\n", m)
+			}
+			return nil
+		},
+	}
+	moveAsideCmd.Flags().StringVar(&storeStateDir, "state-dir", "", "CP state directory")
+
+	var restoreStateDir string
+	restoreCmd := &cobra.Command{
+		Use:   "restore <backup_path>",
+		Short: "Restore state.db from a snapshot or backup file",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			if restoreStateDir == "" {
+				_, restoreStateDir, _ = platform.DefaultDirs(platform.RoleCP)
+			}
+			if err := store.RestoreFile(args[0], restoreStateDir); err != nil {
+				return exitcode.Wrap(exitcode.CantCreat, "RESTORE", err)
+			}
+			out.Printf("restored state.db into %s\n", restoreStateDir)
+			return nil
+		},
+	}
+	restoreCmd.Flags().StringVar(&restoreStateDir, "state-dir", "", "CP state directory")
+	storeCmd.AddCommand(moveAsideCmd, restoreCmd)
+
+	// cp audit inspect|archive
+	audCmd := &cobra.Command{Use: "audit", Short: "Inspect or archive CP audit logs"}
+	var sinceSeq uint64
+	var limit uint32
+	audInspect := &cobra.Command{
+		Use:   "inspect",
+		Short: "Query CP audit log via HostAdmin",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewHostAdminClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.InspectAudit(ctx, &v1.InspectAuditRequest{SinceSeq: sinceSeq, Limit: limit})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp.GetRecords())
+			}
+			rows := make([][]string, 0, len(resp.GetRecords()))
+			for _, r := range resp.GetRecords() {
+				rows = append(rows, []string{
+					strconv.FormatUint(r.GetSeq(), 10),
+					r.GetTime(),
+					r.GetRpc(),
+					r.GetPrincipal(),
+					r.GetOutcome(),
+				})
+			}
+			out.Table([]string{"SEQ", "TIME", "RPC", "PRINCIPAL", "OUTCOME"}, rows)
+			return nil
+		},
+	}
+	audInspect.Flags().Uint64Var(&sinceSeq, "since-seq", 0, "Return records with seq > since-seq")
+	audInspect.Flags().Uint32Var(&limit, "limit", 100, "Max records")
+
+	var audSrcDir string
+	audArchive := &cobra.Command{
+		Use:   "archive <dest_dir>",
+		Short: "Copy local CP audit logs and audit.history to dest_dir with mode 0600",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			if audSrcDir == "" {
+				_, sd, _ := platform.DefaultDirs(platform.RoleCP)
+				audSrcDir = filepath.Join(sd, "audit")
+			}
+			n, err := audit.Archive(audSrcDir, args[0])
+			if err != nil {
+				return exitcode.Wrap(exitcode.CantCreat, "ARCHIVE", err)
+			}
+			out.Printf("archived %d audit file(s) to %s\n", n, args[0])
+			return nil
+		},
+	}
+	audArchive.Flags().StringVar(&audSrcDir, "audit-dir", "", "Source CP audit directory")
+	audCmd.AddCommand(audInspect, audArchive)
+
+	// cp master-key generate
+	mkCmd := &cobra.Command{Use: "master-key", Short: "Manage CP master key"}
+	mkGen := &cobra.Command{
+		Use:   "generate <path>",
+		Short: "Generate a fresh 32-byte raw master key with O_EXCL mode 0600",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			if err := crypto.GenerateMasterKey(args[0], -1, -1); err != nil {
+				return exitcode.Wrap(exitcode.CantCreat, "MASTER_KEY_GEN", err)
+			}
+			out.Printf("generated 32-byte master key at %s (mode 0600)\n", args[0])
+			return nil
+		},
+	}
+	mkCmd.AddCommand(mkGen)
+
+	cpCmd.AddCommand(hostCmd, revokeCmd, hwmCmd, recCompleteCmd, clCmd, storeCmd, audCmd, mkCmd)
+	return cpCmd
+}
+
+// Keep unused netip import check happy if needed.
+var _ = netip.Addr{}

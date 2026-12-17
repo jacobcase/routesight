@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package routesight.v1;
+
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
+
+// ClusterService handles peer-to-peer control-plane membership announcement and forwarding.
+service ClusterService {
+  rpc Announce(AnnounceRequest) returns (AnnounceResponse);
+  rpc Forward(ForwardRequest) returns (ForwardResponse);
+}
+
+message AnnounceRequest {
+  string node_id = 1;
+  string cluster_address = 2;
+  string api_address = 3;
+  uint32 feature_level = 4;
+  string cluster_epoch = 5;
+}
+
+message AnnounceResponse {
+  string leader_id = 1;
+  string leader_address = 2;
+  string cluster_epoch = 3;
+  uint32 feature_level = 4;
+}
+
+message ForwardRequest {
+  string full_method = 1;
+  bytes payload = 2;
+  string principal = 3;
+  string role = 4;
+}
+
+message ForwardResponse {
+  bytes payload = 1;
+}

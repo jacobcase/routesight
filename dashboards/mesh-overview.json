@@ -1,0 +1,37 @@
+{
+  "uid": "routesight-mesh-overview",
+  "title": "RouteSight — Mesh Overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Fleet Probe RTT p95 (seconds)",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "targets": [{"expr": "routesight:probe_rtt_p95:5m", "legendFormat": "{{agent}} -> {{target}} ({{probe}})"}]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Fleet Probe Loss Ratio (5m)",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "targets": [{"expr": "routesight:probe_loss_ratio:5m", "legendFormat": "{{agent}} -> {{target}} ({{probe}})"}]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Active Probe Samples / sec",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 5},
+      "targets": [{"expr": "sum(rate(routesight_probe_samples_total[1m]))"}]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Metrics Push Buffered Blobs",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 5},
+      "targets": [{"expr": "sum(routesight_metrics_push_buffered_blobs)"}]
+    }
+  ]
+}

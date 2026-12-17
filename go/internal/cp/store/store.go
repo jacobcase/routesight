@@ -1,0 +1,665 @@
+// Package store manages the Control Plane's state.db (bbolt with FreelistMapType)
+// keeping replicated FSM buckets cleanly separated from host-local metadata
+// (docs/design.md §Control plane storage, docs/security-spec.md §Storage hardening).
+package store
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+var (
+	BucketMeta             = []byte("meta")
+	BucketConfigs          = []byte("configs")
+	BucketPSKs             = []byte("psks")
+	BucketAgentRegistry    = []byte("agent_registry")
+	BucketAgentRuntime     = []byte("agent_runtime")     // local-only (not replicated in snapshots)
+	BucketLocalRevocations = []byte("local_revocations") // local-only (host-scoped revocations)
+	BucketLocalMeta        = []byte("local_meta")        // local-only (hwm, joining, recovery_pending)
+)
+
+const (
+	KeyAppliedIndex   = "applied_index"
+	KeyMeshGen        = "mesh_generation"
+	KeyInventoryGen   = "inventory_generation"
+	KeyPSKGen         = "psk_generation"
+	KeyMutationSeq    = "mutation_seq"
+	KeyFeatureLevel   = "feature_level"
+	KeyClusterEpoch   = "cluster_epoch"
+	KeyNextAgentNumID = "next_agent_num_id"
+	KeyNextPSKID      = "next_psk_id"
+
+	KeyMeshYAML      = "mesh_yaml"
+	KeyInventoryYAML = "inventory_yaml"
+
+	LocalKeyHWMGen          = "hwm_generation"
+	LocalKeyJoining         = "joining"
+	LocalKeyRecoveryPending = "recovery_pending"
+)
+
+// EncryptedPSK is the durable at-rest representation of one probe PSK generation.
+type EncryptedPSK struct {
+	KeyID             uint32 `json:"key_id"`
+	Ciphertext        []byte `json:"ciphertext"`
+	Fingerprint       string `json:"fingerprint"`
+	State             string `json:"state"` // "primary" | "secondary" | "revoked"
+	CreatedGeneration uint64 `json:"created_generation"`
+}
+
+// AgentRegRecord holds immutable sender_agent_id and monotonic key_epoch.
+type AgentRegRecord struct {
+	AgentID       string `json:"agent_id"`
+	SenderAgentID uint32 `json:"sender_agent_id"`
+	KeyEpoch      uint32 `json:"key_epoch"`
+}
+
+// AgentRuntimeRecord holds host-local ephemeral poll telemetry (never replicated).
+type AgentRuntimeRecord struct {
+	AgentID              string `json:"agent_id"`
+	LastSeenVersionToken string `json:"last_seen_version_token"`
+	LastSeenUnix         int64  `json:"last_seen_unix"`
+}
+
+// MetaSnapshot captures all replicated monotonic counters atomically.
+type MetaSnapshot struct {
+	AppliedIndex   uint64
+	MeshGen        uint64
+	InventoryGen   uint64
+	PSKGen         uint64
+	MutationSeq    uint64
+	FeatureLevel   uint32
+	ClusterEpoch   string
+	NextAgentNumID uint32
+	NextPSKID      uint32
+}
+
+// Store wraps state.db with FreelistMapType and strict 0600 permissions.
+type Store struct {
+	mu   sync.RWMutex
+	path string
+	db   *bolt.DB
+}
+
+// Open opens or initializes state.db at path with FreelistMapType and mode 0600.
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	db, err := bolt.Open(path, 0o600, &bolt.Options{
+		Timeout:      5 * time.Second,
+		FreelistType: bolt.FreelistMapType,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open state.db %s: %w", path, err)
+	}
+	_ = os.Chmod(path, 0o600)
+
+	err = db.Update(func(tx *bolt.Tx) error {
+		for _, b := range [][]byte{
+			BucketMeta, BucketConfigs, BucketPSKs,
+			BucketAgentRegistry, BucketAgentRuntime,
+			BucketLocalRevocations, BucketLocalMeta,
+		} {
+			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+				return err
+			}
+		}
+		meta := tx.Bucket(BucketMeta)
+		if meta.Get([]byte(KeyFeatureLevel)) == nil {
+			if err := putU64(meta, KeyFeatureLevel, 1); err != nil {
+				return err
+			}
+		}
+		if meta.Get([]byte(KeyNextAgentNumID)) == nil {
+			if err := putU64(meta, KeyNextAgentNumID, 1); err != nil {
+				return err
+			}
+		}
+		if meta.Get([]byte(KeyNextPSKID)) == nil {
+			if err := putU64(meta, KeyNextPSKID, 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Store{path: path, db: db}, nil
+}
+
+// Close closes state.db.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
+	err := s.db.Close()
+	s.db = nil
+	return err
+}
+
+// Path returns the filesystem path of state.db.
+func (s *Store) Path() string { return s.path }
+
+// View executes a read-only transaction.
+func (s *Store) View(fn func(*bolt.Tx) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return os.ErrClosed
+	}
+	return s.db.View(fn)
+}
+
+// Update executes a read-write transaction.
+func (s *Store) Update(fn func(*bolt.Tx) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return os.ErrClosed
+	}
+	return s.db.Update(fn)
+}
+
+// Meta returns a consistent snapshot of replicated metadata counters.
+func (s *Store) Meta() (MetaSnapshot, error) {
+	var m MetaSnapshot
+	err := s.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(BucketMeta)
+		m.AppliedIndex = getU64(b, KeyAppliedIndex)
+		m.MeshGen = getU64(b, KeyMeshGen)
+		m.InventoryGen = getU64(b, KeyInventoryGen)
+		m.PSKGen = getU64(b, KeyPSKGen)
+		m.MutationSeq = getU64(b, KeyMutationSeq)
+		m.FeatureLevel = uint32(getU64(b, KeyFeatureLevel))
+		if v := b.Get([]byte(KeyClusterEpoch)); v != nil {
+			m.ClusterEpoch = string(v)
+		}
+		m.NextAgentNumID = uint32(getU64(b, KeyNextAgentNumID))
+		m.NextPSKID = uint32(getU64(b, KeyNextPSKID))
+		return nil
+	})
+	return m, err
+}
+
+// TotalGeneration returns mesh_generation + inventory_generation + psk_generation
+// for HWM anti-rollback tracking.
+func (m MetaSnapshot) TotalGeneration() uint64 {
+	return m.MeshGen + m.InventoryGen + m.PSKGen
+}
+
+// GetConfigs returns raw mesh YAML, inventory YAML, and their generations.
+func (s *Store) GetConfigs() (meshYAML []byte, meshGen uint64, invYAML []byte, invGen uint64, err error) {
+	err = s.View(func(tx *bolt.Tx) error {
+		mb := tx.Bucket(BucketMeta)
+		cb := tx.Bucket(BucketConfigs)
+		meshGen = getU64(mb, KeyMeshGen)
+		invGen = getU64(mb, KeyInventoryGen)
+		if v := cb.Get([]byte(KeyMeshYAML)); v != nil {
+			meshYAML = append([]byte(nil), v...)
+		}
+		if v := cb.Get([]byte(KeyInventoryYAML)); v != nil {
+			invYAML = append([]byte(nil), v...)
+		}
+		return nil
+	})
+	return
+}
+
+// CheckAndUpdateHWM enforces host-local high-water mark anti-rollback.
+// If current total generation < persisted HWM, returns an error so the CP enters safe mode.
+func (s *Store) CheckAndUpdateHWM() (uint64, error) {
+	var hwm uint64
+	err := s.Update(func(tx *bolt.Tx) error {
+		mb := tx.Bucket(BucketMeta)
+		lb := tx.Bucket(BucketLocalMeta)
+		cur := getU64(mb, KeyMeshGen) + getU64(mb, KeyInventoryGen) + getU64(mb, KeyPSKGen)
+		hwm = getU64(lb, LocalKeyHWMGen)
+		if cur < hwm {
+			return fmt.Errorf("anti-rollback violation: state generation %d < local high-water mark %d", cur, hwm)
+		}
+		if cur > hwm {
+			hwm = cur
+			return putU64(lb, LocalKeyHWMGen, cur)
+		}
+		return nil
+	})
+	return hwm, err
+}
+
+// ResetHWM resets the local HWM to the current replicated generation (explicit HostAdmin recovery).
+func (s *Store) ResetHWM() (uint64, error) {
+	var cur uint64
+	err := s.Update(func(tx *bolt.Tx) error {
+		mb := tx.Bucket(BucketMeta)
+		lb := tx.Bucket(BucketLocalMeta)
+		cur = getU64(mb, KeyMeshGen) + getU64(mb, KeyInventoryGen) + getU64(mb, KeyPSKGen)
+		return putU64(lb, LocalKeyHWMGen, cur)
+	})
+	return cur, err
+}
+
+// SetLocalFlag sets or clears a boolean flag in local_meta (e.g., joining, recovery_pending).
+func (s *Store) SetLocalFlag(key string, v bool) error {
+	return s.Update(func(tx *bolt.Tx) error {
+		lb := tx.Bucket(BucketLocalMeta)
+		if v {
+			return lb.Put([]byte(key), []byte{1})
+		}
+		return lb.Delete([]byte(key))
+	})
+}
+
+// GetLocalFlag reads a boolean flag from local_meta.
+func (s *Store) GetLocalFlag(key string) (bool, error) {
+	var out bool
+	err := s.View(func(tx *bolt.Tx) error {
+		v := tx.Bucket(BucketLocalMeta).Get([]byte(key))
+		out = len(v) > 0 && v[0] == 1
+		return nil
+	})
+	return out, err
+}
+
+// ListPSKs returns all stored encrypted PSK records ordered by KeyID ascending.
+func (s *Store) ListPSKs() ([]EncryptedPSK, uint64, error) {
+	var out []EncryptedPSK
+	var gen uint64
+	err := s.View(func(tx *bolt.Tx) error {
+		gen = getU64(tx.Bucket(BucketMeta), KeyPSKGen)
+		b := tx.Bucket(BucketPSKs)
+		return b.ForEach(func(_, v []byte) error {
+			var p EncryptedPSK
+			if err := json.Unmarshal(v, &p); err != nil {
+				return err
+			}
+			out = append(out, p)
+			return nil
+		})
+	})
+	slices.SortFunc(out, func(a, b EncryptedPSK) int {
+		if a.KeyID < b.KeyID {
+			return -1
+		}
+		if a.KeyID > b.KeyID {
+			return 1
+		}
+		return 0
+	})
+	return out, gen, err
+}
+
+// ListAgentRegistrations returns all replicated agent registry records.
+func (s *Store) ListAgentRegistrations() (map[string]AgentRegRecord, error) {
+	out := make(map[string]AgentRegRecord)
+	err := s.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(BucketAgentRegistry)
+		return b.ForEach(func(k, v []byte) error {
+			var rec AgentRegRecord
+			if err := json.Unmarshal(v, &rec); err != nil {
+				return err
+			}
+			out[string(k)] = rec
+			return nil
+		})
+	})
+	return out, err
+}
+
+// UpdateAgentRuntime records host-local poll status without touching replicated buckets.
+func (s *Store) UpdateAgentRuntime(rec AgentRuntimeRecord) error {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return s.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(BucketAgentRuntime).Put([]byte(rec.AgentID), raw)
+	})
+}
+
+// GetAgentRuntimeMap returns host-local runtime observations keyed by agent_id.
+func (s *Store) GetAgentRuntimeMap() (map[string]AgentRuntimeRecord, error) {
+	out := make(map[string]AgentRuntimeRecord)
+	err := s.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(BucketAgentRuntime)
+		return b.ForEach(func(k, v []byte) error {
+			var rec AgentRuntimeRecord
+			if err := json.Unmarshal(v, &rec); err == nil {
+				out[string(k)] = rec
+			}
+			return nil
+		})
+	})
+	return out, err
+}
+
+// AddLocalRevocation records an immediate cert serial revocation in local storage.
+func (s *Store) AddLocalRevocation(serialHex, reason string) error {
+	return s.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(BucketLocalRevocations).Put([]byte(serialHex), []byte(reason))
+	})
+}
+
+// ListLocalRevocations returns all host-local revoked cert serials.
+func (s *Store) ListLocalRevocations() (map[string]string, error) {
+	out := make(map[string]string)
+	err := s.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(BucketLocalRevocations).ForEach(func(k, v []byte) error {
+			out[string(k)] = string(v)
+			return nil
+		})
+	})
+	return out, err
+}
+
+// ReplicatedSnapshot is the JSON-serialized format for Raft FSM snapshots
+// covering ONLY replicated buckets (never local_meta, local_revocations, or agent_runtime).
+type ReplicatedSnapshot struct {
+	Meta          map[string][]byte `json:"meta"`
+	Configs       map[string][]byte `json:"configs"`
+	PSKs          map[string][]byte `json:"psks"`
+	AgentRegistry map[string][]byte `json:"agent_registry"`
+}
+
+// ExportSnapshot serializes all replicated buckets atomically for Raft snapshots.
+func (s *Store) ExportSnapshot() ([]byte, error) {
+	snap := ReplicatedSnapshot{
+		Meta:          make(map[string][]byte),
+		Configs:       make(map[string][]byte),
+		PSKs:          make(map[string][]byte),
+		AgentRegistry: make(map[string][]byte),
+	}
+	err := s.View(func(tx *bolt.Tx) error {
+		copyBucket := func(bname []byte, dst map[string][]byte) error {
+			b := tx.Bucket(bname)
+			if b == nil {
+				return nil
+			}
+			return b.ForEach(func(k, v []byte) error {
+				dst[string(k)] = append([]byte(nil), v...)
+				return nil
+			})
+		}
+		if err := copyBucket(BucketMeta, snap.Meta); err != nil {
+			return err
+		}
+		if err := copyBucket(BucketConfigs, snap.Configs); err != nil {
+			return err
+		}
+		if err := copyBucket(BucketPSKs, snap.PSKs); err != nil {
+			return err
+		}
+		return copyBucket(BucketAgentRegistry, snap.AgentRegistry)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(snap)
+}
+
+// RestoreSnapshot replaces replicated buckets atomically while preserving
+// host-local buckets (local_meta, local_revocations, agent_runtime).
+func (s *Store) RestoreSnapshot(data []byte) error {
+	var snap ReplicatedSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return fmt.Errorf("decode snapshot: %w", err)
+	}
+	return s.Update(func(tx *bolt.Tx) error {
+		replace := func(bname []byte, src map[string][]byte) error {
+			if tx.Bucket(bname) != nil {
+				if err := tx.DeleteBucket(bname); err != nil {
+					return err
+				}
+			}
+			b, err := tx.CreateBucket(bname)
+			if err != nil {
+				return err
+			}
+			for k, v := range src {
+				if err := b.Put([]byte(k), v); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if err := replace(BucketMeta, snap.Meta); err != nil {
+			return err
+		}
+		if err := replace(BucketConfigs, snap.Configs); err != nil {
+			return err
+		}
+		if err := replace(BucketPSKs, snap.PSKs); err != nil {
+			return err
+		}
+		return replace(BucketAgentRegistry, snap.AgentRegistry)
+	})
+}
+
+// PutU64 / GetU64 helpers for internal CP packages operating inside Store.Update/View.
+func PutU64(b *bolt.Bucket, key string, val uint64) error { return putU64(b, key, val) }
+func GetU64(b *bolt.Bucket, key string) uint64            { return getU64(b, key) }
+
+// LookupAgentReg returns the registration record for agentID if registered.
+func (s *Store) LookupAgentReg(agentID string) (AgentRegRecord, bool, error) {
+	var rec AgentRegRecord
+	var ok bool
+	err := s.View(func(tx *bolt.Tx) error {
+		raw := tx.Bucket(BucketAgentRegistry).Get([]byte(agentID))
+		if raw == nil {
+			return nil
+		}
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return fmt.Errorf("unmarshal agent reg %s: %w", agentID, err)
+		}
+		ok = true
+		return nil
+	})
+	return rec, ok, err
+}
+
+// EnsureRegisteredTx guarantees agentID has an immutable sender_agent_id (1..0xffffff)
+// and key_epoch >= 1 inside a Raft FSM bbolt Update transaction.
+func EnsureRegisteredTx(tx *bolt.Tx, agentID string) (AgentRegRecord, error) {
+	rb := tx.Bucket(BucketAgentRegistry)
+	if raw := rb.Get([]byte(agentID)); raw != nil {
+		var rec AgentRegRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return AgentRegRecord{}, err
+		}
+		return rec, nil
+	}
+	mb := tx.Bucket(BucketMeta)
+	nextID := uint32(getU64(mb, KeyNextAgentNumID))
+	if nextID == 0 {
+		nextID = 1
+	}
+	if nextID > 0xffffff {
+		return AgentRegRecord{}, errors.New("exhausted 24-bit sender_agent_id space")
+	}
+	rec := AgentRegRecord{
+		AgentID:       agentID,
+		SenderAgentID: nextID,
+		KeyEpoch:      1,
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return AgentRegRecord{}, err
+	}
+	if err := rb.Put([]byte(agentID), raw); err != nil {
+		return AgentRegRecord{}, err
+	}
+	if err := putU64(mb, KeyNextAgentNumID, uint64(nextID)+1); err != nil {
+		return AgentRegRecord{}, err
+	}
+	return rec, nil
+}
+
+// BumpKeyEpochTx monotonically increments agentID's key_epoch while preserving sender_agent_id.
+func BumpKeyEpochTx(tx *bolt.Tx, agentID string) (AgentRegRecord, error) {
+	rec, err := EnsureRegisteredTx(tx, agentID)
+	if err != nil {
+		return AgentRegRecord{}, err
+	}
+	rec.KeyEpoch++
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return AgentRegRecord{}, err
+	}
+	if err := tx.Bucket(BucketAgentRegistry).Put([]byte(agentID), raw); err != nil {
+		return AgentRegRecord{}, err
+	}
+	return rec, nil
+}
+
+// ApplyRotatePSKTx commits a rotated primary PSK inside an FSM bbolt Update transaction,
+// demoting any prior primary to secondary and keeping at most 2 active keys.
+func ApplyRotatePSKTx(tx *bolt.Tx, newPSK EncryptedPSK) (uint64, error) {
+	mb := tx.Bucket(BucketMeta)
+	pb := tx.Bucket(BucketPSKs)
+
+	gen := getU64(mb, KeyPSKGen) + 1
+	newPSK.CreatedGeneration = gen
+	newPSK.State = "primary"
+
+	var toUpdate []EncryptedPSK
+	var toDelete [][]byte
+	err := pb.ForEach(func(k, v []byte) error {
+		var cur EncryptedPSK
+		if err := json.Unmarshal(v, &cur); err != nil {
+			return err
+		}
+		switch cur.State {
+		case "primary":
+			cur.State = "secondary"
+			toUpdate = append(toUpdate, cur)
+		default:
+			toDelete = append(toDelete, append([]byte(nil), k...))
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	for _, k := range toDelete {
+		if err := pb.Delete(k); err != nil {
+			return 0, err
+		}
+	}
+	for _, rec := range toUpdate {
+		b, err := json.Marshal(rec)
+		if err != nil {
+			return 0, err
+		}
+		if err := pb.Put(u32Key(rec.KeyID), b); err != nil {
+			return 0, err
+		}
+	}
+	b, err := json.Marshal(newPSK)
+	if err != nil {
+		return 0, err
+	}
+	if err := pb.Put(u32Key(newPSK.KeyID), b); err != nil {
+		return 0, err
+	}
+	if err := putU64(mb, KeyPSKGen, gen); err != nil {
+		return 0, err
+	}
+	nextID := getU64(mb, KeyNextPSKID)
+	if uint64(newPSK.KeyID) >= nextID {
+		if err := putU64(mb, KeyNextPSKID, uint64(newPSK.KeyID)+1); err != nil {
+			return 0, err
+		}
+	}
+	return gen, nil
+}
+
+// ApplyEmergencyRevokePSKTx removes revokedKeyID immediately and installs replacement as primary.
+func ApplyEmergencyRevokePSKTx(tx *bolt.Tx, revokedKeyID uint32, replacement EncryptedPSK) (uint64, error) {
+	if err := tx.Bucket(BucketPSKs).Delete(u32Key(revokedKeyID)); err != nil {
+		return 0, err
+	}
+	return ApplyRotatePSKTx(tx, replacement)
+}
+
+func u32Key(id uint32) []byte {
+	var b [4]byte
+	binary.BigEndian.PutUint32(b[:], id)
+	return b[:]
+}
+
+func putU64(b *bolt.Bucket, key string, val uint64) error {
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], val)
+	return b.Put([]byte(key), buf[:])
+}
+
+func getU64(b *bolt.Bucket, key string) uint64 {
+	v := b.Get([]byte(key))
+	if len(v) != 8 {
+		return 0
+	}
+	return binary.BigEndian.Uint64(v)
+}
+
+// MoveAside renames state.db and raft.db in stateDir to timestamped .aside backups.
+func MoveAside(stateDir string) ([]string, error) {
+	ts := time.Now().UTC().Format("20060102T150405Z")
+	var moved []string
+	for _, name := range []string{"state.db", "raft.db"} {
+		src := filepath.Join(stateDir, name)
+		if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		dst := fmt.Sprintf("%s.aside-%s", src, ts)
+		if err := os.Rename(src, dst); err != nil {
+			return moved, err
+		}
+		moved = append(moved, dst)
+	}
+	return moved, nil
+}
+
+// RestoreFile copies a snapshot backup into stateDir/state.db atomically with mode 0600.
+func RestoreFile(backupPath, stateDir string) error {
+	in, err := os.Open(backupPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	raw, err := io.ReadAll(in)
+	if err != nil {
+		return err
+	}
+	// Verify valid JSON snapshot or valid bbolt magic before replacing.
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
+		st, err := Open(filepath.Join(stateDir, "state.db"))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = st.Close() }()
+		return st.RestoreSnapshot(raw)
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(stateDir, "state.db")
+	tmp := dst + ".restore-tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}

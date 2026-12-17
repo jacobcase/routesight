@@ -1,0 +1,758 @@
+// Package agent implements the RouteSight Agent daemon runtime: long-poll
+// FetchConfig, cached last_reconciled.bundle persistence, keep-previous
+// listener reconciliation, live DNS + egress enforcement, probes 1/2/3/6/7,
+// cross-probe triggers, metrics push, and AgentAdmin (docs/design.md §Agent).
+// MUST NOT import internal/cp.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/jacobcase/routesight/go/internal/agent/admin"
+	"github.com/jacobcase/routesight/go/internal/config"
+	"github.com/jacobcase/routesight/go/internal/dns"
+	"github.com/jacobcase/routesight/go/internal/eventlog"
+	"github.com/jacobcase/routesight/go/internal/events"
+	"github.com/jacobcase/routesight/go/internal/health"
+	"github.com/jacobcase/routesight/go/internal/icmperr"
+	"github.com/jacobcase/routesight/go/internal/listeners"
+	"github.com/jacobcase/routesight/go/internal/metrics"
+	"github.com/jacobcase/routesight/go/internal/platform"
+	"github.com/jacobcase/routesight/go/internal/probes"
+	v1 "github.com/jacobcase/routesight/go/internal/proto/v1"
+	"github.com/jacobcase/routesight/go/internal/tlsutil"
+	"github.com/jacobcase/routesight/go/internal/triggers"
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/proto"
+)
+
+const (
+	VersionString = "1.0.0"
+	GitCommit     = "dev"
+
+	cachedBundleFile = "last_reconciled.bundle"
+	lifecycleFile    = "lifecycle"
+)
+
+// FetchClient abstracts ControlPlane.FetchConfig so tests can inject an in-memory client.
+type FetchClient interface {
+	FetchConfig(ctx context.Context, in *v1.FetchConfigRequest, opts ...grpc.CallOption) (*v1.FetchConfigResponse, error)
+}
+
+// Options configures an Agent runtime.
+type Options struct {
+	Config        *config.AgentConfig
+	FetchClient   FetchClient // optional override for tests
+	Logger        *slog.Logger
+	SkipAdminSock bool
+}
+
+type runningListener struct {
+	specHash string
+	udp      *listeners.UDPListener
+	tcp      *listeners.TCPListener
+}
+
+// Runtime is the complete RouteSight Agent daemon.
+type Runtime struct {
+	cfg       *config.AgentConfig
+	logger    *slog.Logger
+	stateDir  string
+	runDir    string
+	senderSt  *probes.SenderState
+	dnsCache  *dns.Cache
+	demuxer   *icmperr.Demuxer
+	keyRing   *listeners.KeyRing
+	registry  *prometheus.Registry
+	emitter   *events.Emitter
+	logWriter *eventlog.RotatingWriter
+	logFwd    *eventlog.Forwarder
+	pusher    *metrics.Pusher
+	health    *health.State
+	adminSrv  *admin.Server
+
+	certRel  *tlsutil.ReloadingCert
+	trustRel *tlsutil.ReloadingTrustBundle
+	cpClient FetchClient
+	cpConn   *grpc.ClientConn
+
+	// Metrics
+	rttHist      *prometheus.HistogramVec
+	probeTotal   *prometheus.CounterVec
+	totalSent    atomic.Uint64
+	totalTrigs   atomic.Uint64
+	cpConnected  atomic.Bool
+	usingCached  atomic.Bool
+
+	mu            sync.RWMutex
+	lastCPErr     string
+	activeBundle  *v1.AgentBundle
+	egressEval    *config.EgressEvaluator
+	dispatcher    *triggers.Dispatcher
+	activeListens map[string]*runningListener
+	probeCancel   context.CancelFunc
+	probeWG       sync.WaitGroup
+	cancel        context.CancelFunc
+	pollWG        sync.WaitGroup
+}
+
+// New initializes the Agent runtime (sender.state, event emitter, metrics registry, DNS cache).
+func New(opts Options) (*Runtime, error) {
+	if opts.Config == nil {
+		return nil, errors.New("agent.New requires Config")
+	}
+	cfg := opts.Config
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	_, defState, defRun := platform.DefaultDirs(platform.RoleAgent)
+	stateDir := cfg.StateDir
+	if stateDir == "" {
+		stateDir = defState
+	}
+	runDir := cfg.RuntimeDir
+	if runDir == "" {
+		runDir = defRun
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(runDir, 0o750); err != nil {
+		return nil, err
+	}
+
+	// Best-effort Linux privilege drop / accept_redirects check.
+	if err := platform.CheckLinuxAgentPrivilegeDrop(); err != nil {
+		logger.Warn("privilege drop check warning", "err", err)
+	}
+	if ifaces, err := platform.CheckAcceptRedirects(); err == nil && len(ifaces) > 0 {
+		logger.Warn("kernel accept_redirects enabled on interfaces", "interfaces", ifaces)
+	}
+
+	ss, reset, err := probes.LoadOrInitSenderState(stateDir)
+	if err != nil {
+		return nil, fmt.Errorf("sender.state: %w", err)
+	}
+
+	var logWriter *eventlog.RotatingWriter
+	evOut := io.Discard
+	if cfg.EventLog.Path != "" {
+		lw, err := eventlog.NewRotatingWriter(eventlog.RotatingOptions{
+			Path:       cfg.EventLog.Path,
+			MaxSizeMB:  cfg.EventLog.MaxSizeMB,
+			MaxBackups: cfg.EventLog.MaxBackups,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("eventlog writer: %w", err)
+		}
+		logWriter = lw
+		evOut = lw
+	}
+
+	emitter := events.NewEmitter("agent", cfg.AgentID, evOut, events.Hooks{})
+	if reset {
+		emitter.Emit(context.Background(), events.SenderStateReset, map[string]any{"agent": cfg.AgentID})
+	}
+
+	reg := metrics.NewRegistry()
+	rttHist := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "routesight_probe_rtt_seconds",
+		Help:    "Observed probe RTT in seconds.",
+		Buckets: metrics.LatencyBuckets,
+	}, []string{"test_set", "probe", "target", "type"})
+	probeTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_probe_samples_total",
+		Help: "Total probe executions by outcome.",
+	}, []string{"test_set", "probe", "target", "type", "outcome"})
+	reg.MustRegister(rttHist, probeTotal)
+
+	rt := &Runtime{
+		cfg:           cfg,
+		logger:        logger,
+		stateDir:      stateDir,
+		runDir:        runDir,
+		senderSt:      ss,
+		dnsCache:      dns.NewCache(platform.NewDNSResolver(), platform.DNSQueryOpts{}),
+		demuxer:       icmperr.NewDemuxer(emitter, reg, icmperr.DefaultQueueDepth),
+		keyRing:       listeners.NewKeyRing(nil),
+		registry:      reg,
+		emitter:       emitter,
+		logWriter:     logWriter,
+		health:        health.New(),
+		cpClient:      opts.FetchClient,
+		rttHist:       rttHist,
+		probeTotal:    probeTotal,
+		activeListens: make(map[string]*runningListener),
+	}
+
+	if cfg.CertPath != "" && cfg.KeyPath != "" {
+		rt.certRel, err = tlsutil.NewReloadingCert(cfg.CertPath, cfg.KeyPath, "", logger, nil)
+		if err != nil {
+			return nil, fmt.Errorf("load agent cert: %w", err)
+		}
+	}
+	if cfg.TrustBundlePath != "" {
+		rt.trustRel, err = tlsutil.NewReloadingTrustBundle(cfg.TrustBundlePath, logger, nil)
+		if err != nil {
+			return nil, fmt.Errorf("load agent trust bundle: %w", err)
+		}
+	}
+
+	if cfg.MetricsPush.Endpoint != "" {
+		allowInsec := cfg.MetricsPush.AllowInsecureLoopback != nil && bool(*cfg.MetricsPush.AllowInsecureLoopback)
+		if err := metrics.ValidateEndpoint(cfg.MetricsPush.Endpoint, allowInsec); err != nil {
+			return nil, err
+		}
+		rt.pusher = metrics.NewPusher(reg, metrics.PushConfig{
+			Endpoint:      cfg.MetricsPush.Endpoint,
+			ExtLabelName:  "agent",
+			ExtLabelValue: cfg.AgentID,
+			FlushInterval: cfg.MetricsPush.FlushInterval.Duration,
+			BufferCap:     cfg.MetricsPush.BufferCapacity,
+			Logger:        logger,
+		})
+	}
+
+	return rt, nil
+}
+
+// Start boots cached bundle fallback, AgentAdmin socket, metrics pusher,
+// eventlog forwarder, and the CP long-poll FetchConfig loop.
+func (r *Runtime) Start(ctx context.Context) error {
+	runCtx, cancel := context.WithCancel(ctx)
+	r.cancel = cancel
+
+	_ = platform.WriteFileAtomic(filepath.Join(r.stateDir, lifecycleFile), []byte("running\n"), 0o600)
+
+	if r.certRel != nil {
+		r.certRel.StartPoll(runCtx)
+	}
+	if r.trustRel != nil {
+		r.trustRel.StartPoll(runCtx)
+	}
+
+	// Hydrate cached last_reconciled.bundle so agent survives CP outage on boot.
+	if cached, err := r.loadCachedBundle(); err == nil && cached != nil {
+		r.usingCached.Store(true)
+		if rerr := r.ReconcileBundle(runCtx, cached); rerr != nil {
+			r.logger.Warn("cached bundle reconciliation failed", "err", rerr)
+		}
+	}
+
+	// Start AgentAdmin read-only Unix socket.
+	sockPath := r.cfg.AdminSocket
+	if sockPath == "" {
+		sockPath = filepath.Join(r.runDir, "agent-admin.sock")
+	}
+	if sockPath != "disabled" {
+		srv, err := admin.Start(sockPath, VersionString, GitCommit, r.StatusSnapshot)
+		if err != nil {
+			r.logger.Warn("agent admin socket unavailable", "path", sockPath, "err", err)
+		} else {
+			r.adminSrv = srv
+		}
+	}
+
+	// Optional VictoriaLogs forwarder.
+	if r.cfg.EventLog.Path != "" && r.cfg.EventLog.ForwardEndpoint != "" {
+		allowInsec := r.cfg.EventLog.AllowInsecure != nil && bool(*r.cfg.EventLog.AllowInsecure)
+		fwd, err := eventlog.StartForwarder(runCtx, eventlog.ForwarderConfig{
+			LogPath:               r.cfg.EventLog.Path,
+			Endpoint:              r.cfg.EventLog.ForwardEndpoint,
+			StreamFields:          "service,agent",
+			AllowInsecureLoopback: allowInsec,
+			Logger:                r.logger,
+		})
+		if err != nil {
+			r.logger.Warn("eventlog forwarder start failed", "err", err)
+		} else {
+			r.logFwd = fwd
+		}
+	}
+
+	if r.pusher != nil {
+		flushInt := r.cfg.MetricsPush.FlushInterval.Duration
+		if flushInt <= 0 {
+			flushInt = 15 * time.Second
+		}
+		go func() {
+			t := time.NewTicker(flushInt)
+			defer t.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-t.C:
+					_ = r.pusher.PushOnce(runCtx)
+				}
+			}
+		}()
+	}
+
+	// Start CP long-poll loop if CP client or endpoints are configured.
+	if r.cpClient != nil || len(r.cfg.CPEndpoints) > 0 {
+		r.pollWG.Add(1)
+		go r.pollLoop(runCtx)
+	}
+
+	_ = platform.NotifySystemd("READY=1")
+	return nil
+}
+
+// Stop gracefully stops probes, listeners, long-poll loop, AgentAdmin, and flushes telemetry.
+func (r *Runtime) Stop() error {
+	_ = platform.NotifySystemd("STOPPING=1")
+	if r.cancel != nil {
+		r.cancel()
+	}
+	r.pollWG.Wait()
+
+	r.mu.Lock()
+	if r.probeCancel != nil {
+		r.probeCancel()
+	}
+	listens := r.activeListens
+	r.activeListens = make(map[string]*runningListener)
+	r.mu.Unlock()
+
+	r.probeWG.Wait()
+	for _, rl := range listens {
+		if rl.udp != nil {
+			_ = rl.udp.Close()
+		}
+		if rl.tcp != nil {
+			_ = rl.tcp.Close()
+		}
+	}
+	if r.adminSrv != nil {
+		r.adminSrv.Stop()
+	}
+	if r.cpConn != nil {
+		_ = r.cpConn.Close()
+	}
+	if r.pusher != nil {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		r.pusher.PushFinalShutdown(sctx)
+		scancel()
+	}
+	if r.emitter != nil {
+		r.emitter.Close()
+	}
+	if r.logFwd != nil {
+		_ = r.logFwd.CloseWithFlush(2 * time.Second)
+	}
+	if r.logWriter != nil {
+		_ = r.logWriter.Close()
+	}
+	_ = platform.WriteFileAtomic(filepath.Join(r.stateDir, lifecycleFile), []byte("stopped\n"), 0o600)
+	return nil
+}
+
+// ReconcileBundle atomically swaps keys, egress policy, listeners (keep-previous),
+// and probe schedules to match b, persisting last_reconciled.bundle to disk.
+func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error {
+	if b == nil {
+		return errors.New("nil bundle")
+	}
+
+	// Build live egress evaluator from bundle snapshot.
+	var ev *config.EgressEvaluator
+	if ep := b.GetEgressPolicy(); ep != nil {
+		addrSets := make(map[string][]string, len(ep.GetAddressSets()))
+		for k, v := range ep.GetAddressSets() {
+			addrSets[k] = v.GetValues()
+		}
+		var err error
+		ev, err = config.NewEgressEvaluator(config.EgressPolicy{
+			DenylistExclude: ep.GetDenylistExclude(),
+			Deny:            ep.GetDeny(),
+			Allow:           ep.GetAllow(),
+		}, addrSets)
+		if err != nil {
+			return fmt.Errorf("compile bundle egress policy: %w", err)
+		}
+	} else {
+		ev, _ = config.NewEgressEvaluator(config.EgressPolicy{}, nil)
+	}
+
+	// Swap key ring immediately so listeners & senders see new keys before schedule swap.
+	r.keyRing.Replace(b.GetKeys())
+
+	disp := triggers.NewDispatcher(
+		int(b.GetMaxTriggerChainDepth()),
+		time.Duration(b.GetMaxTriggerWindowMs())*time.Millisecond,
+		r.emitter,
+		func(tctx context.Context, tr *v1.TriggerSpec, pinned netip.Addr, depth int) {
+			r.totalTrigs.Add(1)
+			r.runTriggeredProbe(tctx, tr, pinned, depth)
+		},
+	)
+
+	// Reconcile listeners with keep-previous semantics.
+	r.reconcileListeners(ctx, b)
+
+	// Swap probe workers.
+	r.mu.Lock()
+	oldCancel := r.probeCancel
+	r.activeBundle = b
+	r.egressEval = ev
+	r.dispatcher = disp
+	pCtx, pCancel := context.WithCancel(ctx)
+	r.probeCancel = pCancel
+	r.mu.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+		r.probeWG.Wait()
+	}
+
+	for _, ps := range b.GetProbes() {
+		spec := ps
+		var ring *triggers.RingBuffer
+		var compiledRules []*triggers.CompiledRule
+		if len(spec.GetTriggers()) > 0 {
+			ring = triggers.NewRingBuffer(1024)
+			compiledRules, _ = disp.Compile(spec.GetTriggers())
+		}
+		r.probeWG.Add(1)
+		go r.runProbeLoop(pCtx, b.GetSenderAgentId(), spec, ring, compiledRules, disp)
+	}
+
+	_ = r.saveCachedBundle(b)
+	return nil
+}
+
+func (r *Runtime) reconcileListeners(ctx context.Context, b *v1.AgentBundle) {
+	desired := make(map[string]*v1.ListenerSpec, len(b.GetListeners()))
+	for _, ls := range b.GetListeners() {
+		desired[ls.GetName()] = ls
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	// Remove listeners no longer in bundle or whose spec changed.
+	for name, rl := range r.activeListens {
+		ds, keep := desired[name]
+		if !keep || listenerSpecHash(ds) != rl.specHash {
+			if rl.udp != nil {
+				_ = rl.udp.Close()
+			}
+			if rl.tcp != nil {
+				_ = rl.tcp.Close()
+			}
+			delete(r.activeListens, name)
+		}
+	}
+
+	// Start newly added or changed listeners.
+	for name, ds := range desired {
+		if _, running := r.activeListens[name]; running {
+			continue
+		}
+		rl := &runningListener{specHash: listenerSpecHash(ds)}
+		var err error
+		switch ds.GetProtocol() {
+		case "udp":
+			rl.udp, err = listeners.StartUDPListener(ctx, ds, b.GetSenderAgentId(), r.keyRing, r.emitter)
+		case "tcp":
+			rl.tcp, err = listeners.StartTCPListener(ctx, ds, b.GetSenderAgentId(), r.keyRing, r.emitter)
+		default:
+			err = fmt.Errorf("unsupported listener protocol %q", ds.GetProtocol())
+		}
+		if err != nil {
+			r.logger.Warn("listener start failed", "listener", name, "err", err)
+			r.emitter.Emit(ctx, events.ListenerLoadError, map[string]any{"listener": name, "err": err.Error()})
+			continue
+		}
+		r.activeListens[name] = rl
+	}
+}
+
+func (r *Runtime) runProbeLoop(ctx context.Context, selfID uint32, spec *v1.ProbeSpec, ring *triggers.RingBuffer, rules []*triggers.CompiledRule, disp *triggers.Dispatcher) {
+	defer r.probeWG.Done()
+	interval := time.Duration(spec.GetIntervalMs()) * time.Millisecond
+	if interval < 100*time.Millisecond {
+		interval = time.Second
+	}
+	owd := probes.NewOWDTracker(500 * time.Millisecond)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			dst, ok := r.resolveAndCheckEgress(ctx, spec)
+			if !ok {
+				continue
+			}
+			outcome := probes.RunOnce(ctx, probes.RunEnv{
+				SelfAgentID: selfID,
+				SenderState: r.senderSt,
+				KeyRing:     r.keyRing,
+				Demuxer:     r.demuxer,
+				Emitter:     r.emitter,
+			}, spec, dst, owd)
+			r.observeOutcome(spec, outcome)
+			if ring != nil && disp != nil {
+				disp.Evaluate(ctx, ring, rules, outcome, 0)
+			}
+		}
+	}
+}
+
+func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pinned netip.Addr, _ int) {
+	spec := tr.GetTargetProbeSpec()
+	if spec == nil {
+		return
+	}
+	r.mu.RLock()
+	var selfID uint32
+	if r.activeBundle != nil {
+		selfID = r.activeBundle.GetSenderAgentId()
+	}
+	ev := r.egressEval
+	r.mu.RUnlock()
+
+	dst := pinned
+	if !dst.IsValid() {
+		var ok bool
+		dst, ok = r.resolveAndCheckEgress(ctx, spec)
+		if !ok {
+			return
+		}
+	} else if ev != nil && !ev.Allow(dst) {
+		r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
+			"probe_instance": tr.GetName(),
+			"dst":            dst.String(),
+		})
+		return
+	}
+	outcome := probes.RunOnce(ctx, probes.RunEnv{
+		SelfAgentID: selfID,
+		SenderState: r.senderSt,
+		KeyRing:     r.keyRing,
+		Demuxer:     r.demuxer,
+		Emitter:     r.emitter,
+	}, spec, dst, nil)
+	r.observeOutcome(spec, outcome)
+}
+
+func (r *Runtime) resolveAndCheckEgress(ctx context.Context, spec *v1.ProbeSpec) (netip.Addr, bool) {
+	addrStr := spec.GetTargetAddress()
+	var dst netip.Addr
+	if parsed, err := config.ParseStrictIP(addrStr); err == nil {
+		dst = parsed
+	} else {
+		addrs, err := r.dnsCache.Resolve(ctx, addrStr, false)
+		if err != nil || len(addrs) == 0 {
+			addrs, err = r.dnsCache.Resolve(ctx, addrStr, true)
+		}
+		if err != nil || len(addrs) == 0 {
+			r.emitter.Emit(ctx, events.DNSUnresolved, map[string]any{
+				"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
+				"host":           addrStr,
+			})
+			return netip.Addr{}, false
+		}
+		dst = addrs[0]
+	}
+
+	r.mu.RLock()
+	ev := r.egressEval
+	r.mu.RUnlock()
+	if ev != nil && !ev.Allow(dst) {
+		r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
+			"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
+			"dst":            dst.String(),
+		})
+		return netip.Addr{}, false
+	}
+	return dst, true
+}
+
+func (r *Runtime) observeOutcome(spec *v1.ProbeSpec, o probes.Outcome) {
+	r.totalSent.Add(1)
+	outcomeLbl := "ok"
+	if !o.Success {
+		outcomeLbl = o.ErrorReason
+		if outcomeLbl == "" {
+			outcomeLbl = "fail"
+		}
+	}
+	r.probeTotal.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String(), outcomeLbl).Inc()
+	if o.Success {
+		r.rttHist.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String()).Observe(o.RTT.Seconds())
+	}
+}
+
+func (r *Runtime) pollLoop(ctx context.Context) {
+	defer r.pollWG.Done()
+	backoff := 200 * time.Millisecond
+	epIdx := 0
+
+	for ctx.Err() == nil {
+		client, err := r.ensureCPClient(epIdx)
+		if err != nil {
+			r.cpConnected.Store(false)
+			r.setLastCPErr(err.Error())
+			epIdx++
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, 15*time.Second)
+			continue
+		}
+
+		var knownTok string
+		r.mu.RLock()
+		if r.activeBundle != nil {
+			knownTok = r.activeBundle.GetVersionToken()
+		}
+		r.mu.RUnlock()
+
+		resp, err := client.FetchConfig(ctx, &v1.FetchConfigRequest{
+			AgentId:           r.cfg.AgentID,
+			KnownVersionToken: knownTok,
+			WaitSeconds:       30,
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			r.cpConnected.Store(false)
+			r.setLastCPErr(err.Error())
+			epIdx++
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, 15*time.Second)
+			continue
+		}
+
+		backoff = 200 * time.Millisecond
+		r.cpConnected.Store(true)
+		r.usingCached.Store(false)
+		r.setLastCPErr("")
+
+		if !resp.GetUnchanged() && resp.GetBundle() != nil {
+			if err := r.ReconcileBundle(ctx, resp.GetBundle()); err != nil {
+				r.logger.Error("bundle reconciliation failed", "err", err)
+			}
+		}
+	}
+}
+
+func (r *Runtime) ensureCPClient(epIdx int) (FetchClient, error) {
+	if r.cpClient != nil {
+		return r.cpClient, nil
+	}
+	if len(r.cfg.CPEndpoints) == 0 {
+		return nil, errors.New("no cp_endpoints configured")
+	}
+	target := r.cfg.CPEndpoints[epIdx%len(r.cfg.CPEndpoints)]
+	var dialOpt grpc.DialOption
+	if r.trustRel != nil && r.certRel != nil {
+		tlsCfg, err := tlsutil.Outbound(r.trustRel.Pool(), r.certRel, r.cfg.ServerName)
+		if err != nil {
+			return nil, err
+		}
+		dialOpt = grpc.WithTransportCredentials(credentials.NewTLS(tlsCfg))
+	} else {
+		return nil, errors.New("agent requires cert_path, key_path, and trust_bundle_path for mTLS CP connection")
+	}
+	conn, err := grpc.NewClient(target, dialOpt)
+	if err != nil {
+		return nil, err
+	}
+	if r.cpConn != nil {
+		_ = r.cpConn.Close()
+	}
+	r.cpConn = conn
+	r.cpClient = v1.NewControlPlaneClient(conn)
+	return r.cpClient, nil
+}
+
+func (r *Runtime) saveCachedBundle(b *v1.AgentBundle) error {
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return platform.WriteFileAtomic(filepath.Join(r.stateDir, cachedBundleFile), raw, 0o600)
+}
+
+func (r *Runtime) loadCachedBundle() (*v1.AgentBundle, error) {
+	raw, _, err := platform.ReadRegularFileLimited(filepath.Join(r.stateDir, cachedBundleFile), 32*1024*1024, true)
+	if err != nil {
+		return nil, err
+	}
+	var b v1.AgentBundle
+	if err := proto.Unmarshal(raw, &b); err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func (r *Runtime) setLastCPErr(s string) {
+	r.mu.Lock()
+	r.lastCPErr = s
+	r.mu.Unlock()
+}
+
+// StatusSnapshot builds the current AgentAdmin status view.
+func (r *Runtime) StatusSnapshot() admin.StatusSnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	snap := admin.StatusSnapshot{
+		AgentID:            r.cfg.AgentID,
+		ActiveListeners:    uint32(len(r.activeListens)),
+		CPConnected:        r.cpConnected.Load(),
+		UsingCachedBundle:  r.usingCached.Load(),
+		LastCPError:        r.lastCPErr,
+		TotalProbesSent:    r.totalSent.Load(),
+		TotalTriggersFired: r.totalTrigs.Load(),
+	}
+	if r.activeBundle != nil {
+		snap.SenderAgentID = r.activeBundle.GetSenderAgentId()
+		snap.KeyEpoch = r.activeBundle.GetKeyEpoch()
+		snap.BundleVersionToken = r.activeBundle.GetVersionToken()
+		snap.ConfigGeneration = r.activeBundle.GetConfigGeneration()
+		snap.InventoryGen = r.activeBundle.GetInventoryGeneration()
+		snap.PSKGeneration = r.activeBundle.GetPskGeneration()
+		snap.ActiveProbes = uint32(len(r.activeBundle.GetProbes()))
+	}
+	return snap
+}
+
+func listenerSpecHash(s *v1.ListenerSpec) string {
+	return fmt.Sprintf("%s|%s|%d|%d|%d|%d|%d|%d",
+		s.GetProtocol(), s.GetBind(), s.GetPort(), s.GetAuth(),
+		s.GetMaxConns(), s.GetIdleTimeoutMs(), s.GetReplayStateTotal(), s.GetReplayStatePerSource())
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

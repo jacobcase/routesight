@@ -1,0 +1,83 @@
+// Package output is the sole package in internal/cli permitted to reference
+// os.Stdout and os.Stderr (enforced by internal/lint/importgraph_test.go).
+// All untrusted strings are sanitized through internal/render before printing.
+package output
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"text/tabwriter"
+
+	"github.com/jacobcase/routesight/go/internal/render"
+)
+
+// Streams bundles sanitized stdout/stderr writers and output format selection.
+type Streams struct {
+	Out  io.Writer
+	Err  io.Writer
+	JSON bool
+}
+
+// Std returns Streams bound to os.Stdout and os.Stderr.
+func Std(jsonOut bool) *Streams {
+	return &Streams{Out: os.Stdout, Err: os.Stderr, JSON: jsonOut}
+}
+
+// Println writes a sanitized line to stdout.
+func (s *Streams) Println(a ...any) {
+	parts := make([]any, len(a))
+	for i, v := range a {
+		if str, ok := v.(string); ok {
+			parts[i] = render.Untrusted(str)
+		} else {
+			parts[i] = v
+		}
+	}
+	_, _ = fmt.Fprintln(s.Out, parts...)
+}
+
+// Printf writes a formatted, sanitized string to stdout.
+func (s *Streams) Printf(format string, a ...any) {
+	_, _ = fmt.Fprint(s.Out, render.Untrusted(fmt.Sprintf(format, a...)))
+}
+
+// Errf writes a formatted, sanitized string to stderr.
+func (s *Streams) Errf(format string, a ...any) {
+	_, _ = fmt.Fprint(s.Err, render.Untrusted(fmt.Sprintf(format, a...)))
+}
+
+// WriteRaw writes raw bytes (e.g. YAML export) to stdout.
+func (s *Streams) WriteRaw(b []byte) {
+	_, _ = s.Out.Write(b)
+}
+
+// WriteJSON emits v as indented JSON to stdout.
+func (s *Streams) WriteJSON(v any) error {
+	enc := json.NewEncoder(s.Out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// Table renders an aligned, sanitized text table to stdout.
+func (s *Streams) Table(headers []string, rows [][]string) {
+	tw := tabwriter.NewWriter(s.Out, 0, 2, 2, ' ', 0)
+	for i, h := range headers {
+		if i > 0 {
+			_, _ = fmt.Fprint(tw, "\t")
+		}
+		_, _ = fmt.Fprint(tw, render.Untrusted(h))
+	}
+	_, _ = fmt.Fprintln(tw)
+	for _, row := range rows {
+		for i, col := range row {
+			if i > 0 {
+				_, _ = fmt.Fprint(tw, "\t")
+			}
+			_, _ = fmt.Fprint(tw, render.Untrusted(col))
+		}
+		_, _ = fmt.Fprintln(tw)
+	}
+	_ = tw.Flush()
+}

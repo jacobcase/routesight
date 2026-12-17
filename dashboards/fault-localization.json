@@ -1,0 +1,33 @@
+{
+  "uid": "routesight-fault-localization",
+  "title": "RouteSight — Fault Localization",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Top Degraded Pairs (Loss > 0)",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
+      "targets": [{"expr": "topk(25, routesight:probe_loss_ratio:5m > 0)", "instant": true}]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "ICMP Redirects & Queue Drops",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 7},
+      "targets": [
+        {"expr": "rate(routesight_icmperr_redirects_dropped_total[5m])", "legendFormat": "redirects {{agent}}"},
+        {"expr": "rate(routesight_icmperr_queue_drops_total[5m])", "legendFormat": "queue drops {{agent}}"}
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Probe Failures by Error Reason",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 7},
+      "targets": [{"expr": "sum by (outcome) (rate(routesight_probe_samples_total{outcome!=\"ok\"}[5m]))", "legendFormat": "{{outcome}}"}]
+    }
+  ]
+}

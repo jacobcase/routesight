@@ -1,0 +1,45 @@
+[Unit]
+Description=RouteSight Control Plane
+Documentation=https://github.com/jacobcase/routesight/blob/main/docs/user-guide.md
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=routesight-cp
+Group=routesight-cp
+ExecStart=/usr/local/bin/routesight serve --config /etc/routesight-cp/cp.yaml
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+WatchdogSec=60s
+
+ConfigurationDirectory=routesight-cp
+ConfigurationDirectoryMode=0750
+StateDirectory=routesight-cp
+StateDirectoryMode=0700
+RuntimeDirectory=routesight-cp
+RuntimeDirectoryMode=0750
+UMask=0077
+
+# Strict kernel & filesystem hardening (zero capabilities required for CP).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

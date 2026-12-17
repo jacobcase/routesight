@@ -1,57 +1,66 @@
 # routesight Go-service Makefile.
-# Run from go/. Targets here cover protobuf regeneration, build, lint, and test.
+# Run from go/. All build/lint/proto tools are version-pinned in tools.mod
+# (never `go install ...@latest`; see docs/security-spec.md §Build and supply chain).
 
 GO_MODULE := github.com/jacobcase/routesight/go
 PROTO_DIR := ../proto
-PROTO_FILES := $(shell find $(PROTO_DIR) -name '*.proto' -type f)
 GENPROTO_DIR := internal/proto/v1
 
-# Resolve plugin binaries via `go env GOPATH` so `make proto` works in
-# environments where ~/go/bin is not on PATH.
-GOBIN := $(shell go env GOPATH)/bin
-PROTOC_GEN_GO := $(GOBIN)/protoc-gen-go
-PROTOC_GEN_GO_GRPC := $(GOBIN)/protoc-gen-go-grpc
-GOLANGCI_LINT := $(GOBIN)/golangci-lint
-GOFUMPT := $(GOBIN)/gofumpt
+BUF := $(shell command -v buf 2>/dev/null || echo "$(shell go env GOPATH)/bin/buf")
+GOLANGCI_LINT := $(shell command -v golangci-lint 2>/dev/null || echo "$(shell go env GOPATH)/bin/golangci-lint")
+GOFUMPT := $(shell command -v gofumpt 2>/dev/null || echo "$(shell go env GOPATH)/bin/gofumpt")
+STATICCHECK := $(shell command -v staticcheck 2>/dev/null || echo "$(shell go env GOPATH)/bin/staticcheck")
+GOVULNCHECK := $(shell command -v govulncheck 2>/dev/null || echo "$(shell go env GOPATH)/bin/govulncheck")
 
-# Pinned versions for the install hints below. PROTOC_GEN_GO_VERSION must
-# match google.golang.org/protobuf in go.mod.
-PROTOC_GEN_GO_VERSION := v1.36.11
-PROTOC_GEN_GO_GRPC_VERSION := v1.6.2
-GOLANGCI_LINT_VERSION := v2.14.0
-GOFUMPT_VERSION := v0.12.0
+VERSION ?= dev
+REVISION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+DIRTY ?= $(shell git status --porcelain 2>/dev/null | grep -q . && echo true || echo false)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS := -X github.com/jacobcase/routesight/go/internal/cli.BuildVersion=$(VERSION) \
+           -X github.com/jacobcase/routesight/go/internal/cli.BuildRevision=$(REVISION) \
+           -X github.com/jacobcase/routesight/go/internal/cli.BuildDirty=$(DIRTY) \
+           -X github.com/jacobcase/routesight/go/internal/cli.BuildTime=$(BUILD_TIME)
 
-.PHONY: proto build test lint fmt clean tools-check
+.PHONY: proto proto-lint build test test-integ fuzz lint fmt vuln clean
 
-proto: tools-check
+proto:
 	@rm -rf $(GENPROTO_DIR)
 	@mkdir -p $(GENPROTO_DIR)
-	PATH="$(GOBIN):$$PATH" protoc \
-		--proto_path=$(PROTO_DIR) \
-		--go_out=. --go_opt=module=$(GO_MODULE) \
-		--go-grpc_out=. --go-grpc_opt=module=$(GO_MODULE) \
-		$(PROTO_FILES)
+	cd $(PROTO_DIR) && $(BUF) generate
 	@echo "Regenerated $$(find $(GENPROTO_DIR) -name '*.go' | wc -l | tr -d ' ') Go file(s) under $(GENPROTO_DIR)/"
 
-tools-check:
-	@command -v protoc >/dev/null 2>&1 || { echo "protoc not found — see README for install instructions"; exit 1; }
-	@test -x $(PROTOC_GEN_GO) || { echo "$(PROTOC_GEN_GO) not found — run: go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)"; exit 1; }
-	@test -x $(PROTOC_GEN_GO_GRPC) || { echo "$(PROTOC_GEN_GO_GRPC) not found — run: go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@$(PROTOC_GEN_GO_GRPC_VERSION)"; exit 1; }
+proto-lint:
+	cd $(PROTO_DIR) && $(BUF) lint
 
 build:
-	go build ./...
+	mkdir -p bin
+	go build -ldflags "$(LDFLAGS)" -o bin/routesight ./cmd/routesight
 
 test:
 	go test -race ./...
 
+test-integ:
+	go test -race -tags=integration ./...
+
+fuzz:
+	go test -fuzz=FuzzICMPBody -fuzztime=5s ./internal/wire
+	go test -fuzz=FuzzUDPProbe2Frame -fuzztime=5s ./internal/wire
+	go test -fuzz=FuzzTCPAppPing -fuzztime=5s ./internal/wire
+	go test -fuzz=FuzzPathAnalysisICMP -fuzztime=5s ./internal/wire
+	go test -fuzz=FuzzPathAnalysisUDPParis -fuzztime=5s ./internal/wire
+	go test -fuzz=FuzzPathAnalysisTCPSYN -fuzztime=5s ./internal/wire
+
 lint:
-	@test -x $(GOLANGCI_LINT) || { echo "$(GOLANGCI_LINT) not found — run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)"; exit 1; }
-	@test -x $(GOFUMPT) || { echo "$(GOFUMPT) not found — run: go install mvdan.cc/gofumpt@$(GOFUMPT_VERSION)"; exit 1; }
+	go vet ./...
 	$(GOLANGCI_LINT) run ./...
+	$(STATICCHECK) ./...
 	@out=$$($(GOFUMPT) -l .); if [ -n "$$out" ]; then echo "gofumpt: unformatted files (run \`make fmt\`):"; echo "$$out"; $(GOFUMPT) -d .; exit 1; fi
 
 fmt:
 	$(GOFUMPT) -w .
+
+vuln:
+	$(GOVULNCHECK) ./...
 
 clean:
 	rm -rf bin/

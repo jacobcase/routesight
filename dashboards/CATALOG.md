@@ -1,0 +1,37 @@
+# RouteSight Dashboards & Alert Catalog
+
+Every alert listed below matches a rule in [`alerts/routesight.yaml`](alerts/routesight.yaml) and a corresponding remediation anchor in [`../docs/runbook.md`](../docs/runbook.md).
+
+## Dashboards
+
+| Dashboard | File | Purpose |
+|---|---|---|
+| Mesh Overview | [`mesh-overview.json`](mesh-overview.json) | Fleet-wide RTT p50/p95/p99, loss rates, active probe & listener counts |
+| Fault Localization | [`fault-localization.json`](fault-localization.json) | Per-pair matrix, OWD/jitter breakdown, ICMP error & PMTUD anomalies |
+| Chain Visibility | [`chain-visibility.json`](chain-visibility.json) | Cross-probe trigger fires, cooldowns, budget exhaustion, path traces |
+
+## Alert Rules (3-Way Matched to `docs/runbook.md`)
+
+| Group | Alert | Severity | Runbook Anchor |
+|---|---|---|---|
+| `routesight.cp.consensus` | `RouteSightCPNoLeader` | critical | [`docs/runbook.md#cp-no-leader`](../docs/runbook.md#cp-no-leader) |
+| `routesight.cp.consensus` | `RouteSightCPSafeMode` | critical | [`docs/runbook.md#cp-safe-mode`](../docs/runbook.md#cp-safe-mode) |
+| `routesight.cp.security` | `RouteSightMasterKeyLoadFailed` | critical | [`docs/runbook.md#master-key-load`](../docs/runbook.md#master-key-load) |
+| `routesight.cp.security` | `RouteSightCPRebuildRequired` | critical | [`docs/runbook.md#cp-rebuild`](../docs/runbook.md#cp-rebuild) |
+| `routesight.cp.security` | `RouteSightAuditWriteErrors` | critical | [`docs/runbook.md#audit-write-errors`](../docs/runbook.md#audit-write-errors) |
+| `routesight.cp.security` | `RouteSightAuthzDeniedSpike` | warning | [`docs/runbook.md#authz-denied-spike`](../docs/runbook.md#authz-denied-spike) |
+| `routesight.cp.storage` | `RouteSightCPHWMViolation` | critical | [`docs/runbook.md#hwm-violation`](../docs/runbook.md#hwm-violation) |
+| `routesight.cp.certs` | `RouteSightCertExpiringSoon` | warning | [`docs/runbook.md#cert-expiring`](../docs/runbook.md#cert-expiring) |
+| `routesight.agent.delivery` | `RouteSightAgentDisconnectedFromCP` | warning | [`docs/runbook.md#agent-cp-disconnected`](../docs/runbook.md#agent-cp-disconnected) |
+| `routesight.agent.delivery` | `RouteSightAgentUsingCachedBundle` | warning | [`docs/runbook.md#agent-cached-bundle`](../docs/runbook.md#agent-cached-bundle) |
+| `routesight.agent.telemetry` | `RouteSightMetricsPushFailing` | warning | [`docs/runbook.md#metrics-push-failing`](../docs/runbook.md#metrics-push-failing) |
+| `routesight.agent.telemetry` | `RouteSightMetricsPushDropping` | critical | [`docs/runbook.md#metrics-push-dropping`](../docs/runbook.md#metrics-push-dropping) |
+| `routesight.agent.listeners` | `RouteSightListenerAuthFailures` | warning | [`docs/runbook.md#listener-auth-failures`](../docs/runbook.md#listener-auth-failures) |
+| `routesight.agent.listeners` | `RouteSightListenerReplayDrops` | warning | [`docs/runbook.md#listener-replay-drops`](../docs/runbook.md#listener-replay-drops) |
+| `routesight.agent.network` | `RouteSightICMPRedirectsDropped` | warning | [`docs/runbook.md#icmp-redirects-dropped`](../docs/runbook.md#icmp-redirects-dropped) |
+| `routesight.agent.network` | `RouteSightICMPErrQueueDrops` | warning | [`docs/runbook.md#icmperr-queue-drops`](../docs/runbook.md#icmperr-queue-drops) |
+| `routesight.agent.probes` | `RouteSightProbeHighPacketLoss` | critical | [`docs/runbook.md#probe-high-loss`](../docs/runbook.md#probe-high-loss) |
+| `routesight.agent.probes` | `RouteSightProbeLatencyDegraded` | warning | [`docs/runbook.md#probe-latency-degraded`](../docs/runbook.md#probe-latency-degraded) |
+| `routesight.agent.triggers` | `RouteSightTriggerBudgetExhausted` | warning | [`docs/runbook.md#trigger-budget-exhausted`](../docs/runbook.md#trigger-budget-exhausted) |
+| `routesight.agent.dns` | `RouteSightDNSUnresolved` | warning | [`docs/runbook.md#dns-unresolved`](../docs/runbook.md#dns-unresolved) |
+| `routesight.agent.egress` | `RouteSightEgressDeniedSpike` | warning | [`docs/runbook.md#egress-denied-spike`](../docs/runbook.md#egress-denied-spike) |

@@ -1,31 +1,54 @@
-// PSK lifecycle RPCs for operators: list PSKs (metadata, never key bytes) and
-// request a rotation. Agents never call this service: each agent receives its
-// keyset in its FetchConfig bundle (docs/design.md §Config distribution and
-// reload). Placeholder for Phase 0; the List / Rotate surface lands in Phase 3.
 syntax = "proto3";
 
 package routesight.v1;
 
-option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;routesightv1";
+import "routesight/v1/shared.proto";
 
-// PSKService is the gRPC service for operator PSK actions. Phase 0
-// ships only the GetVersion RPC (the load-bearing version-mismatch guard per
-// docs/design.md §gRPC surface "GetVersion semantics" — clients refuse
-// servers whose version exceeds their compiled-in maximum); Phase 3 adds the
-// List / Rotate surface alongside it.
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
+
+// PSKService manages probe HMAC pre-shared key generations (never returns raw key material).
 service PSKService {
-  rpc GetVersion(GetVersionRequest) returns (GetVersionResponse);
+  rpc ListPSKs(ListPSKsRequest) returns (ListPSKsResponse);
+  rpc RotatePSK(RotatePSKRequest) returns (RotatePSKResponse);
+  rpc EmergencyRevokePSK(EmergencyRevokePSKRequest) returns (EmergencyRevokePSKResponse);
 }
 
-message GetVersionRequest {}
+message PSKMetadata {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
 
-message GetVersionResponse {
-  // Schema version of the PSK service surface. Monotonically increments only
-  // on backward-incompatible surface changes (additive forward-compat fields
-  // do NOT bump the version). Clients MUST refuse a server whose `version`
-  // exceeds their compiled-in maximum: emit slog.LevelWarn and bump the
-  // `routesight_grpc_version_mismatch_total{service}` counter, then close
-  // the connection — never silently mis-decode. See docs/design.md §gRPC
-  // surface "GetVersion semantics" and the closed-set v1 service vocabulary.
-  uint32 version = 1;
+  uint32 key_id = 1;
+  string fingerprint = 2;
+  string state = 3; // "primary" | "secondary" | "revoked"
+  uint64 created_generation = 4;
+}
+
+message ListPSKsRequest {
+  uint64 if_known_generation = 1;
+}
+
+message ListPSKsResponse {
+  bool unchanged = 1;
+  uint64 psk_generation = 2;
+  repeated PSKMetadata keys = 3;
+}
+
+message RotatePSKRequest {
+  string reason = 1;
+  optional uint64 expected_generation = 2;
+}
+
+message RotatePSKResponse {
+  MutationReceipt receipt = 1;
+  PSKMetadata new_primary = 2;
+}
+
+message EmergencyRevokePSKRequest {
+  uint32 key_id = 1;
+  string reason = 2;
+}
+
+message EmergencyRevokePSKResponse {
+  MutationReceipt receipt = 1;
+  PSKMetadata replacement_primary = 2;
 }

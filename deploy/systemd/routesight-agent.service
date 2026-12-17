@@ -1,0 +1,45 @@
+[Unit]
+Description=RouteSight Active Measurement Agent
+Documentation=https://github.com/jacobcase/routesight/blob/main/docs/user-guide.md
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=routesight-agent
+Group=routesight-agent
+ExecStart=/usr/local/bin/routesight agent --config /etc/routesight-agent/agent.yaml
+Restart=on-failure
+RestartSec=3s
+TimeoutStartSec=30s
+TimeoutStopSec=15s
+WatchdogSec=60s
+
+ConfigurationDirectory=routesight-agent
+ConfigurationDirectoryMode=0750
+StateDirectory=routesight-agent
+StateDirectoryMode=0700
+RuntimeDirectory=routesight-agent
+RuntimeDirectoryMode=0750
+UMask=0077
+
+# Exact capability mask 0x2400 (CAP_NET_RAW | CAP_NET_BIND_SERVICE) with NoNewPrivs=1.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

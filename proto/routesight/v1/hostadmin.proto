@@ -1,0 +1,183 @@
+syntax = "proto3";
+
+package routesight.v1;
+
+import "routesight/v1/shared.proto";
+
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
+
+// HostAdmin serves host-local security policy, revocation, audit inspection,
+// and Raft cluster lifecycle operations (default bound to local Unix socket).
+service HostAdmin {
+  rpc GetHostPolicy(GetHostPolicyRequest) returns (GetHostPolicyResponse);
+  rpc ApplyHostPolicy(ApplyHostPolicyRequest) returns (ApplyHostPolicyResponse);
+  rpc RevokeCert(RevokeCertRequest) returns (RevokeCertResponse);
+  rpc ResetHWM(ResetHWMRequest) returns (ResetHWMResponse);
+  rpc CompleteRecovery(CompleteRecoveryRequest) returns (CompleteRecoveryResponse);
+  rpc InspectAudit(InspectAuditRequest) returns (InspectAuditResponse);
+  rpc BootstrapCluster(BootstrapClusterRequest) returns (BootstrapClusterResponse);
+  rpc RecoverCluster(RecoverClusterRequest) returns (RecoverClusterResponse);
+  rpc GetClusterStatus(GetClusterStatusRequest) returns (GetClusterStatusResponse);
+  rpc JoinVoter(JoinVoterRequest) returns (JoinVoterResponse);
+  rpc RemoveServer(RemoveServerRequest) returns (RemoveServerResponse);
+  rpc TransferLeadership(TransferLeadershipRequest) returns (TransferLeadershipResponse);
+  rpc UpgradeFeatureLevel(UpgradeFeatureLevelRequest) returns (UpgradeFeatureLevelResponse);
+  rpc TakeSnapshot(TakeSnapshotRequest) returns (TakeSnapshotResponse);
+}
+
+message GetHostPolicyRequest {}
+
+message GetHostPolicyResponse {
+  uint64 serial = 1;
+  string sha256 = 2;
+  bytes yaml_bytes = 3;
+}
+
+message ApplyHostPolicyRequest {
+  bytes yaml_bytes = 1;
+  bool dry_run = 2;
+}
+
+message ApplyHostPolicyResponse {
+  MutationReceipt receipt = 1;
+  uint64 serial = 2;
+  string sha256 = 3;
+  bool changed = 4;
+}
+
+message RevokeCertRequest {
+  string cert_serial_hex = 1;
+  string reason = 2;
+}
+
+message RevokeCertResponse {
+  MutationReceipt receipt = 1;
+  string cert_serial_hex = 2;
+}
+
+message ResetHWMRequest {
+  string reason = 1;
+  bool confirm = 2;
+}
+
+message ResetHWMResponse {
+  MutationReceipt receipt = 1;
+  uint64 reset_to_generation = 2;
+}
+
+message CompleteRecoveryRequest {
+  string reason = 1;
+}
+
+message CompleteRecoveryResponse {
+  MutationReceipt receipt = 1;
+  bool safe_mode_cleared = 2;
+}
+
+message AuditRecordView {
+  uint64 seq = 1;
+  string time = 2;
+  string rpc = 3;
+  string principal = 4;
+  string role = 5;
+  bool allowed = 6;
+  string outcome = 7;
+  uint64 mutation_seq = 8;
+  string audit_request_hash = 9;
+  string msg = 10;
+}
+
+message InspectAuditRequest {
+  uint64 since_seq = 1;
+  string rpc_filter = 2;
+  string principal_filter = 3;
+  uint32 limit = 4;
+}
+
+message InspectAuditResponse {
+  repeated AuditRecordView records = 1;
+}
+
+message BootstrapClusterRequest {
+  bool force = 1;
+}
+
+message BootstrapClusterResponse {
+  MutationReceipt receipt = 1;
+  string cluster_epoch = 2;
+  string node_id = 3;
+}
+
+message RecoverClusterRequest {
+  string reason = 1;
+  bool confirm = 2;
+}
+
+message RecoverClusterResponse {
+  MutationReceipt receipt = 1;
+  string cluster_epoch = 2;
+}
+
+message ClusterMember {
+  string node_id = 1;
+  string address = 2;
+  string suffrage = 3; // "voter" | "nonvoter"
+  bool is_leader = 4;
+}
+
+message GetClusterStatusRequest {}
+
+message GetClusterStatusResponse {
+  string node_id = 1;
+  string raft_state = 2;
+  string leader_id = 3;
+  string leader_address = 4;
+  uint64 term = 5;
+  uint64 last_index = 6;
+  uint64 applied_index = 7;
+  string cluster_epoch = 8;
+  uint32 feature_level = 9;
+  repeated ClusterMember members = 10;
+}
+
+message JoinVoterRequest {
+  string node_id = 1;
+  string address = 2;
+}
+
+message JoinVoterResponse {
+  MutationReceipt receipt = 1;
+}
+
+message RemoveServerRequest {
+  string node_id = 1;
+}
+
+message RemoveServerResponse {
+  MutationReceipt receipt = 1;
+}
+
+message TransferLeadershipRequest {
+  string target_node_id = 1;
+}
+
+message TransferLeadershipResponse {
+  MutationReceipt receipt = 1;
+  string new_leader_id = 2;
+}
+
+message UpgradeFeatureLevelRequest {
+  uint32 target_feature_level = 1;
+}
+
+message UpgradeFeatureLevelResponse {
+  MutationReceipt receipt = 1;
+  uint32 feature_level = 2;
+}
+
+message TakeSnapshotRequest {}
+
+message TakeSnapshotResponse {
+  MutationReceipt receipt = 1;
+  uint64 snapshot_index = 2;
+}

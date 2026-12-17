@@ -1,0 +1,12 @@
+version: v2
+managed:
+  enabled: false
+plugins:
+  - local: protoc-gen-go
+    out: ../go
+    opt:
+      - module=github.com/jacobcase/routesight/go
+  - local: protoc-gen-go-grpc
+    out: ../go
+    opt:
+      - module=github.com/jacobcase/routesight/go

@@ -1,0 +1,44 @@
+rules:
+  - id: routesight-no-tls-config-outside-tlsutil
+    message: "Construct tls.Config only inside internal/tlsutil (docs/security-spec.md §mTLS)"
+    severity: ERROR
+    languages: [go]
+    paths:
+      exclude:
+        - "go/internal/tlsutil/**"
+        - "**/*_test.go"
+    patterns:
+      - pattern-either:
+          - pattern: tls.Config{...}
+          - pattern: "&tls.Config{...}"
+
+  - id: routesight-no-insecure-skip-verify
+    message: "InsecureSkipVerify is banned outside internal/tlsutil (docs/security-spec.md §mTLS)"
+    severity: ERROR
+    languages: [go]
+    paths:
+      exclude:
+        - "go/internal/tlsutil/**"
+        - "**/*_test.go"
+    pattern: |
+      $X.InsecureSkipVerify = $Y
+
+  - id: routesight-flag-wireunsafe-optout
+    message: "Flagged //nolint:wireunsafe opt-out requires reviewer-pair signoff (docs/security-spec.md §Parsing rules)"
+    severity: WARNING
+    languages: [go]
+    pattern-regex: "//nolint:wireunsafe"
+
+  - id: routesight-no-secret-in-logs
+    message: "Never pass secret-typed identifiers to slog or fmt.Errorf (docs/security-spec.md §Secret handling)"
+    severity: ERROR
+    languages: [go]
+    paths:
+      exclude:
+        - "**/*_test.go"
+    pattern-either:
+      - pattern: slog.$M(..., $SECRET, ...)
+      - pattern: fmt.Errorf(..., $SECRET, ...)
+    metavariable-regex:
+      metavariable: $SECRET
+      regex: "(?i).*(pskBytes|masterKey|hmacTag|pskMaterial|psk_bytes|instanceSalt).*"

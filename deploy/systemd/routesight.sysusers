@@ -1,0 +1,4 @@
+# systemd-sysusers(5) configuration for RouteSight role-separated service accounts.
+g routesight-admin - -
+u routesight-cp    - "RouteSight Control Plane" /var/lib/routesight-cp    /usr/sbin/nologin
+u routesight-agent - "RouteSight Agent"         /var/lib/routesight-agent /usr/sbin/nologin

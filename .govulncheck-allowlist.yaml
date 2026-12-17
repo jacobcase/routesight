@@ -1,0 +1,4 @@
+# Uncalled vulnerability allowlist for govulncheck.
+# Each entry requires: cve, justification, expires (YYYY-MM-DD).
+# Expired entries fail CI per docs/security-spec.md §Build and supply chain.
+entries: []

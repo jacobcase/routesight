@@ -1,0 +1,186 @@
+groups:
+  - name: routesight.recording
+    interval: 30s
+    rules:
+      - record: routesight:probe_loss_ratio:5m
+        expr: |
+          sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total{outcome!="ok"}[5m]))
+          /
+          clamp_min(sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[5m])), 1e-9)
+      - record: routesight:probe_rtt_p95:5m
+        expr: |
+          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_rtt_seconds_bucket[5m])))
+
+  - name: routesight.cp.consensus
+    rules:
+      - alert: RouteSightCPNoLeader
+        expr: max(routesight_cp_is_leader) == 0
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: "RouteSight Control Plane has no Raft leader"
+          runbook: "docs/runbook.md#cp-no-leader"
+      - alert: RouteSightCPSafeMode
+        expr: routesight_cp_safe_mode == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "RouteSight Control Plane node {{ $labels.node }} is in safe mode"
+          runbook: "docs/runbook.md#cp-safe-mode"
+
+  - name: routesight.cp.security
+    rules:
+      - alert: RouteSightMasterKeyLoadFailed
+        expr: increase(routesight_master_key_load_failures_total[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Control Plane master key load failure ({{ $labels.reason }})"
+          runbook: "docs/runbook.md#master-key-load"
+      - alert: RouteSightCPRebuildRequired
+        expr: increase(routesight_master_key_load_failures_total{reason="key_mismatch"}[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Master key mismatch against state.db; CP rebuild required"
+          runbook: "docs/runbook.md#cp-rebuild"
+      - alert: RouteSightAuditWriteErrors
+        expr: increase(routesight_audit_write_errors_total[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Control Plane audit log write failures on {{ $labels.node }}"
+          runbook: "docs/runbook.md#audit-write-errors"
+      - alert: RouteSightAuthzDeniedSpike
+        expr: sum by (node) (rate(routesight_cp_authz_denied_total[5m])) > 5
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Elevated Control Plane authorization denials on {{ $labels.node }}"
+          runbook: "docs/runbook.md#authz-denied-spike"
+
+  - name: routesight.cp.storage
+    rules:
+      - alert: RouteSightCPHWMViolation
+        expr: routesight_cp_safe_mode{reason="hwm_violation"} == 1
+        labels: {severity: critical}
+        annotations:
+          summary: "Anti-rollback high-water mark violation on {{ $labels.node }}"
+          runbook: "docs/runbook.md#hwm-violation"
+
+  - name: routesight.cp.certs
+    rules:
+      - alert: RouteSightCertExpiringSoon
+        expr: (routesight_tls_cert_not_after_seconds - time()) < 7 * 86400
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "TLS certificate expires in under 7 days"
+          runbook: "docs/runbook.md#cert-expiring"
+
+  - name: routesight.agent.delivery
+    rules:
+      - alert: RouteSightAgentDisconnectedFromCP
+        expr: routesight_agent_cp_connected == 0 and routesight_shutting_down != 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Agent {{ $labels.agent }} disconnected from Control Plane"
+          runbook: "docs/runbook.md#agent-cp-disconnected"
+      - alert: RouteSightAgentUsingCachedBundle
+        expr: routesight_agent_using_cached_bundle == 1
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Agent {{ $labels.agent }} running on cached bundle"
+          runbook: "docs/runbook.md#agent-cached-bundle"
+
+  - name: routesight.agent.telemetry
+    rules:
+      - alert: RouteSightMetricsPushFailing
+        expr: sum by (agent) (rate(routesight_metrics_push_failures_total[5m])) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Metrics remote-write failing on {{ $labels.agent }}"
+          runbook: "docs/runbook.md#metrics-push-failing"
+      - alert: RouteSightMetricsPushDropping
+        expr: increase(routesight_metrics_push_dropped_total[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Metrics remote-write ring buffer dropping blobs on {{ $labels.agent }}"
+          runbook: "docs/runbook.md#metrics-push-dropping"
+
+  - name: routesight.agent.listeners
+    rules:
+      - alert: RouteSightListenerAuthFailures
+        expr: sum by (agent, listener) (rate(routesight_listener_auth_failures_total[5m])) > 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Wire-HMAC auth failures on listener {{ $labels.listener }}"
+          runbook: "docs/runbook.md#listener-auth-failures"
+      - alert: RouteSightListenerReplayDrops
+        expr: sum by (agent, listener) (rate(routesight_listener_replay_drops_total[5m])) > 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: "Replay slab dropping duplicate/capped frames on {{ $labels.listener }}"
+          runbook: "docs/runbook.md#listener-replay-drops"
+
+  - name: routesight.agent.network
+    rules:
+      - alert: RouteSightICMPRedirectsDropped
+        expr: increase(routesight_icmperr_redirects_dropped_total[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "ICMP Redirects received and dropped on {{ $labels.agent }}"
+          runbook: "docs/runbook.md#icmp-redirects-dropped"
+      - alert: RouteSightICMPErrQueueDrops
+        expr: increase(routesight_icmperr_queue_drops_total[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "ICMP error demuxer queue drops on {{ $labels.agent }}"
+          runbook: "docs/runbook.md#icmperr-queue-drops"
+
+  - name: routesight.agent.probes
+    rules:
+      - alert: RouteSightProbeHighPacketLoss
+        expr: routesight:probe_loss_ratio:5m > 0.05
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "High packet loss (>5%) on {{ $labels.agent }} -> {{ $labels.target }} ({{ $labels.probe }})"
+          runbook: "docs/runbook.md#probe-high-loss"
+      - alert: RouteSightProbeLatencyDegraded
+        expr: routesight:probe_rtt_p95:5m > 0.25
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Elevated p95 RTT (>250ms) on {{ $labels.agent }} -> {{ $labels.target }}"
+          runbook: "docs/runbook.md#probe-latency-degraded"
+
+  - name: routesight.agent.triggers
+    rules:
+      - alert: RouteSightTriggerBudgetExhausted
+        expr: increase(routesight_trigger_budget_exhausted_total[15m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Cross-probe trigger hourly budget exhausted on {{ $labels.agent }}"
+          runbook: "docs/runbook.md#trigger-budget-exhausted"
+
+  - name: routesight.agent.dns
+    rules:
+      - alert: RouteSightDNSUnresolved
+        expr: increase(routesight_dns_unresolved_total[5m]) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Target DNS resolution failing on {{ $labels.agent }}"
+          runbook: "docs/runbook.md#dns-unresolved"
+
+  - name: routesight.agent.egress
+    rules:
+      - alert: RouteSightEgressDeniedSpike
+        expr: increase(routesight_egress_denied_total[5m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Egress policy denied live probe destination on {{ $labels.agent }}"
+          runbook: "docs/runbook.md#egress-denied-spike"

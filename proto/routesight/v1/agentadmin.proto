@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package routesight.v1;
+
+import "routesight/v1/shared.proto";
+
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
+
+// AgentAdmin serves read-only local agent status and version over the agent Unix socket.
+service AgentAdmin {
+  rpc GetStatus(AgentAdminGetStatusRequest) returns (AgentAdminGetStatusResponse);
+  rpc GetVersion(AgentAdminGetVersionRequest) returns (AgentAdminGetVersionResponse);
+}
+
+message AgentAdminGetStatusRequest {}
+
+message AgentAdminGetStatusResponse {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string agent_id = 1;
+  uint32 sender_agent_id = 2;
+  uint32 key_epoch = 3;
+  string bundle_version_token = 4;
+  uint64 config_generation = 5;
+  uint64 inventory_generation = 6;
+  uint64 psk_generation = 7;
+  uint32 active_probes = 8;
+  uint32 active_listeners = 9;
+  bool cp_connected = 10;
+  bool using_cached_bundle = 11;
+  string last_cp_error = 12;
+  uint64 total_probes_sent = 13;
+  uint64 total_triggers_fired = 14;
+}
+
+message AgentAdminGetVersionRequest {}
+
+message AgentAdminGetVersionResponse {
+  BuildVersion version = 1;
+}

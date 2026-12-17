@@ -1,19 +1,173 @@
-// Shared message types used by routesight's control-plane and PSK gRPC APIs.
-// Placeholder for Phase 0; richer messages land alongside Phase 3 (control plane).
 syntax = "proto3";
 
 package routesight.v1;
 
-option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;routesightv1";
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
 
-// AgentIdentity carries the operator-chosen agent name, for diagnostics only.
-// The CP never takes identity from it: the principal and the cert fingerprint
-// come from the verified mTLS client certificate (docs/security-spec.md
-// §Principals, §Envelope).
-message AgentIdentity {
+// AuthMode is the closed wire-authentication enum for probes and listeners.
+enum AuthMode {
+  AUTH_MODE_UNSPECIFIED = 0;
+  AUTH_MODE_HMAC = 1;
+  AUTH_MODE_NONE = 2;
+}
+
+// ProbeType is the closed v1 probe kind enum.
+enum ProbeType {
+  PROBE_TYPE_UNSPECIFIED = 0;
+  PROBE_TYPE_ICMP = 1;
+  PROBE_TYPE_UDP_TWOWAY = 2;
+  PROBE_TYPE_TCP = 3;
+  PROBE_TYPE_PATH = 4;
+  PROBE_TYPE_PMTUD = 5;
+}
+
+// BuildVersion reports binary build and schema capabilities (zero server clock fields).
+message BuildVersion {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string version = 1;
+  string git_commit = 2;
+  string go_version = 3;
+  uint32 api_schema_version = 4;
+  uint32 feature_level = 5;
+}
+
+// MutationReceipt is returned on every mutating RPC for audit correlation and retry safety.
+message MutationReceipt {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  uint64 mutation_seq = 1;
+  string audit_request_hash = 2;
+  uint64 generation = 3;
+}
+
+// EgressRuleDecision explains how an IP address was evaluated by the 4-layer egress policy.
+message EgressRuleDecision {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  bool allowed = 1;
+  uint32 layer = 2;
+  string rule = 3;
+  string matched_prefix = 4;
+  string embedded_ipv4 = 5;
+  string reason = 6;
+}
+
+// KeyEntry carries one scoped, HKDF-derived pair key delivered to an agent inside its bundle.
+message KeyEntry {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  uint32 key_id = 1;
+  uint32 key_epoch = 2;
+  uint32 sender_agent_id = 3;
+  uint32 peer_agent_id = 4;
+  bytes pair_key = 5;
+  bool primary = 6;
+}
+
+// ListenerSpec is the typed listener instruction delivered to an agent.
+message ListenerSpec {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
   string name = 1;
+  string protocol = 2; // "udp" | "tcp"
+  string bind = 3;
+  uint32 port = 4;
+  AuthMode auth = 5;
+  optional uint32 max_conns = 6;
+  optional uint64 idle_timeout_ms = 7;
+  optional uint32 replay_state_total = 8;
+  optional uint32 replay_state_per_source = 9;
+}
 
-  // Was a self-asserted cert fingerprint; the CP derives it from the TLS peer.
-  reserved 2;
-  reserved "mtls_cert_fingerprint";
+// TriggerSpec is a compiled cross-probe trigger rule delivered to an agent.
+message TriggerSpec {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string name = 1;
+  string source_probe = 2;
+  string target_probe = 3;
+  string condition = 4;
+  uint64 cooldown_ms = 5;
+  optional uint32 max_per_hour = 6;
+  optional bool pin_dst_addr = 7;
+  ProbeSpec target_probe_spec = 8;
+}
+
+// ProbeSpec is one concrete scheduled (or trigger-target) probe instruction.
+message ProbeSpec {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string test_set_name = 1;
+  string probe_name = 2;
+  string target_name = 3;
+  string target_address = 4;
+  string target_agent = 5;
+  uint32 target_agent_id = 6;
+  uint32 target_port = 7;
+  string listener_ref = 8;
+  ProbeType type = 9;
+  uint64 interval_ms = 10;
+  uint64 timeout_ms = 11;
+  optional uint32 count = 12;
+  optional uint32 payload_bytes = 13;
+  optional uint32 dscp = 14;
+  optional bool dont_fragment = 15;
+  AuthMode auth = 16;
+  optional bool app_ping = 17;
+  optional bool bare = 18;
+  optional bool tls = 19;
+  string tls_server_name = 20;
+  optional uint32 burst_size = 21;
+  optional uint64 burst_spacing_ms = 22;
+  optional uint32 max_hops = 23;
+  string path_protocol = 24;
+  optional uint32 min_mtu = 25;
+  optional uint32 max_mtu = 26;
+  optional bool log_icmp_anomaly_events = 27;
+  map<string, string> labels = 28;
+  repeated TriggerSpec triggers = 29;
+}
+
+// EgressPolicySnapshot carries the effective mesh egress rules to an agent for live DNS re-validation.
+message EgressPolicySnapshot {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  repeated string denylist_exclude = 1;
+  repeated string deny = 2;
+  repeated string allow = 3;
+  map<string, StringList> address_sets = 4;
+}
+
+// StringList wraps repeated strings inside map values.
+message StringList {
+  repeated string values = 1;
+}
+
+// AgentBundle is the complete, self-contained, content-hashed config snapshot for one agent.
+message AgentBundle {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string agent_id = 1;
+  uint32 sender_agent_id = 2;
+  uint32 key_epoch = 3;
+  uint64 config_generation = 4;
+  uint64 inventory_generation = 5;
+  uint64 psk_generation = 6;
+  string version_token = 7;
+  EgressPolicySnapshot egress_policy = 8;
+  repeated ListenerSpec listeners = 9;
+  repeated ProbeSpec probes = 10;
+  repeated KeyEntry keys = 11;
+  uint32 max_trigger_chain_depth = 12;
+  uint64 max_trigger_window_ms = 13;
 }

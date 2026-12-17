@@ -1,0 +1,9 @@
+rules:
+  - id: routesight-wrapper-message-rule
+    message: "gRPC RPCs must use dedicated Request/Response wrapper messages, never google.protobuf.Empty (docs/design.md §gRPC surface)"
+    severity: ERROR
+    languages: [go]
+    paths:
+      include:
+        - "go/internal/proto/v1/*_grpc.pb.go"
+    pattern-regex: "emptypb\\.Empty"

@@ -1,127 +1,205 @@
-// Control-plane RPC surface: declarative-config delivery to agents (long-poll
-// FetchConfig) and the operator RPCs. Placeholder for Phase 0; full surface
-// lands in Phase 3.
 syntax = "proto3";
 
 package routesight.v1;
 
-import "google/protobuf/duration.proto";
 import "routesight/v1/shared.proto";
 
-option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;routesightv1";
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
 
-// ControlPlane is the gRPC service agents and the CLI talk to. Phase 0 ships a
-// trivial Ping RPC so the generated stubs compile end-to-end, and the
-// FetchConfig messages docs/design.md §Config distribution and reload
-// specifies; Phase 3 adds the rest of the surface described in
-// docs/design.md §gRPC surface (Apply / Diff / ApplyInventory / DiffInventory /
-// DeleteInventory / Inspect / RegisterAdhocProbe / GetHostPolicy /
-// DiffHostPolicy / GetVersion).
+// ControlPlane serves agent long-poll config delivery and operator/inventory management APIs.
 service ControlPlane {
-  rpc Ping(PingRequest) returns (PingResponse);
-
-  // FetchConfig is a long-poll: the CP answers at once when the agent's
-  // version differs from known_version, and otherwise holds the call until it
-  // changes or the agent's reconcile interval passes. The agent is identified
-  // by its client cert, never by a field of the request.
   rpc FetchConfig(FetchConfigRequest) returns (FetchConfigResponse);
-}
-
-message PingRequest {
-  AgentIdentity identity = 1;
-}
-
-// PingResponse carries no server clock: agents never compare their clock with
-// the CP's (docs/security-spec.md §Clocks).
-message PingResponse {
-  reserved 1;
-  reserved "server_time_ns";
+  rpc GetMeshConfig(GetMeshConfigRequest) returns (GetMeshConfigResponse);
+  rpc ValidateMeshConfig(ValidateMeshConfigRequest) returns (ValidateMeshConfigResponse);
+  rpc DiffMeshConfig(DiffMeshConfigRequest) returns (DiffMeshConfigResponse);
+  rpc ApplyMeshConfig(ApplyMeshConfigRequest) returns (ApplyMeshConfigResponse);
+  rpc GetInventory(GetInventoryRequest) returns (GetInventoryResponse);
+  rpc DiffInventory(DiffInventoryRequest) returns (DiffInventoryResponse);
+  rpc ApplyInventory(ApplyInventoryRequest) returns (ApplyInventoryResponse);
+  rpc DeleteInventoryAgent(DeleteInventoryAgentRequest) returns (DeleteInventoryAgentResponse);
+  rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
+  rpc GetAgentBundle(GetAgentBundleRequest) returns (GetAgentBundleResponse);
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  rpc GetVersion(GetVersionRequest) returns (GetVersionResponse);
+  rpc ExplainEgress(ExplainEgressRequest) returns (ExplainEgressResponse);
 }
 
 message FetchConfigRequest {
-  // Version token of the last response this process received, whether the
-  // agent applied that bundle or rejected it; empty on the first request after
-  // the process starts. Opaque; compared for equality only.
-  bytes known_version = 1;
-
-  // Version of the bundle the agent runs, and the objects in it that failed to
-  // load on the agent. Empty until the agent has applied a bundle.
-  bytes applied_version = 2;
-  repeated LoadError load_errors = 3;
-
-  // The newest version the agent could not decode or validate as a whole, and
-  // why; empty when it has rejected none newer than applied_version.
-  bytes rejected_version = 4;
-  ConfigStatus rejected_status = 5;
-
   reserved 1000 to 1099;
   reserved 5000 to 5099;
+
+  string agent_id = 1;
+  string known_version_token = 2;
+  uint32 wait_seconds = 3;
+  repeated string bundle_features = 4;
 }
 
 message FetchConfigResponse {
-  // Version token of the agent's current bundle.
-  bytes version = 1;
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
 
-  // True when version equals the request's known_version; bundle is then
-  // absent.
-  bool unchanged = 2;
-
-  // The agent's config bundle; present only when unchanged is false.
+  bool unchanged = 1;
+  string version_token = 2;
   AgentBundle bundle = 3;
-
-  // The validity window of every key in the agent's keyset, relative to the
-  // moment the CP built this response; on every response, unchanged ones
-  // included.
-  repeated KeyWindow key_windows = 4;
-
-  reserved 1000 to 1099;
-  reserved 5000 to 5099;
 }
 
-// KeyWindow carries one key's window as durations, never absolute times
-// (docs/security-spec.md §PSK validity windows and rotation). The agent adds
-// them to its monotonic clock at the response's arrival.
-message KeyWindow {
-  string psk_name = 1;
+message GetMeshConfigRequest {
+  uint64 if_known_generation = 1;
+}
+
+message GetMeshConfigResponse {
+  bool unchanged = 1;
   uint64 generation = 2;
-
-  // valid_from minus the response's build time; zero or negative once the key
-  // is active.
-  google.protobuf.Duration activates_in = 3;
-
-  // expires_at minus the response's build time; zero or negative once the key
-  // has expired; absent while the key has no expiry.
-  google.protobuf.Duration expires_in = 4;
-
-  reserved 1000 to 1099;
-  reserved 5000 to 5099;
+  bytes yaml_bytes = 3;
 }
 
-// LoadError names one object of the applied bundle that failed to load on the
-// agent, host-local failures (a missing cert file, a bind error) included.
-message LoadError {
-  // The object's kind and name, as "<kind>/<name>" (e.g. "listener/udp-main").
-  string object = 1;
-  ConfigStatus status = 2;
-
-  reserved 1000 to 1099;
-  reserved 5000 to 5099;
+message ValidateMeshConfigRequest {
+  bytes yaml_bytes = 1;
 }
 
-// ConfigStatus has google.rpc.Status's code and message fields, without
-// details, so this file builds with protoc's bundled well-known types only.
-message ConfigStatus {
-  // A google.golang.org/grpc/codes value.
-  int32 code = 1;
-  string message = 2;
-
-  reserved 1000 to 1099;
-  reserved 5000 to 5099;
+message ValidateMeshConfigResponse {
+  bool valid = 1;
+  repeated string errors = 2;
+  uint32 agent_count = 3;
+  uint32 total_instances = 4;
 }
 
-// AgentBundle is the agent's config bundle. Placeholder: its schema lands in
-// Phase 3.
-message AgentBundle {
+message DiffMeshConfigRequest {
+  bytes yaml_bytes = 1;
+}
+
+message DiffMeshConfigResponse {
+  bool has_changes = 1;
+  uint64 current_generation = 2;
+  string unified_diff = 3;
+  uint32 affected_agents = 4;
+}
+
+message ApplyMeshConfigRequest {
+  bytes yaml_bytes = 1;
+  optional uint64 expected_generation = 2;
+  bool dry_run = 3;
+}
+
+message ApplyMeshConfigResponse {
+  MutationReceipt receipt = 1;
+  bool changed = 2;
+  uint32 affected_agents = 3;
+}
+
+message GetInventoryRequest {
+  uint64 if_known_generation = 1;
+}
+
+message GetInventoryResponse {
+  bool unchanged = 1;
+  uint64 generation = 2;
+  bytes yaml_bytes = 3;
+}
+
+message DiffInventoryRequest {
+  bytes yaml_bytes = 1;
+}
+
+message DiffInventoryResponse {
+  bool has_changes = 1;
+  uint64 current_generation = 2;
+  string unified_diff = 3;
+  repeated string added_agents = 4;
+  repeated string removed_agents = 5;
+}
+
+message ApplyInventoryRequest {
+  bytes yaml_bytes = 1;
+  optional uint64 expected_generation = 2;
+  bool dry_run = 3;
+}
+
+message ApplyInventoryResponse {
+  MutationReceipt receipt = 1;
+  bool changed = 2;
+  uint32 agent_count = 3;
+}
+
+message DeleteInventoryAgentRequest {
+  string agent_id = 1;
+  optional uint64 expected_generation = 2;
+}
+
+message DeleteInventoryAgentResponse {
+  MutationReceipt receipt = 1;
+  bool deleted = 2;
+}
+
+message AgentSummary {
   reserved 1000 to 1099;
   reserved 5000 to 5099;
+
+  string agent_id = 1;
+  uint32 sender_agent_id = 2;
+  uint32 key_epoch = 3;
+  string bundle_version_token = 4;
+  uint32 probe_count = 5;
+  uint32 listener_count = 6;
+  bool disabled = 7;
+  map<string, string> labels = 8;
+  string last_seen_version_token = 9;
+}
+
+message ListAgentsRequest {
+  string page_token = 1;
+  uint32 page_size = 2;
+  uint64 if_known_generation = 3;
+}
+
+message ListAgentsResponse {
+  bool unchanged = 1;
+  uint64 generation = 2;
+  repeated AgentSummary agents = 3;
+  string next_page_token = 4;
+}
+
+message GetAgentBundleRequest {
+  string agent_id = 1;
+  bool redact_keys = 2;
+}
+
+message GetAgentBundleResponse {
+  AgentBundle bundle = 1;
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+
+  string node_id = 1;
+  string raft_state = 2;
+  string leader_id = 3;
+  string leader_address = 4;
+  bool serving = 5;
+  bool safe_mode = 6;
+  map<string, string> safe_mode_reasons = 7;
+  uint64 mesh_generation = 8;
+  uint64 inventory_generation = 9;
+  uint64 psk_generation = 10;
+  uint64 host_policy_serial = 11;
+  uint64 applied_index = 12;
+  uint32 feature_level = 13;
+  uint32 registered_agents = 14;
+}
+
+message GetVersionRequest {}
+
+message GetVersionResponse {
+  BuildVersion version = 1;
+}
+
+message ExplainEgressRequest {
+  string address = 1;
+}
+
+message ExplainEgressResponse {
+  EgressRuleDecision decision = 1;
 }
