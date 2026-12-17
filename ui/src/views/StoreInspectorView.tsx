@@ -22,12 +22,25 @@ import {
   CardHeader,
   CodeBlock,
   CopyButton,
+  HelpTip,
   Input,
   Label,
   StatTile,
+  Tooltip,
   formatBytes,
   formatRelativeUnix,
 } from '../components/ui'
+
+const BUCKET_HELP: Record<string, string> = {
+  meta: 'Replicated cluster counters: applied_index, mesh/inventory/psk generations, mutation_seq, next_agent_num_id, next_psk_id, and cluster_epoch.',
+  mesh_yaml: 'Replicated active MeshConfig YAML document (probes, listeners, triggers, test sets, egress policy, and limits).',
+  inventory: 'Replicated named inventory/<source> YAML documents defining fleet agents, labels, and advertised endpoints.',
+  psks: 'Replicated wire-HMAC root PSK records. AES-256-GCM ciphertexts are strictly redacted as [REDACTED] on the CP before leaving memory.',
+  agent_registry: 'Replicated immutable 24-bit wire sender_agent_id and key_epoch assignments per agent.',
+  agent_runtime: 'Host-local ephemeral FetchConfig check-in state (last_seen_unix, version token). Excluded from Raft snapshots.',
+  local_meta: 'Host-local anti-rollback HWM state, joining marker, and recovery flags stored outside Raft replication.',
+  local_revocations: 'Host-local certificate serial deny-list enforced immediately on every gRPC call and held long-poll.',
+}
 
 export function StoreInspectorView({
   canWrite,
@@ -162,6 +175,7 @@ export function StoreInspectorView({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
           label="state.db Size"
+          help="On-disk size of this CP node’s bbolt database (FreelistMapType). Snapshots are read inside a single read-only bbolt transaction with zero write-lock contention."
           value={lm?.state_db_size_bytes ? formatBytes(lm.state_db_size_bytes) : `${totalKeys} keys`}
           tone="cyan"
           icon={<HardDrive className="h-4 w-4" />}
@@ -173,6 +187,7 @@ export function StoreInspectorView({
         />
         <StatTile
           label="Replicated Counters"
+          help="Monotonic Raft-replicated counters stored in the meta bucket: mutation_seq correlates with audit.jsonl; nextAgent and nextPSK allocate unique IDs."
           value={`seq #${m?.mutation_seq ?? 0}`}
           tone="indigo"
           icon={<Database className="h-4 w-4" />}
@@ -185,6 +200,7 @@ export function StoreInspectorView({
         />
         <StatTile
           label="HWM Anti-Rollback"
+          help="Compares state.db’s applied generation against the external applied-index.high-water file. A rollback below the high-water mark triggers safe mode (hwm_violation)."
           value={
             lm ? (
               <span className="flex items-center gap-2">
@@ -213,6 +229,7 @@ export function StoreInspectorView({
         />
         <StatTile
           label="Cluster Epoch & Flags"
+          help="Unique cluster UUID plus host-local crash-safe flags: joining=true during fresh snapshot install; recovery=true while recovery_hold keeps TCP closed."
           value={m?.cluster_epoch ? m.cluster_epoch.slice(0, 12) : 'unbootstrapped'}
           tone="slate"
           icon={<Lock className="h-4 w-4" />}
@@ -324,40 +341,50 @@ export function StoreInspectorView({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Bucket list */}
           <Card className="lg:col-span-3">
-            <CardHeader title="Buckets" subtitle="state.db FreelistMap" />
+            <CardHeader
+              title="Buckets"
+              subtitle="state.db FreelistMap"
+              help="Replicated buckets sync across all Raft voters; host-local buckets stay private to this CP node."
+            />
             <div className="divide-y divide-slate-800/70 p-2">
               {buckets.map((b) => {
                 const isSel = activeBucket?.name === b.name
                 return (
-                  <Link
+                  <Tooltip
                     key={b.name}
-                    to={`/store/buckets/${encodeURIComponent(b.name)}`}
-                    onClick={() => setSearch('')}
-                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-colors ${
-                      isSel
-                        ? 'bg-cyan-500/15 text-cyan-200'
-                        : 'text-slate-300 hover:bg-slate-800/50'
-                    }`}
+                    content={BUCKET_HELP[b.name] || (b.replicated ? 'Replicated bbolt bucket.' : 'Host-local bbolt bucket.')}
+                    side="right"
+                    className="w-full"
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 font-mono text-xs font-semibold">
-                        <span className="truncate">{b.name}</span>
-                        {b.name === 'psks' && <KeyRound className="h-3 w-3 text-amber-400" />}
+                    <Link
+                      to={`/store/buckets/${encodeURIComponent(b.name)}`}
+                      onClick={() => setSearch('')}
+                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left transition-colors ${
+                        isSel
+                          ? 'bg-cyan-500/15 text-cyan-200'
+                          : 'text-slate-300 hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-mono text-xs font-semibold">
+                          <span className="truncate">{b.name}</span>
+                          {b.name === 'psks' && <KeyRound className="h-3 w-3 text-amber-400" />}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
+                          <span className={b.replicated ? 'text-emerald-400' : 'text-amber-400'}>
+                            {b.replicated ? 'replicated' : 'host-local'}
+                          </span>
+                          <span className="text-slate-600">·</span>
+                          <span className="font-mono text-slate-500">
+                            {formatBytes(b.total_bytes ?? 0)}
+                          </span>
+                        </div>
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px]">
-                        <span className={b.replicated ? 'text-emerald-400' : 'text-amber-400'}>
-                          {b.replicated ? 'replicated' : 'host-local'}
-                        </span>
-                        <span className="text-slate-600">·</span>
-                        <span className="font-mono text-slate-500">
-                          {formatBytes(b.total_bytes ?? 0)}
-                        </span>
-                      </div>
-                    </div>
-                    <Badge tone={isSel ? 'cyan' : 'slate'}>
-                      {b.key_count ?? b.entries?.length ?? 0}
-                    </Badge>
-                  </Link>
+                      <Badge tone={isSel ? 'cyan' : 'slate'}>
+                        {b.key_count ?? b.entries?.length ?? 0}
+                      </Badge>
+                    </Link>
+                  </Tooltip>
                 )
               })}
             </div>
@@ -603,7 +630,12 @@ export function StoreInspectorView({
             />
             <div className="space-y-3 p-4">
               <div>
-                <Label hint="hex">Certificate Serial</Label>
+                <Label
+                  hint="hex"
+                  help="Hexadecimal X.509 serial number of the client certificate to deny immediately across all RPCs and held FetchConfig streams."
+                >
+                  Certificate Serial
+                </Label>
                 <Input
                   value={revSerial}
                   onChange={(e) => setRevSerial(e.target.value)}
@@ -612,7 +644,12 @@ export function StoreInspectorView({
                 />
               </div>
               <div>
-                <Label hint="audited">Revocation Reason</Label>
+                <Label
+                  hint="audited"
+                  help="Mandatory operator justification recorded verbatim in both the CP and BFF audit logs."
+                >
+                  Revocation Reason
+                </Label>
                 <Input
                   value={revReason}
                   onChange={(e) => setRevReason(e.target.value)}

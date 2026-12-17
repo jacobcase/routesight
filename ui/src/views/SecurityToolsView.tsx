@@ -23,6 +23,7 @@ import {
   CopyButton,
   Input,
   Label,
+  Tooltip,
 } from '../components/ui'
 
 export function SecurityToolsView({
@@ -132,6 +133,7 @@ export function SecurityToolsView({
             <CardHeader
               title={`Active PSK Generations (psk_gen=${psksQuery.data?.psk_generation ?? 0})`}
               subtitle="Per-pair HKDF directional keys are derived from these AES-256-GCM wrapped roots"
+              help="primary signs new outbound probe packets; secondary remains accepted during the overlap grace window so agents roll over with zero packet loss."
               icon={<KeyRound className="h-4 w-4" />}
             />
             <div className="space-y-3 p-5">
@@ -153,14 +155,22 @@ export function SecurityToolsView({
                       <CopyButton text={k.fingerprint} label="" />
                     </div>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={!canWrite}
-                    onClick={() => setEmergKeyID(k.key_id)}
+                  <Tooltip
+                    content={
+                      canWrite
+                        ? 'Immediately purge all prior PSK generations with ZERO grace overlap (incident response for suspected key compromise)'
+                        : 'Admin role required for PSK revocation'
+                    }
                   >
-                    <Flame className="h-3.5 w-3.5" /> Emergency Revoke
-                  </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={!canWrite}
+                      onClick={() => setEmergKeyID(k.key_id)}
+                    >
+                      <Flame className="h-3.5 w-3.5" /> Emergency Revoke
+                    </Button>
+                  </Tooltip>
                 </div>
               ))}
             </div>
@@ -171,6 +181,7 @@ export function SecurityToolsView({
               <CardHeader
                 title="Zero-Downtime PSK Rotation"
                 subtitle="Promotes a fresh primary key & demotes prior primary to secondary grace window"
+                help="Generates a fresh 256-bit root key encrypted under master.key, promotes it to primary, and retains the previous key as secondary during overlap_window."
                 icon={<RefreshCw className="h-4 w-4" />}
               />
               <div className="space-y-3 p-5">
@@ -241,6 +252,7 @@ export function SecurityToolsView({
             <CardHeader
               title="Test Target Addresses"
               subtitle="Evaluates IPv4, IPv6, IPv4-mapped (::ffff:) & NAT64 (64:ff9b::) across all 4 layers"
+              help="Tests how the CP’s active egress policy classifies any IPv4/IPv6 address, including unwrapping IPv4-mapped and NAT64 addresses to block SSRF bypasses."
               icon={<Shield className="h-4 w-4" />}
             />
             <div className="space-y-3 p-5">
@@ -357,6 +369,7 @@ export function SecurityToolsView({
                 ? `serial=${hpQuery.data.serial} · sha256=${hpQuery.data.sha256.slice(0, 16)}…`
                 : 'Never replicated via Raft; controls principal SAN templates, writer cert caps, and allowlists'
             }
+            help="HostPolicy is pinned locally on each CP node (never replicated by Raft) to define trust anchors, SAN-to-role bindings, writer_cert_max_lifetime, and safety ceilings."
             icon={<ShieldCheck className="h-4 w-4" />}
             action={hpQuery.data && <CopyButton text={hpQuery.data.yaml} label="Copy YAML" />}
           />

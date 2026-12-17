@@ -1,5 +1,167 @@
-import React, { useState } from 'react'
-import { Check, Copy, X } from 'lucide-react'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, Copy, HelpCircle, X } from 'lucide-react'
+
+export function Tooltip({
+  content,
+  children,
+  side = 'top',
+  maxWidth = 270,
+  className = '',
+}: {
+  content?: React.ReactNode
+  children: React.ReactNode
+  side?: 'top' | 'bottom' | 'left' | 'right'
+  maxWidth?: number
+  className?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [coords, setCoords] = useState<{ top: number; left: number; actualSide: 'top' | 'bottom' | 'left' | 'right' } | null>(null)
+  const triggerRef = useRef<HTMLSpanElement>(null)
+  const timerRef = useRef<number | null>(null)
+  const tooltipId = useId()
+
+  const computePos = useCallback(() => {
+    const el = triggerRef.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    const pad = 12
+    const gap = 8
+
+    let actualSide = side
+    if (side === 'top' && r.top < 96) actualSide = 'bottom'
+    else if (side === 'bottom' && window.innerHeight - r.bottom < 96) actualSide = 'top'
+    else if (side === 'right' && window.innerWidth - r.right < maxWidth + 24) actualSide = 'left'
+    else if (side === 'left' && r.left < maxWidth + 24) actualSide = 'right'
+
+    let top = 0
+    let left = 0
+    if (actualSide === 'top') {
+      top = r.top - gap
+      left = Math.max(pad + maxWidth / 2, Math.min(window.innerWidth - pad - maxWidth / 2, r.left + r.width / 2))
+    } else if (actualSide === 'bottom') {
+      top = r.bottom + gap
+      left = Math.max(pad + maxWidth / 2, Math.min(window.innerWidth - pad - maxWidth / 2, r.left + r.width / 2))
+    } else if (actualSide === 'right') {
+      top = Math.max(pad + 20, Math.min(window.innerHeight - pad - 20, r.top + r.height / 2))
+      left = r.right + gap
+    } else {
+      top = Math.max(pad + 20, Math.min(window.innerHeight - pad - 20, r.top + r.height / 2))
+      left = r.left - gap
+    }
+    setCoords({ top, left, actualSide })
+  }, [side, maxWidth])
+
+  const show = useCallback(
+    (immediate = false) => {
+      if (!content) return
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+      if (immediate) {
+        computePos()
+        setOpen(true)
+      } else {
+        timerRef.current = window.setTimeout(() => {
+          computePos()
+          setOpen(true)
+        }, 140)
+      }
+    },
+    [content, computePos]
+  )
+
+  const hide = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    setOpen(false)
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    const onScrollOrResize = () => computePos()
+    window.addEventListener('scroll', onScrollOrResize, true)
+    window.addEventListener('resize', onScrollOrResize)
+    return () => {
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+    }
+  }, [open, computePos])
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  if (!content) return <>{children}</>
+
+  const transform =
+    coords?.actualSide === 'top'
+      ? 'translate(-50%, -100%)'
+      : coords?.actualSide === 'bottom'
+      ? 'translate(-50%, 0)'
+      : coords?.actualSide === 'right'
+      ? 'translate(0, -50%)'
+      : 'translate(-100%, -50%)'
+
+  return (
+    <span
+      ref={triggerRef}
+      aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={() => show(false)}
+      onMouseLeave={hide}
+      onFocus={() => show(true)}
+      onBlur={hide}
+      className={`inline-flex items-center ${className}`}
+    >
+      {children}
+      {open &&
+        coords &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            id={tooltipId}
+            role="tooltip"
+            style={{
+              position: 'fixed',
+              top: coords.top,
+              left: coords.left,
+              transform,
+              maxWidth,
+            }}
+            className="pointer-events-none z-[100] rounded-lg border border-slate-700/90 bg-slate-950/95 px-2.5 py-2 text-[11px] font-normal leading-relaxed text-slate-200 normal-case tracking-normal shadow-2xl shadow-black/70 backdrop-blur-sm"
+          >
+            {content}
+          </div>,
+          document.body
+        )}
+    </span>
+  )
+}
+
+export function HelpTip({
+  text,
+  side = 'top',
+  className = '',
+}: {
+  text: React.ReactNode
+  side?: 'top' | 'bottom' | 'left' | 'right'
+  className?: string
+}) {
+  return (
+    <Tooltip content={text} side={side}>
+      <span
+        tabIndex={0}
+        aria-label="Help"
+        onClick={(e) => e.stopPropagation()}
+        className={`inline-flex cursor-help items-center text-slate-500 transition-colors hover:text-cyan-400 focus:text-cyan-400 focus:outline-none ${className}`}
+      >
+        <HelpCircle className="h-3.5 w-3.5" />
+      </span>
+    </Tooltip>
+  )
+}
 
 export function Card({
   children,
@@ -20,11 +182,13 @@ export function Card({
 export function CardHeader({
   title,
   subtitle,
+  help,
   action,
   icon,
 }: {
   title: string
   subtitle?: string
+  help?: React.ReactNode
   action?: React.ReactNode
   icon?: React.ReactNode
 }) {
@@ -33,7 +197,10 @@ export function CardHeader({
       <div className="flex items-center gap-2.5">
         {icon && <div className="text-cyan-400">{icon}</div>}
         <div>
-          <h3 className="text-sm font-semibold tracking-tight text-slate-100">{title}</h3>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-sm font-semibold tracking-tight text-slate-100">{title}</h3>
+            {help && <HelpTip text={help} />}
+          </div>
           {subtitle && <p className="text-xs text-slate-400">{subtitle}</p>}
         </div>
       </div>
@@ -106,12 +273,14 @@ export function StatTile({
   label,
   value,
   sub,
+  help,
   tone = 'slate',
   icon,
 }: {
   label: string
   value: React.ReactNode
   sub?: React.ReactNode
+  help?: React.ReactNode
   tone?: BadgeTone
   icon?: React.ReactNode
 }) {
@@ -127,8 +296,9 @@ export function StatTile({
   return (
     <Card className="p-4">
       <div className="flex items-start justify-between gap-2">
-        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+        <span className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-slate-400">
           {label}
+          {help && <HelpTip text={help} />}
         </span>
         {icon && <span className="text-slate-500">{icon}</span>}
       </div>
@@ -272,10 +442,21 @@ export function Select({
   )
 }
 
-export function Label({ children, hint }: { children: React.ReactNode; hint?: string }) {
+export function Label({
+  children,
+  hint,
+  help,
+}: {
+  children: React.ReactNode
+  hint?: string
+  help?: React.ReactNode
+}) {
   return (
-    <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-300">
-      <span>{children}</span>
+    <label className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-slate-300">
+      <span className="flex items-center gap-1.5">
+        {children}
+        {help && <HelpTip text={help} />}
+      </span>
       {hint && <span className="font-normal text-slate-500">{hint}</span>}
     </label>
   )

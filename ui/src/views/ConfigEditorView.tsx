@@ -19,6 +19,7 @@ import {
   CardHeader,
   CopyButton,
   Input,
+  Tooltip,
   UnifiedDiffView,
 } from '../components/ui'
 
@@ -198,37 +199,52 @@ export function ConfigEditorView({
             <CardHeader
               title="MeshConfig YAML"
               subtitle="Strict YAML 1.2 (lowercase true/false, KnownFields enforced · Cmd+Enter to Diff)"
+              help="Single authoritative mesh policy document defining probes, listeners, triggers, test sets, egress policy, and limits. Validated against HostPolicy ceilings before commit."
               action={
                 <div className="flex flex-wrap items-center gap-2">
                   {meshDirty && <Badge tone="amber">Unsaved</Badge>}
                   {meshDirty && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        setMeshYAML(meshQuery.data?.yaml || '')
-                        setMeshDirty(false)
-                        setMeshDiff(null)
-                      }}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> Revert
-                    </Button>
+                    <Tooltip content="Discard local edits and restore the active CP MeshConfig YAML">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setMeshYAML(meshQuery.data?.yaml || '')
+                          setMeshDirty(false)
+                          setMeshDiff(null)
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" /> Revert
+                      </Button>
+                    </Tooltip>
                   )}
                   <CopyButton text={meshYAML} />
-                  <Button size="sm" onClick={() => valMeshMut.mutate()}>
-                    Validate
-                  </Button>
-                  <Button size="sm" onClick={() => diffMeshMut.mutate()}>
-                    Diff
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    disabled={!canWrite || applyMeshMut.isPending}
-                    onClick={() => applyMeshMut.mutate()}
+                  <Tooltip content="Run full CP cross-object validation & capacity checks without writing state">
+                    <Button size="sm" onClick={() => valMeshMut.mutate()}>
+                      Validate
+                    </Button>
+                  </Tooltip>
+                  <Tooltip content="Preview unified YAML diff against the live Control Plane generation (⌘Enter / Ctrl+Enter)">
+                    <Button size="sm" onClick={() => diffMeshMut.mutate()}>
+                      Diff
+                    </Button>
+                  </Tooltip>
+                  <Tooltip
+                    content={
+                      canWrite
+                        ? 'Commit MeshConfig via Raft with optimistic-concurrency generation check and push updated bundles to agents'
+                        : 'Admin role & write-enabled BFF required to apply changes'
+                    }
                   >
-                    <Rocket className="h-3.5 w-3.5" /> Apply
-                  </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={!canWrite || applyMeshMut.isPending}
+                      onClick={() => applyMeshMut.mutate()}
+                    >
+                      <Rocket className="h-3.5 w-3.5" /> Apply
+                    </Button>
+                  </Tooltip>
                 </div>
               }
             />
@@ -303,6 +319,7 @@ export function ConfigEditorView({
             <CardHeader
               title="Named Sources"
               subtitle={`inventory_gen=${invQuery.data?.generation ?? 0}`}
+              help="Split dynamic agent fleets (e.g. Kubernetes clusters, NetBox, edge PoPs) into up to 64 independent inventory/<source> documents."
             />
             <div className="border-b border-slate-800/80 p-3">
               <div className="flex gap-1.5">

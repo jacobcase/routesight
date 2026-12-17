@@ -15,7 +15,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { api } from '../api/client'
-import { Badge, Button, Card, CardHeader, Input, StatTile } from '../components/ui'
+import { Badge, Button, Card, CardHeader, HelpTip, Input, StatTile, Tooltip } from '../components/ui'
 
 interface PairTelemetryRow {
   key: string
@@ -201,6 +201,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
           <CardHeader
             title="Immutable Control Plane Audit Log"
             subtitle="Group-committed hash-chained JSONL records with mutation_seq and request hashes"
+            help="Every mutating RPC is durably fsynced to audit.jsonl before the CP replies. Use mutation_seq and audit_request_hash to correlate BFF web-ui writes with CP records."
             icon={<FileSearch className="h-4 w-4" />}
             action={
               <div className="flex flex-wrap items-center gap-2">
@@ -291,6 +292,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <StatTile
                 label="Active Probe Pairs (1m)"
+                help="Distinct (source agent, target, probe) streams reporting samples to VictoriaMetrics in the last 60 seconds."
                 value={pairRows.length}
                 tone="cyan"
                 icon={<Activity className="h-4 w-4" />}
@@ -298,6 +300,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
               />
               <StatTile
                 label="Degraded Pairs (>1% Loss)"
+                help="Probe pairs experiencing >1% packet loss over the rolling 1-minute window. Use Faulted Only below to isolate them."
                 value={faultedCount}
                 tone={faultedCount > 0 ? 'rose' : 'emerald'}
                 icon={<AlertTriangle className="h-4 w-4" />}
@@ -305,6 +308,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
               />
               <StatTile
                 label="Worst p95 RTT (1m)"
+                help="Highest 95th-percentile round-trip latency across all active pairs computed from routesight_probe_rtt_seconds_bucket."
                 value={worstRttMs !== null ? `${worstRttMs.toFixed(1)} ms` : '—'}
                 tone={
                   worstRttMs === null
@@ -320,6 +324,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
               />
               <StatTile
                 label="Trigger Fires (5m)"
+                help="Total reactive cross-probe diagnostic triggers fired across the fleet in the last 5 minutes (routesight_trigger_fires_total)."
                 value={totalTriggerFires}
                 tone={totalTriggerFires > 0 ? 'amber' : 'indigo'}
                 icon={<Zap className="h-4 w-4" />}
@@ -354,6 +359,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
                     ? telemetryQuery.data.vm_endpoint
                     : 'Not connected — pass --vm-endpoint http://127.0.0.1:8428'
                 }
+                help="Sorted by highest packet loss and highest p95 RTT first so injected network faults jump straight to the top."
                 action={
                   telemetryQuery.data?.vm_configured && (
                     <div className="flex flex-wrap items-center gap-2">
@@ -366,13 +372,15 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
                           className="pl-8"
                         />
                       </div>
-                      <Button
-                        size="sm"
-                        variant={faultedOnly ? 'danger' : 'secondary'}
-                        onClick={() => setFaultedOnly((v) => !v)}
-                      >
-                        {faultedOnly ? 'Faulted Only' : 'All Pairs'}
-                      </Button>
+                      <Tooltip content="Toggle between all active pairs and only pairs with >1% packet loss or ≥30ms p95 RTT">
+                        <Button
+                          size="sm"
+                          variant={faultedOnly ? 'danger' : 'secondary'}
+                          onClick={() => setFaultedOnly((v) => !v)}
+                        >
+                          {faultedOnly ? 'Faulted Only' : 'All Pairs'}
+                        </Button>
+                      </Tooltip>
                     </div>
                   )
                 }
@@ -407,9 +415,24 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
                         <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                           <th className="pb-2 pr-3">Source → Target</th>
                           <th className="pb-2 pr-3">Probe</th>
-                          <th className="pb-2 pr-3">Loss (1m)</th>
-                          <th className="pb-2 pr-3 text-right">p95 RTT</th>
-                          <th className="pb-2 text-right">Rate</th>
+                          <th className="pb-2 pr-3">
+                            <span className="inline-flex items-center gap-1">
+                              Loss (1m)
+                              <HelpTip text="Fraction of non-ok probe outcomes (timeouts/errors) over total samples in the last 60s." />
+                            </span>
+                          </th>
+                          <th className="pb-2 pr-3 text-right">
+                            <span className="inline-flex items-center gap-1">
+                              p95 RTT
+                              <HelpTip text="95th-percentile round-trip latency over the last 60s (emerald <5ms, cyan <30ms, amber <100ms, rose ≥100ms)." />
+                            </span>
+                          </th>
+                          <th className="pb-2 text-right">
+                            <span className="inline-flex items-center gap-1">
+                              Rate
+                              <HelpTip text="Observed probe sample execution rate (samples per second)." />
+                            </span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60 font-mono text-[11px]">
@@ -485,6 +508,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
                     ? telemetryQuery.data.vl_endpoint
                     : 'Not connected — pass --vl-endpoint http://127.0.0.1:9428'
                 }
+                help="Newest-first stream of agent events (trigger fires, ICMP anomalies, path traces, PMTUD sweeps) and forwarded CP audit records. Click raw fields to inspect full JSON."
                 action={
                   telemetryQuery.data?.vl_configured && (
                     <div className="relative w-44">

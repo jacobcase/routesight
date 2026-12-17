@@ -31,6 +31,7 @@ import {
   Button,
   Card,
   CardHeader,
+  HelpTip,
   Input,
   Label,
   PROBE_TYPE_META,
@@ -459,7 +460,11 @@ export function ProbeStudioView({
       {subTab === 'probes' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <Card className="lg:col-span-4">
-            <CardHeader title="Probe Templates" subtitle="Reusable measurement definitions" />
+            <CardHeader
+              title="Probe Templates"
+              subtitle="Reusable measurement definitions"
+              help="Define protocol parameters once, then attach probes to one or more Test Sets (or mark them On-Demand so they run only when fired by a Trigger)."
+            />
             <div className="border-b border-slate-800/80 p-3">
               <div className="flex gap-2">
                 <Input
@@ -529,7 +534,9 @@ export function ProbeStudioView({
                 <div className="space-y-5 p-5">
                   {/* Probe Type Picker Cards */}
                   <div>
-                    <Label>Probe Protocol Type</Label>
+                    <Label help="Determines wire protocol and metrics collected: ICMP (echo RTT/loss), UDP Two-Way (authenticated OWD/IPDV/directional loss), TCP (handshake/TLS/app-ping), Path (traceroute), or PMTUD (MTU binary search).">
+                      Probe Protocol Type
+                    </Label>
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                       {(['icmp', 'udp_twoway', 'tcp', 'path', 'pmtud'] as ProbeType[]).map((t) => {
                         const meta = PROBE_TYPE_META[t]
@@ -562,7 +569,9 @@ export function ProbeStudioView({
                   {/* Core Schedule Fields */}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
-                      <Label hint=">= 100ms">Interval</Label>
+                      <Label hint=">= 100ms" help="Time between consecutive probe ticks (e.g. 1s, 500ms). Shorter intervals increase per-agent PPS budget usage.">
+                        Interval
+                      </Label>
                       <Input
                         value={activeProbe.interval || ''}
                         onChange={(e) =>
@@ -575,7 +584,9 @@ export function ProbeStudioView({
                       />
                     </div>
                     <div>
-                      <Label hint=">= 50ms, <= 4x interval">Timeout</Label>
+                      <Label hint=">= 50ms, <= 4x interval" help="How long to wait for a reply before counting the packet as lost. Replies arriving later count as late drops.">
+                        Timeout
+                      </Label>
                       <Input
                         value={activeProbe.timeout || ''}
                         onChange={(e) =>
@@ -588,7 +599,9 @@ export function ProbeStudioView({
                       />
                     </div>
                     <div>
-                      <Label hint="0..63">DSCP</Label>
+                      <Label hint="0..63" help="IP DSCP traffic class (0–63) to measure a specific QoS queue. Values other than 0 must be allowed in HostPolicy ceilings.dscp.">
+                        DSCP
+                      </Label>
                       <Input
                         type="number"
                         min={0}
@@ -631,7 +644,9 @@ export function ProbeStudioView({
                   {activeProbe.type === 'icmp' && (
                     <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-3">
                       <div>
-                        <Label hint="0..1400 B">Payload Bytes</Label>
+                        <Label hint="0..1400 B" help="ICMP echo payload size in bytes (excluding IP/ICMP headers). Combine with Don’t Fragment to detect MTU issues.">
+                          Payload Bytes
+                        </Label>
                         <Input
                           type="number"
                           min={0}
@@ -681,7 +696,9 @@ export function ProbeStudioView({
                   {activeProbe.type === 'udp_twoway' && (
                     <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-2">
                       <div>
-                        <Label>Wire Authentication</Label>
+                        <Label help="hmac uses per-pair HKDF-SHA256 keys (enabling directional loss & replay protection); none disables wire MACs and requires explicit listener ACLs.">
+                          Wire Authentication
+                        </Label>
                         <Select
                           value={activeProbe.auth || 'hmac'}
                           onChange={(e) =>
@@ -695,7 +712,9 @@ export function ProbeStudioView({
                         </Select>
                       </div>
                       <div>
-                        <Label>Target UDP Listener Ref</Label>
+                        <Label help="Name of a UDP listener defined in the Listeners tab. Agents resolve each target’s advertised port for this listener automatically.">
+                          Target UDP Listener Ref
+                        </Label>
                         <Select
                           value={activeProbe.listener_ref || ''}
                           onChange={(e) =>
@@ -718,7 +737,9 @@ export function ProbeStudioView({
                         </Select>
                       </div>
                       <div>
-                        <Label hint="0..64 packets">Burst Size</Label>
+                        <Label hint="0..64 packets" help="Number of back-to-back UDP probe packets sent per tick to measure micro-burst loss and IPDV jitter.">
+                          Burst Size
+                        </Label>
                         <Input
                           type="number"
                           min={0}
@@ -733,7 +754,9 @@ export function ProbeStudioView({
                         />
                       </div>
                       <div>
-                        <Label hint="e.g. 25ms">Burst Spacing</Label>
+                        <Label hint="e.g. 25ms" help="Delay between consecutive packets inside a single UDP burst.">
+                          Burst Spacing
+                        </Label>
                         <Input
                           value={activeProbe.burst_spacing || ''}
                           onChange={(e) =>
@@ -751,7 +774,9 @@ export function ProbeStudioView({
                   {activeProbe.type === 'tcp' && (
                     <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-2">
                       <div>
-                        <Label>TCP Probe Mode</Label>
+                        <Label help="app_ping keeps a persistent TCP connection and exchanges authenticated pings; connect-only measures TCP/TLS handshake latency per tick.">
+                          TCP Probe Mode
+                        </Label>
                         <Select
                           value={activeProbe.bare ? 'bare' : activeProbe.app_ping ? 'app_ping' : 'connect'}
                           onChange={(e) =>
@@ -778,7 +803,9 @@ export function ProbeStudioView({
                         </Select>
                       </div>
                       <div>
-                        <Label>Target TCP Listener Ref</Label>
+                        <Label help="Name of a TCP listener defined in the Listeners tab for authenticated app-ping measurement.">
+                          Target TCP Listener Ref
+                        </Label>
                         <Select
                           value={activeProbe.listener_ref || ''}
                           onChange={(e) =>
@@ -819,7 +846,9 @@ export function ProbeStudioView({
                       )}
                       {activeProbe.app_ping && (
                         <div>
-                          <Label>Wire Authentication</Label>
+                          <Label help="hmac uses per-pair HKDF-SHA256 keys (enabling directional loss & replay protection); none disables wire MACs and requires explicit listener ACLs.">
+                          Wire Authentication
+                        </Label>
                           <Select
                             value={activeProbe.auth || 'hmac'}
                             onChange={(e) =>
@@ -867,7 +896,9 @@ export function ProbeStudioView({
                   {activeProbe.type === 'path' && (
                     <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-2">
                       <div>
-                        <Label>Path Protocol Variant</Label>
+                        <Label help="Protocol used for TTL-incrementing path discovery hops (UDP, ICMP, or TCP SYN).">
+                          Path Protocol Variant
+                        </Label>
                         <Select
                           value={activeProbe.path_protocol || 'udp'}
                           onChange={(e) =>
@@ -885,7 +916,9 @@ export function ProbeStudioView({
                         </Select>
                       </div>
                       <div>
-                        <Label hint="1..64">Max Hops</Label>
+                        <Label hint="1..64" help="Maximum TTL / hop limit probed during path traces.">
+                          Max Hops
+                        </Label>
                         <Input
                           type="number"
                           min={1}
@@ -905,7 +938,9 @@ export function ProbeStudioView({
                   {activeProbe.type === 'pmtud' && (
                     <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-2">
                       <div>
-                        <Label hint="576..9216">Min MTU</Label>
+                        <Label hint="576..9216" help="Lower bound of the binary-search Path MTU discovery sweep (bytes).">
+                          Min MTU
+                        </Label>
                         <Input
                           type="number"
                           min={576}
@@ -920,7 +955,9 @@ export function ProbeStudioView({
                         />
                       </div>
                       <div>
-                        <Label hint="576..9216">Max MTU</Label>
+                        <Label hint="576..9216" help="Upper bound of the binary-search Path MTU discovery sweep (bytes).">
+                          Max MTU
+                        </Label>
                         <Input
                           type="number"
                           min={576}
@@ -951,7 +988,11 @@ export function ProbeStudioView({
       {subTab === 'triggers' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <Card className="lg:col-span-4">
-            <CardHeader title="Reactive Triggers" subtitle="Cross-probe diagnostic automation" />
+            <CardHeader
+              title="Reactive Triggers"
+              subtitle="Cross-probe diagnostic automation"
+              help="Triggers watch a scheduled source probe’s rolling metrics on each agent and automatically fire an on-demand diagnostic probe (e.g. Path or PMTUD) when conditions breach."
+            />
             <div className="border-b border-slate-800/80 p-3">
               <div className="flex gap-2">
                 <Input
@@ -1023,7 +1064,9 @@ export function ProbeStudioView({
                 <div className="space-y-4 p-5">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                      <Label>Source Probe (Trigger Evaluator)</Label>
+                      <Label help="The scheduled probe whose rolling loss, RTT, or jitter samples are evaluated against the condition expression.">
+                        Source Probe (Trigger Evaluator)
+                      </Label>
                       <Select
                         value={activeTrigger.source_probe}
                         onChange={(e) =>
@@ -1041,7 +1084,9 @@ export function ProbeStudioView({
                       </Select>
                     </div>
                     <div>
-                      <Label>Target Diagnostic Probe (Fired Action)</Label>
+                      <Label help="The diagnostic probe (usually on_demand_only Path or PMTUD) fired on the same agent toward the affected target when the condition evaluates true.">
+                        Target Diagnostic Probe (Fired Action)
+                      </Label>
                       <Select
                         value={activeTrigger.target_probe}
                         onChange={(e) =>
@@ -1076,7 +1121,9 @@ export function ProbeStudioView({
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
-                      <Label hint=">= 1s">Cooldown</Label>
+                      <Label hint=">= 1s" help="Minimum quiet period after a trigger fires for a given (source, target) pair before it may fire again.">
+                        Cooldown
+                      </Label>
                       <Input
                         value={activeTrigger.cooldown}
                         onChange={(e) =>
@@ -1089,7 +1136,9 @@ export function ProbeStudioView({
                       />
                     </div>
                     <div>
-                      <Label hint="0 = default 60">Max Fires / Hour</Label>
+                      <Label hint="0 = default 60" help="Per-agent hourly firing cap for this trigger, protecting targets and CPU from alert storms.">
+                        Max Fires / Hour
+                      </Label>
                       <Input
                         type="number"
                         min={0}
@@ -1114,6 +1163,7 @@ export function ProbeStudioView({
                         className="accent-cyan-400"
                       />
                       Pin $dst_addr (originating IP)
+                      <HelpTip text="Pins the fired diagnostic probe to the exact resolved destination IP that triggered the alert, preventing DNS round-robin from tracing a different host." />
                     </label>
                   </div>
 
@@ -1165,7 +1215,11 @@ export function ProbeStudioView({
       {subTab === 'test_sets' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <Card className="lg:col-span-4">
-            <CardHeader title="Test Sets" subtitle="Bind source agents, targets, probes & triggers" />
+            <CardHeader
+              title="Test Sets"
+              subtitle="Bind source agents, targets, probes & triggers"
+              help="A Test Set expands (source agents × target agents or target group × probes) into concrete measurement instances deployed to each source agent."
+            />
             <div className="border-b border-slate-800/80 p-3">
               <div className="flex gap-2">
                 <Input
@@ -1249,7 +1303,9 @@ export function ProbeStudioView({
                   </div>
 
                   <div>
-                    <Label>Or Target Static Target Group</Label>
+                    <Label help="Select a static list of external targets (e.g. public DNS canaries) instead of matching fleet agents by label selector.">
+                      Or Target Static Target Group
+                    </Label>
                     <Select
                       value={activeTestSet.target_group || ''}
                       onChange={(e) =>
@@ -1272,7 +1328,9 @@ export function ProbeStudioView({
 
                   {/* Probes checkboxes */}
                   <div className="rounded-xl border border-slate-800 bg-[#080c14] p-3.5">
-                    <Label>Assigned Probes</Label>
+                    <Label help="Scheduled probes that every matched source agent will run against every matched target in this Test Set.">
+                      Assigned Probes
+                    </Label>
                     <div className="mt-2 flex flex-wrap gap-2">
                       {probeNames.map((pn) => {
                         const on = (activeTestSet.probes || []).includes(pn)
@@ -1304,7 +1362,9 @@ export function ProbeStudioView({
 
                   {/* Triggers checkboxes */}
                   <div className="rounded-xl border border-slate-800 bg-[#080c14] p-3.5">
-                    <Label>Bound Triggers</Label>
+                    <Label help="Reactive triggers enabled on this Test Set. A trigger only fires if its source probe is assigned and the trigger is bound here.">
+                      Bound Triggers
+                    </Label>
                     <div className="mt-2 flex flex-wrap gap-2">
                       {triggerNames.map((tn) => {
                         const on = (activeTestSet.triggers || []).includes(tn)
@@ -1348,7 +1408,11 @@ export function ProbeStudioView({
       {subTab === 'listeners' && (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <Card className="lg:col-span-4">
-            <CardHeader title="Reflector Listeners" subtitle="UDP two-way & TCP app-ping responders" />
+            <CardHeader
+              title="Reflector Listeners"
+              subtitle="UDP two-way & TCP app-ping responders"
+              help="Listeners bind on matched agents (via agent_selector) to answer authenticated UDP two-way and TCP app-ping probes from peer agents."
+            />
             <div className="border-b border-slate-800/80 p-3">
               <div className="flex gap-2">
                 <Input
@@ -1454,7 +1518,9 @@ export function ProbeStudioView({
                       />
                     </div>
                     <div>
-                      <Label>Auth Mode</Label>
+                      <Label help="hmac validates per-pair HKDF-SHA256 wire signatures + anti-replay sequence windows; none allows unauthenticated probes restricted by ACL CIDRs.">
+                        Auth Mode
+                      </Label>
                       <Select
                         value={activeListener.auth}
                         onChange={(e) =>

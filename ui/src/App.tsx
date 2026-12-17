@@ -24,7 +24,7 @@ import {
 import { api } from './api/client'
 import { CommandPalette } from './components/CommandPalette'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { Badge, Button, Card, Input, Label } from './components/ui'
+import { Badge, Button, Card, Input, Label, Tooltip } from './components/ui'
 import { AuditTelemetryView } from './views/AuditTelemetryView'
 import { ConfigEditorView } from './views/ConfigEditorView'
 import { FleetView } from './views/FleetView'
@@ -40,13 +40,13 @@ interface ToastItem {
 }
 
 const NAV_ITEMS = [
-  { to: '/', end: true, matchPrefix: '/', label: 'Overview', desc: 'Cluster & rollout', icon: LayoutDashboard },
-  { to: '/studio/probes', end: false, matchPrefix: '/studio', label: 'Probe Studio', desc: 'Probes & triggers', icon: Zap },
-  { to: '/fleet', end: false, matchPrefix: '/fleet', label: 'Fleet & Bundles', desc: 'Agents & wire IDs', icon: Network },
-  { to: '/store/buckets', end: false, matchPrefix: '/store', label: 'bbolt Inspector', desc: 'All 8 state.db buckets', icon: Database },
-  { to: '/config/mesh', end: false, matchPrefix: '/config', label: 'YAML Editors', desc: 'Mesh & inventory', icon: FileCode2 },
-  { to: '/security/psks', end: false, matchPrefix: '/security', label: 'Keys & Egress', desc: 'PSKs, egress & policy', icon: KeyRound },
-  { to: '/audit', end: false, matchPrefix: '/audit', label: 'Audit & Telemetry', desc: 'Audit log & VM/VL', icon: ScrollText },
+  { to: '/', end: true, matchPrefix: '/', label: 'Overview', desc: 'Cluster & rollout', tip: 'Cluster Raft status, fleet rollout progress, per-agent probe budgets, and active wire PSKs.', icon: LayoutDashboard },
+  { to: '/studio/probes', end: false, matchPrefix: '/studio', label: 'Probe Studio', desc: 'Probes & triggers', tip: 'Visually design ICMP, UDP two-way, TCP, Path, and PMTUD probes, reactive trigger DAGs, test sets, and listeners.', icon: Zap },
+  { to: '/fleet', end: false, matchPrefix: '/fleet', label: 'Fleet & Bundles', desc: 'Agents & wire IDs', tip: 'Inspect every agent’s rollout state, 24-bit wire sender ID, key epoch, and compiled AgentBundle.', icon: Network },
+  { to: '/store/buckets', end: false, matchPrefix: '/store', label: 'bbolt Inspector', desc: 'All 8 state.db buckets', tip: 'Read-only atomic snapshot of all 8 CP bbolt buckets (replicated + host-local), HWM anti-rollback, and cert revocations.', icon: Database },
+  { to: '/config/mesh', end: false, matchPrefix: '/config', label: 'YAML Editors', desc: 'Mesh & inventory', tip: 'Edit, validate, diff, and apply strict YAML 1.2 MeshConfig and named Inventory sources.', icon: FileCode2 },
+  { to: '/security/psks', end: false, matchPrefix: '/security', label: 'Keys & Egress', desc: 'PSKs, egress & policy', tip: 'Rotate wire-HMAC PSKs, trace 4-layer egress IP decisions (incl. NAT64/IPv4-mapped), and inspect HostPolicy.', icon: KeyRound },
+  { to: '/audit', end: false, matchPrefix: '/audit', label: 'Audit & Telemetry', desc: 'Audit log & VM/VL', tip: 'Review immutable hash-chained CP audit logs and live VictoriaMetrics / VictoriaLogs probe telemetry.', icon: ScrollText },
 ]
 
 function resolveSection(pathname: string) {
@@ -183,26 +183,27 @@ export function App() {
                   (item.matchPrefix === '/audit' && location.pathname.startsWith('/telemetry'))
 
             return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-all ${
-                  isSectionActive
-                    ? 'bg-cyan-500/12 text-cyan-200 shadow-[inset_2px_0_0_0_#22d3ee]'
-                    : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
-                }`}
-              >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    isSectionActive ? 'text-cyan-400' : 'text-slate-500 group-hover:text-slate-300'
+              <Tooltip key={item.to} content={item.tip} side="right" className="w-full">
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  className={`group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-all ${
+                    isSectionActive
+                      ? 'bg-cyan-500/12 text-cyan-200 shadow-[inset_2px_0_0_0_#22d3ee]'
+                      : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
                   }`}
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold leading-tight">{item.label}</div>
-                  <div className="truncate text-[10px] text-slate-500">{item.desc}</div>
-                </div>
-              </NavLink>
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isSectionActive ? 'text-cyan-400' : 'text-slate-500 group-hover:text-slate-300'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold leading-tight">{item.label}</div>
+                    <div className="truncate text-[10px] text-slate-500">{item.desc}</div>
+                  </div>
+                </NavLink>
+              </Tooltip>
             )
           })}
         </nav>
@@ -210,38 +211,63 @@ export function App() {
         {/* Connection & Auth Footer */}
         <div className="space-y-2 border-t border-slate-800/80 p-3 text-[11px]">
           <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-slate-400">
-              <Radio
-                className={`h-3 w-3 ${sseConnected ? 'text-emerald-400' : 'text-slate-600'}`}
-              />
-              {sseConnected ? 'Live SSE' : 'Polling'}
-            </span>
-            <Badge tone={canWrite ? 'emerald' : 'slate'}>
-              {canWrite ? 'write-enabled' : 'read-only'}
-            </Badge>
+            <Tooltip
+              side="right"
+              content={
+                sseConnected
+                  ? 'Connected to /api/v1/stream (Server-Sent Events). UI caches auto-refresh whenever the Control Plane generation changes.'
+                  : 'SSE stream disconnected; falling back to periodic polling.'
+              }
+            >
+              <span className="flex cursor-help items-center gap-1.5 text-slate-400">
+                <Radio
+                  className={`h-3 w-3 ${sseConnected ? 'text-emerald-400' : 'text-slate-600'}`}
+                />
+                {sseConnected ? 'Live SSE' : 'Polling'}
+              </span>
+            </Tooltip>
+            <Tooltip
+              side="right"
+              content={
+                canWrite
+                  ? 'Your session has admin role and BFF writes are enabled. Mutations require CSRF protection and are audit-logged.'
+                  : 'Read-only session (viewer role or --read-only BFF flag). All mutating actions are disabled.'
+              }
+            >
+              <span>
+                <Badge tone={canWrite ? 'emerald' : 'slate'}>
+                  {canWrite ? 'write-enabled' : 'read-only'}
+                </Badge>
+              </span>
+            </Tooltip>
           </div>
-          <div
-            className="truncate rounded-md bg-[#060a12] px-2 py-1 font-mono text-[10px] text-slate-400"
-            title={session?.cp_endpoint}
+          <Tooltip
+            side="right"
+            content={`Active Control Plane endpoint: ${session?.cp_endpoint || 'admin.sock'}. Multi-CP configs automatically fail over to the Raft leader.`}
+            className="w-full"
           >
-            {session?.cp_endpoint || 'admin.sock'}
-          </div>
+            <div className="w-full truncate rounded-md bg-[#060a12] px-2 py-1 font-mono text-[10px] text-slate-400">
+              {session?.cp_endpoint || 'admin.sock'}
+            </div>
+          </Tooltip>
           <div className="flex items-center justify-between text-slate-400">
             <span className="truncate font-mono text-[10px]">
               {session?.user?.username || 'operator'} ({session?.auth_mode})
             </span>
             {(session?.auth_mode === 'token' || session?.auth_mode === 'oidc') && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await api.logout()
-                  qc.invalidateQueries({ queryKey: ['session'] })
-                }}
-                className="cursor-pointer text-slate-500 hover:text-rose-400"
-                title="Sign out"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
+              <Tooltip content="Sign out and clear your HttpOnly session cookie" side="right">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await api.logout()
+                    qc.invalidateQueries({ queryKey: ['session'] })
+                  }}
+                  className="cursor-pointer text-slate-500 hover:text-rose-400"
+                  aria-label="Sign out"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
             )}
           </div>
         </div>
@@ -263,21 +289,38 @@ export function App() {
             <p className="text-xs text-slate-400">{currentSection.desc}</p>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-800 bg-[#080c14] px-2.5 py-1.5 text-xs text-slate-400 transition-colors hover:border-cyan-500/50 hover:text-slate-200"
-              title="Quick Jump (Cmd+K / Ctrl+K)"
-            >
-              <Search className="h-3.5 w-3.5 text-slate-500" />
-              <span className="hidden sm:inline">Quick Jump</span>
-              <kbd className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                ⌘K
-              </kbd>
-            </button>
-            {hasHostAdmin && <Badge tone="indigo">HostAdmin Connected</Badge>}
+            <Tooltip content="Open keyboard Quick Jump (⌘K / Ctrl+K) to jump to any view, bbolt bucket, or fleet agent" side="bottom">
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-800 bg-[#080c14] px-2.5 py-1.5 text-xs text-slate-400 transition-colors hover:border-cyan-500/50 hover:text-slate-200"
+              >
+                <Search className="h-3.5 w-3.5 text-slate-500" />
+                <span className="hidden sm:inline">Quick Jump</span>
+                <kbd className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                  ⌘K
+                </kbd>
+              </button>
+            </Tooltip>
+            {hasHostAdmin && (
+              <Tooltip
+                side="bottom"
+                content="Connected to the CP HostAdmin socket (local_uid). Enables verbatim 8-bucket bbolt inspection, HostPolicy viewing, Audit log reading, and certificate revocation."
+              >
+                <span>
+                  <Badge tone="indigo">HostAdmin Connected</Badge>
+                </span>
+              </Tooltip>
+            )}
             {session?.capabilities.demo_mode && (
-              <Badge tone="amber">Embedded Real CP + bbolt Sandbox</Badge>
+              <Tooltip
+                side="bottom"
+                content="Running against an ephemeral in-process Control Plane with real bbolt, Raft, PSK rotation, and seeded multi-region fleet data."
+              >
+                <span>
+                  <Badge tone="amber">Embedded Real CP + bbolt Sandbox</Badge>
+                </span>
+              </Tooltip>
             )}
           </div>
         </header>

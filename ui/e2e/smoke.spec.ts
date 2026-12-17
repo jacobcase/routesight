@@ -7,11 +7,13 @@ test.describe('RouteSight Web UI E2E Smoke Suite', () => {
     const pageErrors: string[] = []
     page.on('pageerror', (err) => pageErrors.push(err.message))
 
-    // 1. Overview loads with live embedded demo CP data.
+    // 1. Overview loads with live embedded demo CP data and interactive help tooltips work.
     await page.goto('/')
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
     await expect(page.getByText('Fleet Measurement Plan')).toBeVisible()
     await expect(page.getByText('iad-core-01')).toBeVisible()
+    await page.getByLabel('Help').first().hover()
+    await expect(page.getByRole('tooltip')).toBeVisible()
 
     const nav = page.locator('nav')
 

@@ -19,9 +19,11 @@ import {
   Card,
   CardHeader,
   CopyButton,
+  HelpTip,
   Input,
   PROBE_TYPE_META,
   SlideOver,
+  Tooltip,
   formatRelativeUnix,
 } from '../components/ui'
 
@@ -110,6 +112,7 @@ export function FleetView() {
         <CardHeader
           title={`Fleet Agents (${filtered.length} / ${data.agents.length})`}
           subtitle={`Inventory generation ${data.generation} · Click any agent to inspect its compiled AgentBundle`}
+          help="Every agent registered in MeshConfig or a named Inventory source. Click any row to inspect the exact probes, listeners, triggers, and redacted key metadata compiled for that host."
           icon={<Network className="h-4 w-4" />}
           action={
             <div className="flex flex-wrap items-center gap-2">
@@ -147,12 +150,37 @@ export function FleetView() {
             <thead>
               <tr className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                 <th className="px-4 py-3 font-medium">Agent</th>
-                <th className="px-4 py-3 font-medium">Rollout</th>
-                <th className="px-4 py-3 font-medium">Wire ID / Epoch</th>
-                <th className="px-4 py-3 font-medium">Source &amp; Labels</th>
-                <th className="px-4 py-3 font-medium">Endpoints</th>
+                <th className="px-4 py-3 font-medium">
+                  <span className="inline-flex items-center gap-1">
+                    Rollout
+                    <HelpTip text="current = agent confirmed latest version token; stale = running older config; never_polled = has not fetched yet; disabled = paused in inventory." />
+                  </span>
+                </th>
+                <th className="px-4 py-3 font-medium">
+                  <span className="inline-flex items-center gap-1">
+                    Wire ID / Epoch
+                    <HelpTip text="Immutable 24-bit sender_agent_id embedded in authenticated UDP/TCP wire headers, plus monotonic key_epoch used for replay-window isolation." />
+                  </span>
+                </th>
+                <th className="px-4 py-3 font-medium">
+                  <span className="inline-flex items-center gap-1">
+                    Source &amp; Labels
+                    <HelpTip text="Inventory source owning this agent plus key=value labels matched by Test Set and Listener selectors." />
+                  </span>
+                </th>
+                <th className="px-4 py-3 font-medium">
+                  <span className="inline-flex items-center gap-1">
+                    Endpoints
+                    <HelpTip text="Advertised IP/port pairs other agents use when targeting this host." />
+                  </span>
+                </th>
                 <th className="px-4 py-3 font-medium">Workload</th>
-                <th className="px-4 py-3 font-medium">Last Poll</th>
+                <th className="px-4 py-3 font-medium">
+                  <span className="inline-flex items-center gap-1">
+                    Last Poll
+                    <HelpTip text="Time since this agent’s most recent FetchConfig RPC check-in with the CP leader." />
+                  </span>
+                </th>
                 <th className="px-4 py-3 text-right font-medium">Bundle</th>
               </tr>
             </thead>
@@ -226,9 +254,11 @@ export function FleetView() {
                     {formatRelativeUnix(a.last_seen_unix)}
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <Button size="sm" variant="secondary">
-                      <Box className="h-3 w-3" /> Inspect
-                    </Button>
+                    <Tooltip content="Open compiled AgentBundle (probes, listeners, triggers, and redacted key metadata)" side="left">
+                      <Button size="sm" variant="secondary">
+                        <Box className="h-3 w-3" /> Inspect
+                      </Button>
+                    </Tooltip>
                   </td>
                 </tr>
               ))}

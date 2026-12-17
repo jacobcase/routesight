@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AlertCircle, CheckCircle2, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { api } from '../api/client'
-import { Badge, Button, Input, Label, Select } from './ui'
+import { Badge, Button, Input, Label, Select, Tooltip } from './ui'
 
 interface Clause {
   id: number
@@ -115,7 +115,9 @@ export function TriggerConditionBuilder({
   return (
     <div className="space-y-3 rounded-xl border border-slate-800 bg-[#080c14] p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label>Condition Expression (Sandboxed expr AST)</Label>
+        <Label help="Evaluated locally on each agent in a sandboxed, allocation-bounded expr AST (no loops, I/O, or arbitrary calls). Validated live against the Control Plane compiler.">
+          Condition Expression (Sandboxed expr AST)
+        </Label>
         <div className="inline-flex rounded-lg border border-slate-800 bg-[#0d1320] p-0.5 text-[11px]">
           <button
             type="button"
@@ -145,17 +147,18 @@ export function TriggerConditionBuilder({
       <div className="flex flex-wrap items-center gap-1.5">
         <Sparkles className="h-3 w-3 text-amber-400" />
         {PRESETS.map((p) => (
-          <button
-            key={p.name}
-            type="button"
-            onClick={() => {
-              setMode('raw')
-              onChange(p.expr)
-            }}
-            className="cursor-pointer rounded-md border border-slate-800 bg-slate-900/70 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-amber-500/40 hover:text-amber-200"
-          >
-            {p.name}
-          </button>
+          <Tooltip key={p.name} content={`Click to insert: ${p.expr}`}>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('raw')
+                onChange(p.expr)
+              }}
+              className="cursor-pointer rounded-md border border-slate-800 bg-slate-900/70 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-amber-500/40 hover:text-amber-200"
+            >
+              {p.name}
+            </button>
+          </Tooltip>
         ))}
       </div>
 
