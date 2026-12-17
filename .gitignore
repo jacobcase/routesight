@@ -1,0 +1,42 @@
+# Go build artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+bin/
+go/bin/
+# Stray binaries left by `go build` from go/ — Makefile builds into go/bin/
+/go/routesight
+/go/routesight-cp
+
+# Editor / OS scratch
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.#*
+\#*#
+
+# Reference-repo scratch space (clones of upstream tools used during research)
+/research/
+
+# Local Claude state that doesn't belong in the repo
+/.claude/settings.local.json
+/.claude/scheduled_tasks.lock
+/.claude/worktrees/
+
+# Plan-review pipeline transient state and stage prompts — regenerated per run
+/docs/reviews/prompts/
+/docs/reviews/.state.json
+/docs/reviews/.applied-state.json
+
+# Env / secrets — never commit
+.env
+.env.*
+*.pem
+*.key

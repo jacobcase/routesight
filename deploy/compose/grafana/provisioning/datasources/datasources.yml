@@ -1,0 +1,25 @@
+# Grafana data-source provisioning for the routesight local dev stack.
+# Auto-loaded on Grafana startup; edits here apply on container restart.
+apiVersion: 1
+
+datasources:
+  - name: VictoriaMetrics
+    uid: routesight-vm
+    type: prometheus
+    access: proxy
+    url: http://victoriametrics:8428
+    isDefault: true
+    editable: true
+    jsonData:
+      httpMethod: POST
+      timeInterval: "10s"
+      # VictoriaMetrics speaks the Prometheus query API but adds extension
+      # functions; flag the type so query autocomplete matches the backend.
+      prometheusType: "Prometheus"
+
+  - name: VictoriaLogs
+    uid: routesight-vl
+    type: victoriametrics-logs-datasource
+    access: proxy
+    url: http://victorialogs:9428
+    editable: true

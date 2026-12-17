@@ -1,0 +1,50 @@
+version: "2"
+
+# Linter set per Task 0.5 acceptance: errcheck, govet, staticcheck, gosec, revive.
+# govet, errcheck, staticcheck are on in golangci-lint's default set; we enable
+# them explicitly so the contract is grep-able rather than implicit.
+linters:
+  default: none
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - gosec
+    - revive
+
+  settings:
+    errcheck:
+      # Writes to os.Stdout/Stderr and the formatted-print family return
+      # (n, error) but the error is unrecoverable in practice (terminal gone,
+      # broken pipe). HTTP response-body Close errors after the body has been
+      # fully drained are also unactionable. Exclude rather than littering
+      # callsites with `_ =`.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*os.File).Close
+        - (*net/http.Response.Body).Close
+        - (io.ReadCloser).Close
+
+  exclusions:
+    rules:
+      # Generated protobuf code is not ours to lint — skip findings under it.
+      - path: internal/proto/v1/.*
+        linters:
+          - errcheck
+          - govet
+          - staticcheck
+          - gosec
+          - revive
+
+issues:
+  # Surface every finding rather than golangci-lint's default truncation. With
+  # the small surface in Phase 0 there's nothing to truncate; later phases will
+  # benefit from the full picture during review.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+run:
+  # Build tags can be added here when platform-conditional code lands; empty for now.
+  build-tags: []

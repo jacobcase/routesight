@@ -1,0 +1,51 @@
+{
+  "enabledPlugins": {
+    "gopls-lsp@claude-plugins-official": true,
+    "protobuf@buf-plugins": true,
+    "comprehensive-review@claude-code-workflows": false,
+    "systems-programming@claude-code-workflows": false,
+    "observability-monitoring@claude-code-workflows": false,
+    "security-scanning@claude-code-workflows": true,
+    "dependency-management@claude-code-workflows": false,
+    "gh-cli@trailofbits": true,
+    "audit-context-building@trailofbits": true,
+    "differential-review@trailofbits": false,
+    "insecure-defaults@trailofbits": true,
+    "sharp-edges@trailofbits": true,
+    "supply-chain-risk-auditor@trailofbits": false,
+    "constant-time-analysis@trailofbits": false,
+    "zeroize-audit@trailofbits": false,
+    "semgrep-rule-creator@trailofbits": false,
+    "property-based-testing@trailofbits": false,
+    "adr@jcase": false,
+    "golang-backend@jcase": true,
+    "golang-essentials@jcase": true,
+    "plan-review@jcase": true
+  },
+  "extraKnownMarketplaces": {
+    "buf-plugins": {
+      "source": {
+        "source": "github",
+        "repo": "bufbuild/claude-plugins"
+      }
+    },
+    "claude-code-workflows": {
+      "source": {
+        "source": "github",
+        "repo": "wshobson/agents"
+      }
+    },
+    "trailofbits": {
+      "source": {
+        "source": "github",
+        "repo": "trailofbits/skills"
+      }
+    },
+    "jcase": {
+      "source": {
+        "source": "directory",
+        "path": "/Users/jacobcase/vibe/cc-skills"
+      }
+    }
+  }
+}

@@ -1,0 +1,127 @@
+// Control-plane RPC surface: declarative-config delivery to agents (long-poll
+// FetchConfig) and the operator RPCs. Placeholder for Phase 0; full surface
+// lands in Phase 3.
+syntax = "proto3";
+
+package routesight.v1;
+
+import "google/protobuf/duration.proto";
+import "routesight/v1/shared.proto";
+
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;routesightv1";
+
+// ControlPlane is the gRPC service agents and the CLI talk to. Phase 0 ships a
+// trivial Ping RPC so the generated stubs compile end-to-end, and the
+// FetchConfig messages docs/design.md §Config distribution and reload
+// specifies; Phase 3 adds the rest of the surface described in
+// docs/design.md §gRPC surface (Apply / Diff / ApplyInventory / DiffInventory /
+// DeleteInventory / Inspect / RegisterAdhocProbe / GetHostPolicy /
+// DiffHostPolicy / GetVersion).
+service ControlPlane {
+  rpc Ping(PingRequest) returns (PingResponse);
+
+  // FetchConfig is a long-poll: the CP answers at once when the agent's
+  // version differs from known_version, and otherwise holds the call until it
+  // changes or the agent's reconcile interval passes. The agent is identified
+  // by its client cert, never by a field of the request.
+  rpc FetchConfig(FetchConfigRequest) returns (FetchConfigResponse);
+}
+
+message PingRequest {
+  AgentIdentity identity = 1;
+}
+
+// PingResponse carries no server clock: agents never compare their clock with
+// the CP's (docs/security-spec.md §Clocks).
+message PingResponse {
+  reserved 1;
+  reserved "server_time_ns";
+}
+
+message FetchConfigRequest {
+  // Version token of the last response this process received, whether the
+  // agent applied that bundle or rejected it; empty on the first request after
+  // the process starts. Opaque; compared for equality only.
+  bytes known_version = 1;
+
+  // Version of the bundle the agent runs, and the objects in it that failed to
+  // load on the agent. Empty until the agent has applied a bundle.
+  bytes applied_version = 2;
+  repeated LoadError load_errors = 3;
+
+  // The newest version the agent could not decode or validate as a whole, and
+  // why; empty when it has rejected none newer than applied_version.
+  bytes rejected_version = 4;
+  ConfigStatus rejected_status = 5;
+
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+}
+
+message FetchConfigResponse {
+  // Version token of the agent's current bundle.
+  bytes version = 1;
+
+  // True when version equals the request's known_version; bundle is then
+  // absent.
+  bool unchanged = 2;
+
+  // The agent's config bundle; present only when unchanged is false.
+  AgentBundle bundle = 3;
+
+  // The validity window of every key in the agent's keyset, relative to the
+  // moment the CP built this response; on every response, unchanged ones
+  // included.
+  repeated KeyWindow key_windows = 4;
+
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+}
+
+// KeyWindow carries one key's window as durations, never absolute times
+// (docs/security-spec.md §PSK validity windows and rotation). The agent adds
+// them to its monotonic clock at the response's arrival.
+message KeyWindow {
+  string psk_name = 1;
+  uint64 generation = 2;
+
+  // valid_from minus the response's build time; zero or negative once the key
+  // is active.
+  google.protobuf.Duration activates_in = 3;
+
+  // expires_at minus the response's build time; zero or negative once the key
+  // has expired; absent while the key has no expiry.
+  google.protobuf.Duration expires_in = 4;
+
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+}
+
+// LoadError names one object of the applied bundle that failed to load on the
+// agent, host-local failures (a missing cert file, a bind error) included.
+message LoadError {
+  // The object's kind and name, as "<kind>/<name>" (e.g. "listener/udp-main").
+  string object = 1;
+  ConfigStatus status = 2;
+
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+}
+
+// ConfigStatus has google.rpc.Status's code and message fields, without
+// details, so this file builds with protoc's bundled well-known types only.
+message ConfigStatus {
+  // A google.golang.org/grpc/codes value.
+  int32 code = 1;
+  string message = 2;
+
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+}
+
+// AgentBundle is the agent's config bundle. Placeholder: its schema lands in
+// Phase 3.
+message AgentBundle {
+  reserved 1000 to 1099;
+  reserved 5000 to 5099;
+}

@@ -1,0 +1,19 @@
+// Shared message types used by routesight's control-plane and PSK gRPC APIs.
+// Placeholder for Phase 0; richer messages land alongside Phase 3 (control plane).
+syntax = "proto3";
+
+package routesight.v1;
+
+option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;routesightv1";
+
+// AgentIdentity carries the operator-chosen agent name, for diagnostics only.
+// The CP never takes identity from it: the principal and the cert fingerprint
+// come from the verified mTLS client certificate (docs/security-spec.md
+// §Principals, §Envelope).
+message AgentIdentity {
+  string name = 1;
+
+  // Was a self-asserted cert fingerprint; the CP derives it from the TLS peer.
+  reserved 2;
+  reserved "mtls_cert_fingerprint";
+}

@@ -1,0 +1,98 @@
+# Local-development monitoring stack for routesight.
+#
+# Brings up VictoriaMetrics + VictoriaLogs + Grafana with both VM and VL
+# pre-provisioned as Grafana data sources. All ports bind to 127.0.0.1 —
+# this is a dev stack, not an exposed service. Production deployments
+# should not adapt this file directly.
+#
+# Dev loopback mode (default):
+#   Set `metrics_push.allow_insecure_loopback: true` with
+#   `metrics_push.endpoint: http://127.0.0.1:8428/api/v1/write` in your local
+#   daemon config (logs a startup WARN; strictly loopback-only).
+#   Bring-up:   docker compose -f deploy/compose/monitoring-stack.yml up -d
+#
+# Authenticated TLS mode (dev parity with production `authorization_file` + TLS):
+#   docker compose -f deploy/compose/monitoring-stack.yml --profile tls up -d
+#   Mount a dev cert/key/vmauth config under ./tls/ routing `/api/v1/write` to
+#   victoriametrics:8428 and `/insert/jsonline` to victorialogs:9428, and point
+#   daemons at https://127.0.0.1:8427/api/v1/write and https://127.0.0.1:8427.
+#
+# Note on macOS (Docker Desktop / OrbStack / Lima):
+#   Linux agents require host networking and CAP_NET_RAW; run the monitoring
+#   stack here and run Linux agents in a Lima/Colima VM or Linux hosts.
+#
+# Tear-down:  docker compose -f deploy/compose/monitoring-stack.yml down
+# Wipe data:  docker compose -f deploy/compose/monitoring-stack.yml down -v
+
+services:
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:v1.140.0
+    container_name: routesight-vm
+    ports:
+      - "127.0.0.1:8428:8428"
+    volumes:
+      - vm-data:/storage
+    command:
+      - "--storageDataPath=/storage"
+      - "--retentionPeriod=4w"
+      - "--httpListenAddr=:8428"
+    restart: unless-stopped
+    # VM ships FROM scratch — no shell, no wget/curl — so a CMD-style
+    # healthcheck has nothing to run. Grafana retries the data-source
+    # connection on its own; plain depends_on (started, not healthy) is
+    # sufficient for a dev stack.
+
+  victorialogs:
+    image: victoriametrics/victoria-logs:v1.50.0
+    container_name: routesight-vl
+    ports:
+      - "127.0.0.1:9428:9428"
+    volumes:
+      - vl-data:/storage
+    command:
+      - "--storageDataPath=/storage"
+      - "--httpListenAddr=:9428"
+    restart: unless-stopped
+    # Same scratch-image caveat as VM — no shell-callable healthcheck.
+
+  grafana:
+    image: grafana/grafana:13.0.1
+    container_name: routesight-grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_INSTALL_PLUGINS: victoriametrics-logs-datasource
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    depends_on:
+      - victoriametrics
+      - victorialogs
+    restart: unless-stopped
+
+  vmauth-tls:
+    image: victoriametrics/vmauth:v1.140.0
+    container_name: routesight-vmauth-tls
+    profiles: ["tls"]
+    ports:
+      - "127.0.0.1:8427:8427"
+    volumes:
+      - ./tls:/etc/vmauth:ro
+    command:
+      - "--auth.config=/etc/vmauth/vmauth.yml"
+      - "--httpListenAddr=:8427"
+      - "--tls=true"
+      - "--tlsCertFile=/etc/vmauth/server.crt"
+      - "--tlsKeyFile=/etc/vmauth/server.key"
+    depends_on:
+      - victoriametrics
+      - victorialogs
+    restart: unless-stopped
+
+volumes:
+  vm-data:
+  vl-data:
+  grafana-data:
