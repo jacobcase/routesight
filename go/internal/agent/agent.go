@@ -98,9 +98,20 @@ type Runtime struct {
 
 	// Metrics matching dashboards/alerts/routesight.yaml
 	rttHist              *prometheus.HistogramVec
+	owdFwdHist           *prometheus.HistogramVec
+	owdRevHist           *prometheus.HistogramVec
+	jitterHist           *prometheus.HistogramVec
+	tcpConnectHist       *prometheus.HistogramVec
+	tcpTLSHist           *prometheus.HistogramVec
+	tcpRetransTotal      *prometheus.CounterVec
+	probeSendErrTotal    *prometheus.CounterVec
+	packetsSentTotal     *prometheus.CounterVec
+	repliesRecvTotal     *prometheus.CounterVec
 	probeTotal           *prometheus.CounterVec
 	cpConnectedGauge     prometheus.Gauge
 	usingCachedGauge     prometheus.Gauge
+	startTimeGauge       prometheus.Gauge
+	lastReconcileGauge   prometheus.Gauge
 	triggerFiresTotal    *prometheus.CounterVec
 	triggerBudgetTotal   *prometheus.CounterVec
 	dnsUnresolvedTotal   prometheus.Counter
@@ -191,6 +202,47 @@ func New(opts Options) (*Runtime, error) {
 		Help:    "Observed probe RTT in seconds.",
 		Buckets: metrics.LatencyBuckets,
 	}, []string{"test_set", "probe", "target", "type"})
+	owdFwdHist := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "routesight_probe_owd_forward_seconds",
+		Help:    "Observed Probe 2 forward one-way queuing delay in seconds.",
+		Buckets: metrics.LatencyBuckets,
+	}, []string{"test_set", "probe", "target", "type"})
+	owdRevHist := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "routesight_probe_owd_reverse_seconds",
+		Help:    "Observed Probe 2 reverse one-way queuing delay in seconds.",
+		Buckets: metrics.LatencyBuckets,
+	}, []string{"test_set", "probe", "target", "type"})
+	jitterHist := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "routesight_probe_jitter_seconds",
+		Help:    "Observed Probe 2 inter-packet delay variation (IPDV) in seconds.",
+		Buckets: metrics.LatencyBuckets,
+	}, []string{"test_set", "probe", "target", "type"})
+	tcpConnectHist := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "routesight_probe_tcp_connect_seconds",
+		Help:    "Observed Probe 3 TCP handshake duration in seconds.",
+		Buckets: metrics.LatencyBuckets,
+	}, []string{"test_set", "probe", "target"})
+	tcpTLSHist := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "routesight_probe_tcp_tls_seconds",
+		Help:    "Observed Probe 3 TLS handshake duration in seconds.",
+		Buckets: metrics.LatencyBuckets,
+	}, []string{"test_set", "probe", "target"})
+	tcpRetransTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_probe_tcp_retransmits_total",
+		Help: "Total TCP retransmissions observed on Probe 3 sockets.",
+	}, []string{"test_set", "probe", "target"})
+	probeSendErrTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_probe_send_errors_total",
+		Help: "Total probe send/runtime errors by reason.",
+	}, []string{"test_set", "probe", "target", "reason"})
+	packetsSentTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_packets_sent_total",
+		Help: "Total probe packets/requests sent per pair.",
+	}, []string{"test_set", "probe", "target", "type"})
+	repliesRecvTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_replies_received_total",
+		Help: "Total probe replies received per pair.",
+	}, []string{"test_set", "probe", "target", "type"})
 	probeTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "routesight_probe_samples_total",
 		Help: "Total probe executions by outcome.",
@@ -202,6 +254,15 @@ func New(opts Options) (*Runtime, error) {
 	usingCachedGauge := prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "routesight_agent_using_cached_bundle",
 		Help: "1 if the agent is running on last_reconciled.bundle without live CP sync.",
+	})
+	startTimeGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_start_time_seconds",
+		Help: "Unix timestamp when the RouteSight daemon process started.",
+	})
+	startTimeGauge.Set(float64(time.Now().Unix()))
+	lastReconcileGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_agent_last_reconcile_timestamp_seconds",
+		Help: "Unix timestamp of the most recent successful bundle reconciliation.",
 	})
 	triggerFiresTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "routesight_trigger_fires_total",
@@ -223,7 +284,9 @@ func New(opts Options) (*Runtime, error) {
 		Name: "routesight_tls_cert_not_after_seconds",
 		Help: "Unix timestamp when the active agent TLS leaf certificate expires.",
 	})
-	reg.MustRegister(rttHist, probeTotal, cpConnectedGauge, usingCachedGauge,
+	reg.MustRegister(rttHist, owdFwdHist, owdRevHist, jitterHist, tcpConnectHist, tcpTLSHist,
+		tcpRetransTotal, probeSendErrTotal, packetsSentTotal, repliesRecvTotal,
+		probeTotal, cpConnectedGauge, usingCachedGauge, startTimeGauge, lastReconcileGauge,
 		triggerFiresTotal, triggerBudgetTotal, dnsUnresolvedTotal, egressDeniedTotal, tlsCertNotAfterGauge)
 
 	rt := &Runtime{
@@ -243,9 +306,20 @@ func New(opts Options) (*Runtime, error) {
 		health:               health.New(),
 		cpClient:             opts.FetchClient,
 		rttHist:              rttHist,
+		owdFwdHist:           owdFwdHist,
+		owdRevHist:           owdRevHist,
+		jitterHist:           jitterHist,
+		tcpConnectHist:       tcpConnectHist,
+		tcpTLSHist:           tcpTLSHist,
+		tcpRetransTotal:      tcpRetransTotal,
+		probeSendErrTotal:    probeSendErrTotal,
+		packetsSentTotal:     packetsSentTotal,
+		repliesRecvTotal:     repliesRecvTotal,
 		probeTotal:           probeTotal,
 		cpConnectedGauge:     cpConnectedGauge,
 		usingCachedGauge:     usingCachedGauge,
+		startTimeGauge:       startTimeGauge,
+		lastReconcileGauge:   lastReconcileGauge,
 		triggerFiresTotal:    triggerFiresTotal,
 		triggerBudgetTotal:   triggerBudgetTotal,
 		dnsUnresolvedTotal:   dnsUnresolvedTotal,
@@ -532,6 +606,7 @@ func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error 
 	}
 
 	_ = r.saveCachedBundle(b)
+	r.lastReconcileGauge.Set(float64(time.Now().Unix()))
 	return nil
 }
 
@@ -542,6 +617,7 @@ func (r *Runtime) reconcileListeners(ctx context.Context, b *v1.AgentBundle) {
 	}
 
 	var toClose []*runningListener
+	var toRemoveMetrics []string
 	var toStart []string
 
 	r.mu.Lock()
@@ -550,6 +626,9 @@ func (r *Runtime) reconcileListeners(ctx context.Context, b *v1.AgentBundle) {
 		if !keep || listenerSpecHash(ds) != rl.specHash {
 			toClose = append(toClose, rl)
 			delete(r.activeListens, name)
+			if !keep {
+				toRemoveMetrics = append(toRemoveMetrics, name)
+			}
 		}
 	}
 	for name := range desired {
@@ -566,6 +645,11 @@ func (r *Runtime) reconcileListeners(ctx context.Context, b *v1.AgentBundle) {
 		}
 		if rl.tcp != nil {
 			_ = rl.tcp.Close()
+		}
+	}
+	if r.listenerMetrics != nil {
+		for _, name := range toRemoveMetrics {
+			r.listenerMetrics.ReplayStateUtil.DeleteLabelValues(name)
 		}
 	}
 
@@ -608,8 +692,25 @@ func (r *Runtime) runProbeLoop(ctx context.Context, selfID uint32, spec *v1.Prob
 	}
 	owd := probes.NewOWDTracker(500 * time.Millisecond)
 	// Cache steady-state Prometheus handles once per probe loop to avoid per-sample map lookups.
-	okCounter := r.probeTotal.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String(), "ok")
-	rttObs := r.rttHist.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String())
+	tsName, pName, tName, pType := spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String()
+	okCounter := r.probeTotal.WithLabelValues(tsName, pName, tName, pType, "ok")
+	sentCounter := r.packetsSentTotal.WithLabelValues(tsName, pName, tName, pType)
+	recvCounter := r.repliesRecvTotal.WithLabelValues(tsName, pName, tName, pType)
+	rttObs := r.rttHist.WithLabelValues(tsName, pName, tName, pType)
+	isUDP := spec.GetType() == v1.ProbeType_PROBE_TYPE_UDP_TWOWAY
+	isTCP := spec.GetType() == v1.ProbeType_PROBE_TYPE_TCP
+	var owdFwdObs, owdRevObs, jitterObs, tcpConnObs, tcpTLSObs prometheus.Observer
+	var tcpRetransCnt prometheus.Counter
+	if isUDP {
+		owdFwdObs = r.owdFwdHist.WithLabelValues(tsName, pName, tName, pType)
+		owdRevObs = r.owdRevHist.WithLabelValues(tsName, pName, tName, pType)
+		jitterObs = r.jitterHist.WithLabelValues(tsName, pName, tName, pType)
+	}
+	if isTCP {
+		tcpConnObs = r.tcpConnectHist.WithLabelValues(tsName, pName, tName)
+		tcpTLSObs = r.tcpTLSHist.WithLabelValues(tsName, pName, tName)
+		tcpRetransCnt = r.tcpRetransTotal.WithLabelValues(tsName, pName, tName)
+	}
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -631,10 +732,39 @@ func (r *Runtime) runProbeLoop(ctx context.Context, selfID uint32, spec *v1.Prob
 				Emitter:     r.emitter,
 			}, spec, dst, owd)
 			if outcome.Success {
+				sentCounter.Inc()
 				r.totalSent.Add(1)
 				okCounter.Inc()
+				recvCounter.Inc()
 				rttObs.Observe(outcome.RTT.Seconds())
+				if isUDP {
+					owdFwdObs.Observe(outcome.OWDForward.Seconds())
+					owdRevObs.Observe(outcome.OWDReverse.Seconds())
+					jitterObs.Observe(outcome.Jitter.Seconds())
+				}
+				if isTCP {
+					if outcome.ConnectTime > 0 {
+						tcpConnObs.Observe(outcome.ConnectTime.Seconds())
+					}
+					if outcome.TLSTime > 0 {
+						tcpTLSObs.Observe(outcome.TLSTime.Seconds())
+					}
+					if outcome.Retransmits > 0 {
+						tcpRetransCnt.Add(float64(outcome.Retransmits))
+					}
+				}
 			} else {
+				if isTCP {
+					if outcome.ConnectTime > 0 {
+						tcpConnObs.Observe(outcome.ConnectTime.Seconds())
+					}
+					if outcome.TLSTime > 0 {
+						tcpTLSObs.Observe(outcome.TLSTime.Seconds())
+					}
+					if outcome.Retransmits > 0 {
+						tcpRetransCnt.Add(float64(outcome.Retransmits))
+					}
+				}
 				r.observeOutcome(spec, outcome)
 			}
 			if ring != nil && disp != nil {
@@ -741,17 +871,20 @@ func (r *Runtime) resolveAndCheckEgress(ctx context.Context, spec *v1.ProbeSpec)
 
 func (r *Runtime) observeOutcome(spec *v1.ProbeSpec, o probes.Outcome) {
 	r.totalSent.Add(1)
+	tsName, pName, tName, pType := spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String()
+	r.packetsSentTotal.WithLabelValues(tsName, pName, tName, pType).Inc()
 	outcomeLbl := "ok"
 	if !o.Success {
 		outcomeLbl = o.ErrorReason
 		if outcomeLbl == "" {
 			outcomeLbl = "fail"
 		}
+		r.probeSendErrTotal.WithLabelValues(tsName, pName, tName, outcomeLbl).Inc()
+	} else {
+		r.repliesRecvTotal.WithLabelValues(tsName, pName, tName, pType).Inc()
+		r.rttHist.WithLabelValues(tsName, pName, tName, pType).Observe(o.RTT.Seconds())
 	}
-	r.probeTotal.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String(), outcomeLbl).Inc()
-	if o.Success {
-		r.rttHist.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String()).Observe(o.RTT.Seconds())
-	}
+	r.probeTotal.WithLabelValues(tsName, pName, tName, pType, outcomeLbl).Inc()
 }
 
 func (r *Runtime) pollLoop(ctx context.Context) {

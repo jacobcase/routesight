@@ -99,12 +99,21 @@ type Server struct {
 	registry      *prometheus.Registry
 
 	// Prometheus alert metrics matching dashboards/alerts/routesight.yaml.
-	cpIsLeaderGauge        prometheus.Gauge
-	cpSafeModeGauge        *prometheus.GaugeVec
-	auditWriteErrTotal     prometheus.Counter
-	authzDeniedTotal       *prometheus.CounterVec
-	tlsCertNotAfter        prometheus.Gauge
-	masterKeyLoadFailTotal *prometheus.CounterVec
+	cpIsLeaderGauge          prometheus.Gauge
+	cpSafeModeGauge          *prometheus.GaugeVec
+	auditWriteErrTotal       prometheus.Counter
+	authzDeniedTotal         *prometheus.CounterVec
+	tlsCertNotAfter          prometheus.Gauge
+	masterKeyLoadFailTotal   *prometheus.CounterVec
+	startTimeGauge           prometheus.Gauge
+	raftLeaderChangesTotal   prometheus.Counter
+	raftVotersGauge          prometheus.Gauge
+	raftTermGauge            prometheus.Gauge
+	raftAppliedIndexGauge    prometheus.Gauge
+	agentsRegisteredGauge    prometheus.Gauge
+	agentsNotCurrentGauge    prometheus.Gauge
+	pskActiveKeysGauge       prometheus.Gauge
+	agentLastFetchTsGaugeVec *prometheus.GaugeVec
 
 	certReload         *tlsutil.ReloadingCert
 	trustReload        *tlsutil.ReloadingTrustBundle
@@ -121,6 +130,7 @@ type Server struct {
 	// Host-local ephemeral agent poll observations kept in memory (never blocking FetchConfig on bbolt).
 	rtMu         sync.RWMutex
 	agentRuntime map[string]store.AgentRuntimeRecord
+	agentCurrent map[string]bool
 
 	// Cached validated mesh for fast bundle rendering & ExplainEgress.
 	cacheMu    sync.RWMutex
@@ -255,7 +265,46 @@ func New(opts Options) (*Server, error) {
 		Name: "routesight_master_key_load_failures_total",
 		Help: "Total CP master key load or decryption verification failures.",
 	}, []string{"reason"})
-	reg.MustRegister(cpIsLeaderGauge, cpSafeModeGauge, auditWriteErrTotal, authzDeniedTotal, tlsCertNotAfter, masterKeyLoadFailTotal)
+	startTimeGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_start_time_seconds",
+		Help: "Unix timestamp when the RouteSight CP process started.",
+	})
+	startTimeGauge.Set(float64(time.Now().Unix()))
+	raftLeaderChangesTotal := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "routesight_cp_raft_leader_changes_total",
+		Help: "Total Raft leadership transitions observed by this CP node.",
+	})
+	raftVotersGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_cp_raft_voters",
+		Help: "Number of configured voting members in the Raft cluster.",
+	})
+	raftTermGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_cp_raft_term",
+		Help: "Current Raft election term.",
+	})
+	raftAppliedIndexGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_cp_raft_applied_index",
+		Help: "Latest Raft log index applied to state.db.",
+	})
+	agentsRegisteredGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_cp_agents_registered",
+		Help: "Total registered agents in the CP agent registry.",
+	})
+	agentsNotCurrentGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_cp_agents_not_current",
+		Help: "Number of registered agents whose last seen bundle token is missing or stale.",
+	})
+	pskActiveKeysGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_cp_psk_active_keys",
+		Help: "Number of active PSKs currently in the validation window.",
+	})
+	agentLastFetchTsGaugeVec := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "routesight_cp_agent_last_fetch_timestamp_seconds",
+		Help: "Unix timestamp of each agent's most recent FetchConfig poll on this CP node.",
+	}, []string{"agent"})
+	reg.MustRegister(cpIsLeaderGauge, cpSafeModeGauge, auditWriteErrTotal, authzDeniedTotal, tlsCertNotAfter, masterKeyLoadFailTotal,
+		startTimeGauge, raftLeaderChangesTotal, raftVotersGauge, raftTermGauge, raftAppliedIndexGauge,
+		agentsRegisteredGauge, agentsNotCurrentGauge, pskActiveKeysGauge, agentLastFetchTsGaugeVec)
 	if certRel != nil && certRel.Leaf() != nil {
 		tlsCertNotAfter.Set(float64(certRel.Leaf().NotAfter.Unix()))
 	}
@@ -306,31 +355,41 @@ func New(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:                    cfg,
-		skipWatchdog:           opts.SkipWatchdog,
-		clockSkewFunc:          opts.ClockSkewFunc,
-		logger:                 logger,
-		store:                  st,
-		hpMgr:                  hpMgr,
-		keyMgr:                 keyMgr,
-		auditLog:               auditLog,
-		eventWriter:            eventWriter,
-		emitter:                emitter,
-		pusher:                 pusher,
-		health:                 hState,
-		registry:               reg,
-		cpIsLeaderGauge:        cpIsLeaderGauge,
-		cpSafeModeGauge:        cpSafeModeGauge,
-		auditWriteErrTotal:     auditWriteErrTotal,
-		authzDeniedTotal:       authzDeniedTotal,
-		tlsCertNotAfter:        tlsCertNotAfter,
-		masterKeyLoadFailTotal: masterKeyLoadFailTotal,
-		certReload:             certRel,
-		trustReload:            trustRel,
-		notifyCh:               make(chan struct{}),
-		stopCh:                 make(chan struct{}),
-		releaseSem:             make(chan struct{}, 64),
-		agentRuntime:           make(map[string]store.AgentRuntimeRecord),
+		cfg:                      cfg,
+		skipWatchdog:             opts.SkipWatchdog,
+		clockSkewFunc:            opts.ClockSkewFunc,
+		logger:                   logger,
+		store:                    st,
+		hpMgr:                    hpMgr,
+		keyMgr:                   keyMgr,
+		auditLog:                 auditLog,
+		eventWriter:              eventWriter,
+		emitter:                  emitter,
+		pusher:                   pusher,
+		health:                   hState,
+		registry:                 reg,
+		cpIsLeaderGauge:          cpIsLeaderGauge,
+		cpSafeModeGauge:          cpSafeModeGauge,
+		auditWriteErrTotal:       auditWriteErrTotal,
+		authzDeniedTotal:         authzDeniedTotal,
+		tlsCertNotAfter:          tlsCertNotAfter,
+		masterKeyLoadFailTotal:   masterKeyLoadFailTotal,
+		startTimeGauge:           startTimeGauge,
+		raftLeaderChangesTotal:   raftLeaderChangesTotal,
+		raftVotersGauge:          raftVotersGauge,
+		raftTermGauge:            raftTermGauge,
+		raftAppliedIndexGauge:    raftAppliedIndexGauge,
+		agentsRegisteredGauge:    agentsRegisteredGauge,
+		agentsNotCurrentGauge:    agentsNotCurrentGauge,
+		pskActiveKeysGauge:       pskActiveKeysGauge,
+		agentLastFetchTsGaugeVec: agentLastFetchTsGaugeVec,
+		certReload:               certRel,
+		trustReload:              trustRel,
+		notifyCh:                 make(chan struct{}),
+		stopCh:                   make(chan struct{}),
+		releaseSem:               make(chan struct{}, 64),
+		agentRuntime:             make(map[string]store.AgentRuntimeRecord),
+		agentCurrent:             make(map[string]bool),
 	}
 
 	// Dedicated cluster mTLS config is REQUIRED when cluster_bind is configured
@@ -374,6 +433,7 @@ func New(opts Options) (*Server, error) {
 		Health:           hState,
 		OnStateChange:    s.broadcastStateChange,
 		OnLeaderChange: func(isLeader bool) {
+			s.raftLeaderChangesTotal.Inc()
 			s.syncStatusMetrics()
 			s.broadcastStateChange()
 			if isLeader && s.clockSkewFunc != nil {
@@ -554,13 +614,64 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 func (s *Server) syncStatusMetrics() {
-	if s.cluster != nil && s.cluster.IsLeader() {
-		s.cpIsLeaderGauge.Set(1)
+	if s.cluster != nil {
+		sv := s.cluster.Status()
+		if s.cluster.IsLeader() {
+			s.cpIsLeaderGauge.Set(1)
+		} else {
+			s.cpIsLeaderGauge.Set(0)
+		}
+		var voters int
+		for _, m := range sv.Members {
+			if m.Suffrage == "voter" {
+				voters++
+			}
+		}
+		s.raftVotersGauge.Set(float64(voters))
+		s.raftTermGauge.Set(float64(sv.Term))
+		s.raftAppliedIndexGauge.Set(float64(sv.AppliedIndex))
 	} else {
 		s.cpIsLeaderGauge.Set(0)
 	}
 	if s.certReload != nil && s.certReload.Leaf() != nil {
 		s.tlsCertNotAfter.Set(float64(s.certReload.Leaf().NotAfter.Unix()))
+	}
+	if s.store != nil {
+		if activePSKs, _, _, err := s.store.ActivePSKsSnapshot(); err == nil {
+			s.pskActiveKeysGauge.Set(float64(len(activePSKs)))
+		}
+		if regs, err := s.store.ListAgentRegistrations(); err == nil {
+			// Count only active, non-disabled agents currently present in Inventory.
+			activeAgents := make(map[string]bool, len(regs))
+			if vm, _, merr := s.loadValidatedMesh(); merr == nil && vm != nil && vm.Inventory != nil {
+				for aid, entry := range vm.Inventory.Agents {
+					if entry.Disabled != nil && bool(*entry.Disabled) {
+						continue
+					}
+					activeAgents[aid] = true
+				}
+			} else {
+				for _, r := range regs {
+					activeAgents[r.AgentID] = true
+				}
+			}
+			s.agentsRegisteredGauge.Set(float64(len(activeAgents)))
+			if s.cluster != nil && s.cluster.IsLeader() {
+				s.rtMu.RLock()
+				now := time.Now().Unix()
+				var notCur int
+				for aid := range activeAgents {
+					rt, ok := s.agentRuntime[aid]
+					if !ok || !s.agentCurrent[aid] || rt.LastSeenVersionToken == "" || (now-rt.LastSeenUnix) > 120 {
+						notCur++
+					}
+				}
+				s.rtMu.RUnlock()
+				s.agentsNotCurrentGauge.Set(float64(notCur))
+			} else {
+				s.agentsNotCurrentGauge.Set(0)
+			}
+		}
 	}
 	reasons := s.health.SafeModeReasons()
 	for _, r := range []string{"hwm_violation", "recovery_pending"} {
@@ -855,14 +966,19 @@ func (s *Server) loadValidatedMesh() (*config.ValidatedMesh, store.MetaSnapshot,
 	return vm, meta, nil
 }
 
-func (s *Server) recordAgentPoll(agentID, versionToken string) {
+func (s *Server) recordAgentPoll(agentID, versionToken string, confirmedCurrent bool) {
+	now := time.Now().Unix()
 	s.rtMu.Lock()
 	s.agentRuntime[agentID] = store.AgentRuntimeRecord{
 		AgentID:              agentID,
 		LastSeenVersionToken: versionToken,
-		LastSeenUnix:         time.Now().Unix(),
+		LastSeenUnix:         now,
 	}
+	s.agentCurrent[agentID] = confirmedCurrent
 	s.rtMu.Unlock()
+	if s.agentLastFetchTsGaugeVec != nil {
+		s.agentLastFetchTsGaugeVec.WithLabelValues(agentID).Set(float64(now))
+	}
 }
 
 func (s *Server) snapshotAgentRuntime() map[string]store.AgentRuntimeRecord {
@@ -1032,7 +1148,7 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 	if err != nil {
 		return nil, err
 	}
-	s.recordAgentPoll(agentID, req.GetKnownVersionToken())
+	s.recordAgentPoll(agentID, req.GetKnownVersionToken(), req.GetKnownVersionToken() != "" && req.GetKnownVersionToken() == b.GetVersionToken())
 
 	if req.GetKnownVersionToken() != "" && req.GetKnownVersionToken() == b.GetVersionToken() && req.GetWaitSeconds() > 0 {
 		waitDur := time.Duration(req.GetWaitSeconds()) * time.Second
@@ -1074,7 +1190,7 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 						return nil, rerr
 					}
 					if nb.GetVersionToken() != req.GetKnownVersionToken() {
-						s.recordAgentPoll(agentID, nb.GetVersionToken())
+						s.recordAgentPoll(agentID, nb.GetVersionToken(), false)
 						return &v1.FetchConfigResponse{
 							Unchanged:    false,
 							VersionToken: nb.GetVersionToken(),
@@ -1095,7 +1211,7 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 	if req.GetKnownVersionToken() != "" && req.GetKnownVersionToken() == b.GetVersionToken() {
 		return &v1.FetchConfigResponse{Unchanged: true, VersionToken: b.GetVersionToken()}, nil
 	}
-	s.recordAgentPoll(agentID, b.GetVersionToken())
+	s.recordAgentPoll(agentID, b.GetVersionToken(), false)
 	return &v1.FetchConfigResponse{
 		Unchanged:    false,
 		VersionToken: b.GetVersionToken(),

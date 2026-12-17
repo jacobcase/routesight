@@ -33,13 +33,15 @@ const (
 	ProtoTCPAppPing = "tcp-app-ping"
 )
 
-// Metrics holds Prometheus listener counters matching dashboards/alerts/routesight.yaml.
+// Metrics holds Prometheus listener counters & gauges matching dashboards/alerts/routesight.yaml.
 type Metrics struct {
-	AuthFailures *prometheus.CounterVec
-	ReplayDrops  *prometheus.CounterVec
+	AuthFailures     *prometheus.CounterVec
+	ReplayDrops      *prometheus.CounterVec
+	RequestsReceived *prometheus.CounterVec
+	ReplayStateUtil  *prometheus.GaugeVec
 }
 
-// NewMetrics registers listener auth-failure and replay-drop counters on reg.
+// NewMetrics registers listener auth-failure, replay-drop, request-received, and replay-utilization metrics on reg.
 func NewMetrics(reg prometheus.Registerer) *Metrics {
 	m := &Metrics{
 		AuthFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -50,9 +52,17 @@ func NewMetrics(reg prometheus.Registerer) *Metrics {
 			Name: "routesight_listener_replay_drops_total",
 			Help: "Total listener replay/cap drops by listener.",
 		}, []string{"listener"}),
+		RequestsReceived: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "routesight_requests_received_total",
+			Help: "Total valid probe requests reflected by listener and protocol (for per-direction loss join).",
+		}, []string{"listener", "protocol"}),
+		ReplayStateUtil: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "routesight_replay_state_utilization_ratio",
+			Help: "Ratio of active anti-replay slab slots to total capacity per listener.",
+		}, []string{"listener"}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.AuthFailures, m.ReplayDrops)
+		reg.MustRegister(m.AuthFailures, m.ReplayDrops, m.RequestsReceived, m.ReplayStateUtil)
 	}
 	return m
 }
@@ -177,16 +187,18 @@ type ListenerStats struct {
 
 // UDPListener implements the Probe 2 (UDP two-way) reflector.
 type UDPListener struct {
-	spec        *v1.ListenerSpec
-	selfAgentID uint32
-	keys        *KeyRing
-	emitter     *events.Emitter
-	hmacSlab    *ReplaySlab
-	unauthLRU   *UnauthLRU
-	conn        *net.UDPConn
-	authFailCtr prometheus.Counter
-	replayCtr   prometheus.Counter
-	Stats       ListenerStats
+	spec            *v1.ListenerSpec
+	selfAgentID     uint32
+	keys            *KeyRing
+	emitter         *events.Emitter
+	hmacSlab        *ReplaySlab
+	unauthLRU       *UnauthLRU
+	conn            *net.UDPConn
+	authFailCtr     prometheus.Counter
+	replayCtr       prometheus.Counter
+	reqRecvCtr      prometheus.Counter
+	replayUtilGauge prometheus.Gauge
+	Stats           ListenerStats
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -239,9 +251,16 @@ func StartUDPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID
 	if len(m) > 0 && m[0] != nil {
 		l.authFailCtr = m[0].AuthFailures.WithLabelValues(spec.GetName())
 		l.replayCtr = m[0].ReplayDrops.WithLabelValues(spec.GetName())
+		l.reqRecvCtr = m[0].RequestsReceived.WithLabelValues(spec.GetName(), ProtoUDP)
+		if spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC {
+			l.replayUtilGauge = m[0].ReplayStateUtil.WithLabelValues(spec.GetName())
+		}
 	}
 	if spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC {
 		l.hmacSlab = NewReplaySlab(int(spec.GetReplayStateTotal()), int(spec.GetReplayStatePerSource()), defaultIdleExpiry)
+		if l.replayUtilGauge != nil {
+			go sweepReplayUtilLoop(ctx, l.hmacSlab, l.replayUtilGauge)
+		}
 	} else {
 		l.unauthLRU = NewUnauthLRU(defaultUnauthLRU)
 	}
@@ -308,6 +327,12 @@ func (l *UDPListener) serveLoop(ctx context.Context) {
 		}
 		if _, err := l.conn.WriteToUDPAddrPort(buf[:replyLen], raddr); err == nil {
 			l.Stats.PacketsReflected.Add(1)
+			if l.reqRecvCtr != nil {
+				l.reqRecvCtr.Inc()
+			}
+			if l.replayUtilGauge != nil && l.hmacSlab != nil {
+				l.replayUtilGauge.Set(l.hmacSlab.Utilization())
+			}
 		}
 	}
 }
@@ -319,10 +344,26 @@ func (l *UDPListener) incAuthFail() {
 	}
 }
 
+func sweepReplayUtilLoop(ctx context.Context, slab *ReplaySlab, g prometheus.Gauge) {
+	tk := time.NewTicker(30 * time.Second)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			g.Set(slab.SweepIdle(platform.BootTimeNow().Nanoseconds()))
+		}
+	}
+}
+
 func (l *UDPListener) incReplayDrop() {
 	l.Stats.ReplayDrops.Add(1)
 	if l.replayCtr != nil {
 		l.replayCtr.Inc()
+	}
+	if l.replayUtilGauge != nil && l.hmacSlab != nil {
+		l.replayUtilGauge.Set(l.hmacSlab.Utilization())
 	}
 }
 
@@ -401,22 +442,24 @@ func (l *UDPListener) emit(ctx context.Context, typ events.Type, src netip.Addr)
 // per-source CIDR caps, post-accept rate limiting, 30 s stall deadline, idle timeout,
 // and close-on-first-auth-fail.
 type TCPListener struct {
-	spec          *v1.ListenerSpec
-	selfAgentID   uint32
-	keys          *KeyRing
-	emitter       *events.Emitter
-	hmacSlab      *ReplaySlab
-	unauthLRU     *UnauthLRU
-	ln            net.Listener
-	connSem       chan struct{}
-	acceptLim     *rate.Limiter
-	idleTimeout   time.Duration
-	perSrcMaxConn int
-	srcConnMu     sync.Mutex
-	srcConns      map[[16]byte]int
-	authFailCtr   prometheus.Counter
-	replayCtr     prometheus.Counter
-	Stats         ListenerStats
+	spec            *v1.ListenerSpec
+	selfAgentID     uint32
+	keys            *KeyRing
+	emitter         *events.Emitter
+	hmacSlab        *ReplaySlab
+	unauthLRU       *UnauthLRU
+	ln              net.Listener
+	connSem         chan struct{}
+	acceptLim       *rate.Limiter
+	idleTimeout     time.Duration
+	perSrcMaxConn   int
+	srcConnMu       sync.Mutex
+	srcConns        map[[16]byte]int
+	authFailCtr     prometheus.Counter
+	replayCtr       prometheus.Counter
+	reqRecvCtr      prometheus.Counter
+	replayUtilGauge prometheus.Gauge
+	Stats           ListenerStats
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -466,9 +509,16 @@ func StartTCPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID
 	if len(m) > 0 && m[0] != nil {
 		l.authFailCtr = m[0].AuthFailures.WithLabelValues(spec.GetName())
 		l.replayCtr = m[0].ReplayDrops.WithLabelValues(spec.GetName())
+		l.reqRecvCtr = m[0].RequestsReceived.WithLabelValues(spec.GetName(), ProtoTCPAppPing)
+		if spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC {
+			l.replayUtilGauge = m[0].ReplayStateUtil.WithLabelValues(spec.GetName())
+		}
 	}
 	if spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC {
 		l.hmacSlab = NewReplaySlab(int(spec.GetReplayStateTotal()), int(spec.GetReplayStatePerSource()), defaultIdleExpiry)
+		if l.replayUtilGauge != nil {
+			go sweepReplayUtilLoop(ctx, l.hmacSlab, l.replayUtilGauge)
+		}
 	} else {
 		l.unauthLRU = NewUnauthLRU(defaultUnauthLRU)
 	}
@@ -642,6 +692,12 @@ func (l *TCPListener) handleConn(ctx context.Context, conn net.Conn, srcIP netip
 			return
 		}
 		l.Stats.PacketsReflected.Add(1)
+		if l.reqRecvCtr != nil {
+			l.reqRecvCtr.Inc()
+		}
+		if l.replayUtilGauge != nil && l.hmacSlab != nil {
+			l.replayUtilGauge.Set(l.hmacSlab.Utilization())
+		}
 		if ctx.Err() != nil {
 			return
 		}

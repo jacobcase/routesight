@@ -8,6 +8,7 @@ import (
 	"container/list"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,8 +47,10 @@ type replayShard struct {
 // global per-source (/32 IPv4, /48 IPv6) caps with monotonic idle GC (auth: hmac).
 type ReplaySlab struct {
 	shards     [numReplayShards]replayShard
+	totalCap   int
 	idleExpiry int64
 	perSrcCap  int
+	active     atomic.Int64
 
 	srcMu        sync.Mutex
 	globalSrcCnt map[[16]byte]int
@@ -69,6 +72,7 @@ func NewReplaySlab(totalCap, perSourceCap int, idleExpiry time.Duration) *Replay
 		perShard = 8
 	}
 	rs := &ReplaySlab{
+		totalCap:     perShard * numReplayShards,
 		idleExpiry:   idleExpiry.Nanoseconds(),
 		perSrcCap:    perSourceCap,
 		globalSrcCnt: make(map[[16]byte]int),
@@ -173,7 +177,38 @@ func (r *ReplaySlab) CheckAndAdvance(key ReplayKey, srcAddr netip.Addr, seq uint
 		occupied:   true,
 	}
 	sh.index[key] = slotIdx
+	r.active.Add(1)
 	return ReplayAccept
+}
+
+// Utilization returns the ratio of currently occupied replay slots to total capacity (0..1).
+func (r *ReplaySlab) Utilization() float64 {
+	if r == nil || r.totalCap <= 0 {
+		return 0
+	}
+	v := float64(r.active.Load()) / float64(r.totalCap)
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// SweepIdle evicts expired replay slots across all shards and returns the updated utilization ratio.
+func (r *ReplaySlab) SweepIdle(nowNs int64) float64 {
+	if r == nil {
+		return 0
+	}
+	cutoff := nowNs - r.idleExpiry
+	for i := range r.shards {
+		sh := &r.shards[i]
+		sh.mu.Lock()
+		r.gcShardLocked(sh, cutoff)
+		sh.mu.Unlock()
+	}
+	return r.Utilization()
 }
 
 func (r *ReplaySlab) gcShardLocked(sh *replayShard, cutoffNs int64) {
@@ -192,6 +227,7 @@ func (r *ReplaySlab) gcShardLocked(sh *replayShard, cutoffNs int64) {
 		r.srcMu.Unlock()
 		*sl = replaySlot{}
 		sh.free = append(sh.free, i)
+		r.active.Add(-1)
 	}
 }
 

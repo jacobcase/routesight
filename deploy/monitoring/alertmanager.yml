@@ -1,0 +1,61 @@
+# Reference Alertmanager configuration for RouteSight v1.
+#
+# Routes `severity: critical` alerts to on-call paging and `severity: warning`
+# alerts to ticketing/chat, groups alerts by [alertname, target, node] to avoid
+# mesh-wide floods while keeping distinct targets separate, and inhibits
+# downstream symptoms when a root-cause CP alert is already firing.
+#
+# Replace placeholder webhook/routing URLs before production deployment.
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: routesight-ticket
+  group_by: ["alertname", "target", "node"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - severity="critical"
+      receiver: routesight-page
+      group_wait: 15s
+      repeat_interval: 1h
+    - matchers:
+        - severity="warning"
+      receiver: routesight-ticket
+
+inhibit_rules:
+  # When the Control Plane has no Raft leader, suppress downstream agent CP-disconnect noise.
+  - source_matchers:
+      - alertname="RouteSightCPNoLeader"
+    target_matchers:
+      - alertname=~"RouteSightAgentDisconnectedFromCP|RouteSightCPAgentsNotCurrent"
+    equal: []
+
+  # Specific HWM anti-rollback alert supersedes generic safe-mode alert on the same node/reason.
+  - source_matchers:
+      - alertname="RouteSightCPHWMViolation"
+    target_matchers:
+      - alertname="RouteSightCPSafeMode"
+    equal: ["node", "reason"]
+
+  # Specific CP rebuild alert supersedes generic master-key load failure on the same node/reason.
+  - source_matchers:
+      - alertname="RouteSightCPRebuildRequired"
+    target_matchers:
+      - alertname="RouteSightMasterKeyLoadFailed"
+    equal: ["node", "reason"]
+
+receivers:
+  - name: routesight-page
+    # Replace with PagerDuty / Opsgenie / incident-response webhook in production.
+    webhook_configs:
+      - url: "http://127.0.0.1:9999/routesight-page"
+        send_resolved: true
+
+  - name: routesight-ticket
+    # Replace with Slack / ticketing webhook in production.
+    webhook_configs:
+      - url: "http://127.0.0.1:9999/routesight-ticket"
+        send_resolved: true

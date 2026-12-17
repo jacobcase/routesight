@@ -13,6 +13,7 @@ Brings up VictoriaMetrics, VictoriaLogs, and Grafana (plus an optional `vmauth-t
 | VictoriaLogs     | http://127.0.0.1:9428     | Event-log ingest + query (LogsQL)                     |
 | Grafana          | http://127.0.0.1:3000     | Default credentials: `admin` / `admin`                |
 | `vmauth-tls`     | https://127.0.0.1:8427    | Optional (`--profile tls`); TLS + bearer-token parity |
+| `alertmanager`   | http://127.0.0.1:9093     | Optional (`--profile alerts`); reference routing (`deploy/monitoring/alertmanager.yml`) |
 
 All ports bind to `127.0.0.1` only.
 
@@ -38,7 +39,11 @@ Then point daemons at `https://127.0.0.1:8427/api/v1/write` and `https://127.0.0
 
 Linux agents require host networking and `CAP_NET_RAW`; on macOS (Docker Desktop / OrbStack / Lima), run the monitoring stack here and run Linux agents in a Lima/Colima VM or Linux hosts.
 
-Grafana starts shortly after VM and VL launch and retries the data-source connection internally, so the dashboards are usable within ~15s. Both data sources (UIDs `routesight-vm` and `routesight-vl`) and all three RouteSight dashboards (`dashboards/*.json`, under the **RouteSight** folder) are pre-provisioned automatically — visit `http://localhost:3000/dashboards` to open them.
+Grafana starts shortly after VM and VL launch and retries the data-source connection internally, so the dashboards are usable within ~15s. Both data sources (UIDs `routesight-vm` and `routesight-vl`) and all four RouteSight dashboards (`dashboards/*.json`, under the **RouteSight** folder) are pre-provisioned automatically — visit `http://localhost:3000/dashboards` to open them.
+
+### Alertmanager Profile & `vmui` Deep Links
+
+Start the reference Alertmanager config (`deploy/monitoring/alertmanager.yml`) alongside the stack with `--profile alerts` (and switch `vmalert` from `--notifier.blackhole=true` to `--notifier.url=http://alertmanager:9093` when testing alert delivery). Every alert in `dashboards/alerts/routesight.yaml` and every dashboard header also includes direct deep links into VictoriaMetrics `vmui` (`http://127.0.0.1:8428/vmui`) and VictoriaLogs `vmui` (`http://127.0.0.1:9428/select/vmui`).
 
 ## live-smoke.sh (End-to-End Container Telemetry & Privilege Smoke Test)
 

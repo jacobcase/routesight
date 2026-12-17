@@ -14,6 +14,16 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 2. Resolve the underlying cause (`hwm_violation` or `recovery_pending`).
 3. Clear recovery safe mode via `routesight cp recovery-complete --reason "<ticket>"`.
 
+### <a id="cp-leader-flapping"></a>CP Leader Flapping (`RouteSightCPLeaderFlapping`)
+1. Inspect `routesight cp cluster status` across all 3 CP voters and check the **Control Plane & Fleet Rollout** dashboard (`Raft Election Term & Applied Index`).
+2. Check inter-CP latency/loss on `cluster_bind`, bbolt disk fsync latency, and NTP clock skew across CP nodes.
+3. Drill down in VictoriaMetrics `vmui`: `http://127.0.0.1:8428/vmui/#/?g0.expr=increase(routesight_cp_raft_leader_changes_total%5B1h%5D)&g0.range_input=3h`.
+
+### <a id="cp-agents-not-current"></a>CP Agents Not Current (`RouteSightCPAgentsNotCurrent`)
+1. Run `routesight inspect agents` to identify which agents have a missing or stale `last_seen_version_token`.
+2. Check the **Control Plane & Fleet Rollout** dashboard (`Agent Last Fetch Age`) and run `routesight agent status` on lagging hosts to inspect `last_cp_error`.
+3. Drill down in VictoriaMetrics `vmui`: `http://127.0.0.1:8428/vmui/#/?g0.expr=time()-max%20by%20(agent)(routesight_cp_agent_last_fetch_timestamp_seconds%20%3E%200)&g0.range_input=1h`.
+
 ### <a id="master-key-load"></a>Master Key Load Failure (`RouteSightMasterKeyLoadFailed`)
 1. Check permissions (`chmod 0600 /var/lib/routesight-cp/master.key`), ownership (`chown routesight-cp:routesight-cp`), and length (`wc -c` must be `32..1024`).
 2. Restart `routesight-cp.service` and confirm `routesight inspect status` shows `serving=true`.
@@ -58,6 +68,11 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 ### <a id="listener-replay-drops"></a>Listener Replay Drops (`RouteSightListenerReplayDrops`)
 1. Check for duplicate network packet delivery, replayed probe frames, or an agent that lost `sender.state` (`sender_state_reset` event).
 
+### <a id="listener-replay-state-high"></a>Listener Replay Slab Utilization High (`RouteSightListenerReplayStateHigh`)
+1. Inspect `routesight_replay_state_utilization_ratio` on the **Control Plane & Fleet Rollout** dashboard to see which `(agent, listener)` is approaching its slab ceiling.
+2. Check for unexpected source fan-in or raise `replay_state_total` / `replay_state_per_source` on the listener definition in `MeshConfig`.
+3. Drill down in VictoriaMetrics `vmui`: `http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_replay_state_utilization_ratio&g0.range_input=1h`.
+
 ### <a id="icmp-redirects-dropped"></a>ICMP Redirects Dropped (`RouteSightICMPRedirectsDropped`)
 1. RouteSight drops all ICMP Redirects in userspace. Ensure kernel `net.ipv4.conf.*.accept_redirects=0` and `net.ipv6.conf.*.accept_redirects=0` on Linux hosts.
 
@@ -65,10 +80,13 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 1. High burst of ICMP errors saturated a probe instance's demuxer queue. Check for routing loops or aggressive path sweeps.
 
 ### <a id="probe-high-loss"></a>Probe High Packet Loss (`RouteSightProbeHighPacketLoss`)
-1. Open the Fault Localization dashboard and inspect correlated `probe:path_trace` and `icmperr:error` events to localize the failing hop or peer.
+1. Open the **Fault Localization** dashboard: compare Rule 1 (`Source-Side Uplink Loss`), Rule 2 (`Destination-Side Downlink Loss`), `Top Degraded Pairs`, and `Per-Direction Packet Rate` to separate uplink, downlink, peer-pair, and asymmetric faults.
+2. Inspect correlated `probe:path_trace` / `probe:path_hop` events in VictoriaLogs (`http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22trigger_fire%22%2C%20%22probe%3Apath_trace%22%2C%20%22probe%3Apath_hop%22)`).
+3. Note: agents in planned restart grace (`routesight:restart_grace`) are masked automatically for 15 m after announced stop and 5 m after startup.
 
 ### <a id="probe-latency-degraded"></a>Probe Latency Degraded (`RouteSightProbeLatencyDegraded`)
-1. Compare forward vs. reverse OWD queueing delay and path traces to determine asymmetric congestion or route changes.
+1. Open the **Fault Localization** dashboard (`Rule 4: Probe 2 OWD Forward vs. Reverse & Jitter` and `Probe 3 TCP Connect, TLS Handshake & Retransmits`) to distinguish asymmetric queuing delay, TCP handshake/retransmit stalls, and path changes.
+2. Inspect `probe:pmtud_sweep` and `probe:owd_rebase` events in VictoriaLogs (`http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22probe%3Apmtud_sweep%22%2C%20%22probe%3Aowd_rebase%22)`).
 
 ### <a id="trigger-budget-exhausted"></a>Trigger Budget Exhausted (`RouteSightTriggerBudgetExhausted`)
 1. Cross-probe diagnostic trigger hit `max_per_hour` during persistent degradation; inspect the underlying source probe degradation and consider adjusting cooldown/budget.
@@ -78,6 +96,11 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 
 ### <a id="egress-denied-spike"></a>Egress Denied Spike (`RouteSightEgressDeniedSpike`)
 1. Run `routesight egress explain <ip>` to see which layer (`@link-local`, `@rfc1918`, explicit `deny`, or NAT64 embedded IPv4) blocked the resolved target address.
+
+## Alertmanager Routing & `vmui` Quick Triage Links
+
+- Reference Alertmanager routing (grouping by `[alertname, target, node]`, `critical` page vs. `warning` ticket receivers, and CP root-cause inhibition rules) ships in [`deploy/monitoring/alertmanager.yml`](../deploy/monitoring/alertmanager.yml).
+- Every alert in [`dashboards/alerts/routesight.yaml`](../dashboards/alerts/routesight.yaml) carries a `vmui_url` annotation (plus `vlui_url` for log-correlated alerts) for one-click drill-down in VictoriaMetrics `vmui` (`:8428/vmui`) and VictoriaLogs `select/vmui` (`:9428/select/vmui`). Replace `http://127.0.0.1:8428` / `http://127.0.0.1:9428` with your production `vmui` URLs via Alertmanager templates or sed during deploy.
 
 ## Host Metrics Cross-Join & GitOps CI Recipes
 

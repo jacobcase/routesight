@@ -6,9 +6,14 @@
   "timezone": "utc",
   "editable": true,
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "15s",
   "time": {"from": "now-1h", "to": "now"},
+  "links": [
+    {"title": "Open Trigger Fires in vmui", "type": "link", "url": "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_trigger_fires_total&g0.range_input=1h", "targetBlank": true},
+    {"title": "Open Trigger Events in VictoriaLogs", "type": "link", "url": "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22trigger_fire%22%2C%20%22trigger_budget_exhausted%22)", "targetBlank": true},
+    {"title": "RouteSight Dashboards", "type": "dashboards", "tags": ["routesight"], "asDropdown": true}
+  ],
   "templating": {
     "list": [
       {

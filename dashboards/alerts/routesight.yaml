@@ -2,6 +2,16 @@ groups:
   - name: routesight.recording
     interval: 30s
     rules:
+      - record: routesight:restart_grace
+        expr: |
+          clamp(
+            max by (agent, node) (
+              last_over_time(routesight_shutting_down[15m]) == 1
+              or
+              (time() - last_over_time(routesight_start_time_seconds[6m]) < 300)
+            ),
+            1, 1
+          )
       - record: routesight:probe_loss_ratio:5m
         expr: |
           (
@@ -14,6 +24,15 @@ groups:
       - record: routesight:probe_rtt_p95:5m
         expr: |
           histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_rtt_seconds_bucket[5m])))
+      - record: routesight:probe_owd_forward_p95:5m
+        expr: |
+          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_owd_forward_seconds_bucket[5m])))
+      - record: routesight:probe_owd_reverse_p95:5m
+        expr: |
+          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_owd_reverse_seconds_bucket[5m])))
+      - record: routesight:probe_jitter_p95:5m
+        expr: |
+          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_jitter_seconds_bucket[5m])))
 
   - name: routesight.cp.consensus
     rules:
@@ -24,13 +43,32 @@ groups:
         annotations:
           summary: "RouteSight Control Plane has no Raft leader"
           runbook: "docs/runbook.md#cp-no-leader"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_is_leader&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22routesight-cp%22%20AND%20stream%3A%3D%22audit%22"
       - alert: RouteSightCPSafeMode
         expr: routesight_cp_safe_mode == 1
         for: 1m
         labels: {severity: critical}
         annotations:
-          summary: "RouteSight Control Plane node {{ $labels.node }} is in safe mode"
+          summary: "RouteSight Control Plane node {{ $labels.node }} is in safe mode ({{ $labels.reason }})"
           runbook: "docs/runbook.md#cp-safe-mode"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_safe_mode&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22routesight-cp%22%20AND%20stream%3A%3D%22audit%22"
+      - alert: RouteSightCPLeaderFlapping
+        expr: max(increase(routesight_cp_raft_leader_changes_total[1h])) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: "Control Plane Raft leadership changed more than 3 times in 1h"
+          runbook: "docs/runbook.md#cp-leader-flapping"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=increase(routesight_cp_raft_leader_changes_total%5B1h%5D)&g0.range_input=3h"
+      - alert: RouteSightCPAgentsNotCurrent
+        expr: max(routesight_cp_agents_not_current) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value }} registered agent(s) are not current with the active CP bundle"
+          runbook: "docs/runbook.md#cp-agents-not-current"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_agents_not_current&g0.range_input=1h"
 
   - name: routesight.cp.security
     rules:
@@ -40,18 +78,22 @@ groups:
         annotations:
           summary: "Control Plane master key load failure ({{ $labels.reason }})"
           runbook: "docs/runbook.md#master-key-load"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_master_key_load_failures_total&g0.range_input=1h"
       - alert: RouteSightCPRebuildRequired
         expr: increase(routesight_master_key_load_failures_total{reason="key_mismatch"}[5m]) > 0
         labels: {severity: critical}
         annotations:
           summary: "Master key mismatch against state.db; CP rebuild required"
           runbook: "docs/runbook.md#cp-rebuild"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_master_key_load_failures_total%7Breason%3D%22key_mismatch%22%7D&g0.range_input=1h"
       - alert: RouteSightAuditWriteErrors
         expr: increase(routesight_audit_write_errors_total[5m]) > 0
         labels: {severity: critical}
         annotations:
           summary: "Control Plane audit log write failures on {{ $labels.node }}"
           runbook: "docs/runbook.md#audit-write-errors"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_audit_write_errors_total%5B5m%5D)&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22routesight-cp%22%20AND%20stream%3A%3D%22audit%22"
       - alert: RouteSightAuthzDeniedSpike
         expr: sum by (node) (rate(routesight_cp_authz_denied_total[5m])) > 5
         for: 2m
@@ -59,6 +101,8 @@ groups:
         annotations:
           summary: "Elevated Control Plane authorization denials on {{ $labels.node }}"
           runbook: "docs/runbook.md#authz-denied-spike"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=sum%20by%20(node%2C%20reason)%20(rate(routesight_cp_authz_denied_total%5B5m%5D))&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22routesight-cp%22%20AND%20stream%3A%3D%22audit%22%20AND%20allowed%3Afalse"
 
   - name: routesight.cp.storage
     rules:
@@ -68,6 +112,7 @@ groups:
         annotations:
           summary: "Anti-rollback high-water mark violation on {{ $labels.node }}"
           runbook: "docs/runbook.md#hwm-violation"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_safe_mode%7Breason%3D%22hwm_violation%22%7D&g0.range_input=1h"
 
   - name: routesight.cp.certs
     rules:
@@ -78,16 +123,18 @@ groups:
         annotations:
           summary: "TLS certificate expires in under 7 days"
           runbook: "docs/runbook.md#cert-expiring"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=((routesight_tls_cert_not_after_seconds%20%3E%200)%20-%20time())%20%2F%2086400&g0.range_input=6h"
 
   - name: routesight.agent.delivery
     rules:
       - alert: RouteSightAgentDisconnectedFromCP
-        expr: routesight_agent_cp_connected == 0 unless (last_over_time(routesight_shutting_down[15m]) == 1)
+        expr: routesight_agent_cp_connected == 0 unless on(agent) max by (agent) (routesight:restart_grace{agent!=""})
         for: 5m
         labels: {severity: warning}
         annotations:
           summary: "Agent {{ $labels.agent }} disconnected from Control Plane"
           runbook: "docs/runbook.md#agent-cp-disconnected"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_agent_cp_connected&g0.range_input=1h"
       - alert: RouteSightAgentUsingCachedBundle
         expr: routesight_agent_using_cached_bundle == 1
         for: 15m
@@ -95,22 +142,25 @@ groups:
         annotations:
           summary: "Agent {{ $labels.agent }} running on cached bundle"
           runbook: "docs/runbook.md#agent-cached-bundle"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_agent_using_cached_bundle&g0.range_input=1h"
 
   - name: routesight.agent.telemetry
     rules:
       - alert: RouteSightMetricsPushFailing
-        expr: sum by (agent) (rate(routesight_metrics_push_failures_total[5m])) > 0
+        expr: sum by (agent, node) (rate(routesight_metrics_push_failures_total[5m])) > 0
         for: 5m
         labels: {severity: warning}
         annotations:
-          summary: "Metrics remote-write failing on {{ $labels.agent }}"
+          summary: "Metrics remote-write failing on {{ $labels.agent }}{{ $labels.node }}"
           runbook: "docs/runbook.md#metrics-push-failing"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=sum%20by%20(agent%2C%20node)%20(rate(routesight_metrics_push_failures_total%5B5m%5D))&g0.range_input=1h"
       - alert: RouteSightMetricsPushDropping
         expr: increase(routesight_metrics_push_dropped_total[5m]) > 0
         labels: {severity: critical}
         annotations:
-          summary: "Metrics remote-write ring buffer dropping blobs on {{ $labels.agent }}"
+          summary: "Metrics remote-write ring buffer dropping blobs on {{ $labels.agent }}{{ $labels.node }}"
           runbook: "docs/runbook.md#metrics-push-dropping"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_metrics_push_dropped_total%5B5m%5D)&g0.range_input=1h"
 
   - name: routesight.agent.listeners
     rules:
@@ -121,6 +171,8 @@ groups:
         annotations:
           summary: "Wire-HMAC auth failures on listener {{ $labels.listener }}"
           runbook: "docs/runbook.md#listener-auth-failures"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=sum%20by%20(agent%2C%20listener)%20(rate(routesight_listener_auth_failures_total%5B5m%5D))&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3A%3D%22listener%3Aauth_fail%22"
       - alert: RouteSightListenerReplayDrops
         expr: sum by (agent, listener) (rate(routesight_listener_replay_drops_total[5m])) > 1
         for: 2m
@@ -128,6 +180,15 @@ groups:
         annotations:
           summary: "Replay slab dropping duplicate/capped frames on {{ $labels.listener }}"
           runbook: "docs/runbook.md#listener-replay-drops"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=sum%20by%20(agent%2C%20listener)%20(rate(routesight_listener_replay_drops_total%5B5m%5D))&g0.range_input=1h"
+      - alert: RouteSightListenerReplayStateHigh
+        expr: routesight_replay_state_utilization_ratio > 0.85
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Listener {{ $labels.listener }} on {{ $labels.agent }} replay slab utilization > 85%"
+          runbook: "docs/runbook.md#listener-replay-state-high"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_replay_state_utilization_ratio&g0.range_input=1h"
 
   - name: routesight.agent.network
     rules:
@@ -137,29 +198,41 @@ groups:
         annotations:
           summary: "ICMP Redirects received and dropped on {{ $labels.agent }}"
           runbook: "docs/runbook.md#icmp-redirects-dropped"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_icmperr_redirects_dropped_total%5B5m%5D)&g0.range_input=1h"
       - alert: RouteSightICMPErrQueueDrops
         expr: increase(routesight_icmperr_queue_drops_total[5m]) > 0
         labels: {severity: warning}
         annotations:
           summary: "ICMP error demuxer queue drops on {{ $labels.agent }}"
           runbook: "docs/runbook.md#icmperr-queue-drops"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_icmperr_queue_drops_total%5B5m%5D)&g0.range_input=1h"
 
   - name: routesight.agent.probes
     rules:
       - alert: RouteSightProbeHighPacketLoss
-        expr: routesight:probe_loss_ratio:5m > 0.05
+        expr: |
+          (routesight:probe_loss_ratio:5m > 0.05)
+          unless on(agent) max by (agent) (routesight:restart_grace{agent!=""})
+          unless on(target) label_replace(max by (agent) (routesight:restart_grace{agent!=""}), "target", "$1", "agent", "(.*)")
         for: 2m
         labels: {severity: critical}
         annotations:
           summary: "High packet loss (>5%) on {{ $labels.agent }} -> {{ $labels.target }} ({{ $labels.probe }})"
           runbook: "docs/runbook.md#probe-high-loss"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight%3Aprobe_loss_ratio%3A5m%20%3E%200.05&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22trigger_fire%22%2C%20%22probe%3Apath_trace%22%2C%20%22probe%3Apath_hop%22)"
       - alert: RouteSightProbeLatencyDegraded
-        expr: routesight:probe_rtt_p95:5m > 0.25
+        expr: |
+          (routesight:probe_rtt_p95:5m > 0.25)
+          unless on(agent) max by (agent) (routesight:restart_grace{agent!=""})
+          unless on(target) label_replace(max by (agent) (routesight:restart_grace{agent!=""}), "target", "$1", "agent", "(.*)")
         for: 5m
         labels: {severity: warning}
         annotations:
           summary: "Elevated p95 RTT (>250ms) on {{ $labels.agent }} -> {{ $labels.target }}"
           runbook: "docs/runbook.md#probe-latency-degraded"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight%3Aprobe_rtt_p95%3A5m%20%3E%200.25&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22probe%3Apmtud_sweep%22%2C%20%22probe%3Aowd_rebase%22)"
 
   - name: routesight.agent.triggers
     rules:
@@ -169,6 +242,8 @@ groups:
         annotations:
           summary: "Cross-probe trigger hourly budget exhausted on {{ $labels.agent }}"
           runbook: "docs/runbook.md#trigger-budget-exhausted"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=sum%20by%20(agent%2C%20trigger_id)%20(rate(routesight_trigger_budget_exhausted_total%5B5m%5D))&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3A%3D%22trigger_budget_exhausted%22"
 
   - name: routesight.agent.dns
     rules:
@@ -179,6 +254,7 @@ groups:
         annotations:
           summary: "Target DNS resolution failing on {{ $labels.agent }}"
           runbook: "docs/runbook.md#dns-unresolved"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_dns_unresolved_total%5B5m%5D)&g0.range_input=1h"
 
   - name: routesight.agent.egress
     rules:
@@ -188,3 +264,4 @@ groups:
         annotations:
           summary: "Egress policy denied live probe destination on {{ $labels.agent }}"
           runbook: "docs/runbook.md#egress-denied-spike"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_egress_denied_total%5B5m%5D)&g0.range_input=1h"

@@ -112,6 +112,19 @@ services:
       - victorialogs
     restart: unless-stopped
 
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    container_name: routesight-alertmanager
+    profiles: ["alerts"]
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ../monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/tmp/alertmanager"
+    restart: unless-stopped
+
 volumes:
   vm-data:
   vl-data:

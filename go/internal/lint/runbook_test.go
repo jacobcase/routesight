@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -307,11 +308,24 @@ func TestAlertCatalogRunbookThreeWayMatch(t *testing.T) {
 				if !strings.Contains(runbook, `id="`+anchor+`"`) {
 					t.Errorf("alert %s runbook anchor #%s missing from docs/runbook.md", r.Alert, anchor)
 				}
+				vmuiURL := r.Annotations["vmui_url"]
+				if !strings.Contains(vmuiURL, "/vmui/#/?") {
+					t.Errorf("alert %s missing valid vmui_url deep-link annotation (got %q)", r.Alert, vmuiURL)
+				} else if idx := strings.Index(vmuiURL, "?"); idx >= 0 {
+					q, qerr := url.ParseQuery(vmuiURL[idx+1:])
+					if qerr != nil {
+						t.Errorf("alert %s vmui_url invalid query: %v", r.Alert, qerr)
+					} else if expr := q.Get("g0.expr"); expr == "" {
+						t.Errorf("alert %s vmui_url missing g0.expr parameter", r.Alert)
+					} else {
+						validatePromQLExpr(t, "alert "+r.Alert+" vmui_url", expr, emitted, recorded)
+					}
+				}
 			}
 		}
 	}
-	if len(seenAlerts) < 20 {
-		t.Fatalf("expected >= 20 shipped alerts, found %d", len(seenAlerts))
+	if len(seenAlerts) < 24 {
+		t.Fatalf("expected >= 24 shipped alerts, found %d", len(seenAlerts))
 	}
 	for catAlert := range catalogAlerts {
 		if !seenAlerts[catAlert] {
@@ -319,10 +333,23 @@ func TestAlertCatalogRunbookThreeWayMatch(t *testing.T) {
 		}
 	}
 
+	// Verify reference Alertmanager config parses cleanly.
+	amRaw, err := os.ReadFile(filepath.Join(repoRoot, "deploy", "monitoring", "alertmanager.yml"))
+	if err != nil {
+		t.Fatalf("read deploy/monitoring/alertmanager.yml: %v", err)
+	}
+	var amDoc map[string]any
+	if err := yaml.Unmarshal(amRaw, &amDoc); err != nil {
+		t.Fatalf("parse deploy/monitoring/alertmanager.yml: %v", err)
+	}
+	if amDoc["route"] == nil || amDoc["receivers"] == nil {
+		t.Errorf("deploy/monitoring/alertmanager.yml must define route and receivers")
+	}
+
 	// Verify all Grafana dashboards in dashboards/*.json (two-way against CATALOG.md).
 	dashFiles, err := filepath.Glob(filepath.Join(repoRoot, "dashboards", "*.json"))
-	if err != nil || len(dashFiles) < 3 {
-		t.Fatalf("expected >= 3 dashboards in dashboards/*.json, got %v err=%v", dashFiles, err)
+	if err != nil || len(dashFiles) < 4 {
+		t.Fatalf("expected >= 4 dashboards in dashboards/*.json, got %v err=%v", dashFiles, err)
 	}
 	allowedDS := map[string]bool{"routesight-vm": true, "routesight-vl": true}
 	for _, df := range dashFiles {
@@ -342,6 +369,11 @@ func TestAlertCatalogRunbookThreeWayMatch(t *testing.T) {
 			t.Errorf("dashboard %s missing uid or title", base)
 		}
 		seenIDs := make(map[int]bool)
+		type rect struct {
+			title      string
+			x, y, w, h int
+		}
+		var rects []rect
 		for _, p := range dash.Panels {
 			if seenIDs[p.ID] {
 				t.Errorf("dashboard %s has duplicate panel id %d", base, p.ID)
@@ -350,6 +382,16 @@ func TestAlertCatalogRunbookThreeWayMatch(t *testing.T) {
 			if p.Type == "row" {
 				continue
 			}
+			if p.GridPos.W <= 0 || p.GridPos.H <= 0 || p.GridPos.X < 0 || p.GridPos.X+p.GridPos.W > 24 {
+				t.Errorf("dashboard %s panel %q invalid gridPos %+v", base, p.Title, p.GridPos)
+			}
+			cur := rect{p.Title, p.GridPos.X, p.GridPos.Y, p.GridPos.W, p.GridPos.H}
+			for _, prev := range rects {
+				if cur.x < prev.x+prev.w && cur.x+cur.w > prev.x && cur.y < prev.y+prev.h && cur.y+cur.h > prev.y {
+					t.Errorf("dashboard %s panels %q and %q overlap in gridPos", base, prev.title, cur.title)
+				}
+			}
+			rects = append(rects, cur)
 			if !allowedDS[p.Datasource.UID] {
 				t.Errorf("dashboard %s panel %q uses unprovisioned datasource uid %q", base, p.Title, p.Datasource.UID)
 			}

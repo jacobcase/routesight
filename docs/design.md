@@ -980,13 +980,15 @@ How `routesight agent` and `routesight serve` start and stop. The shipped units 
 
 ## Dashboards and alerts
 
-`dashboards/` holds:
+`dashboards/` and `deploy/monitoring/` hold:
 
-- `CATALOG.md` — the v1 catalog of panel names, recording rules and alert rules (one row each: metric, threshold, severity, runbook anchor).
-- `fault-localization.json` — `rule_1_source_uplink`, `rule_2_dest_downlink`, `rule_3_peer_pair`, `rule_4_asymmetric`, `rule_5_hop_level` (§Fault localization).
-- `mesh-overview.json` — `loss_heatmap`, `rtt_matrix`, `pair_classification`, `owd_offset_overlay`, `cp_unreachable_seconds`, `last_fetch_age`, `agents_not_current`, `replay_state_utilization`, `push_dropped_blobs`.
-- `chain-visibility.json` — `trigger_fan_out_timeline` (alert → `chain_id` pivot), `trigger_budget_exhausted`, `probe_handoff_dropped`, `events_suppressed_by_type`.
-- `alerts/<group>.yaml` — one rule group per concern: `lifecycle`, `registry`, `reachability`, `cp-health`, `psk-keyset`, `listener-defenses`, `agent-runtime`, `triggers`, `config`, `owd`, `apply-drift`, `audit`, `events`, `probe-runtime`.
+- `dashboards/CATALOG.md` — the v1 catalog of dashboard panel names, recording rules, and alert rules (one row each: group, alert, severity, runbook anchor), AST-verified 3-way against Go metric registrations, `dashboards/*.json`, `dashboards/alerts/*.yaml`, and `docs/runbook.md`.
+- `dashboards/mesh-overview.json` — fleet `(agent × target)` loss and RTT p95 matrices, time-series RTT/loss plots, probe throughput, push backpressure, CP leadership/safe-mode status, TLS cert days remaining, and agent connection/cached-bundle health.
+- `dashboards/fault-localization.json` — Rule 1 source-side uplink loss & send errors, Rule 2 destination-side downlink loss, Rule 3 degraded/slowest pair tables, Rule 4 Probe 2 forward/reverse OWD & jitter, Probe 3 TCP connect/TLS/retransmits, per-direction packet rates (`sent` vs. listener `requests_received` vs. `replies_received`), ICMP/listener/DNS/egress diagnostics, and Rule 5 VictoriaLogs path-trace/PMTUD events.
+- `dashboards/chain-visibility.json` — cross-probe trigger fire rates, hourly budget exhaustion, CP authz/audit errors, and VictoriaLogs trigger + CP audit trails.
+- `dashboards/cp-cluster.json` — dedicated Control Plane & Fleet Rollout dashboard covering Raft leader/voters/term/applied-index/leader-changes, registered vs. not-current agents, agent last-fetch/reconcile age, active PSK window, listener replay slab utilization, per-daemon TLS certificate expiry, safe mode/master-key health, and CP audit logs.
+- `dashboards/alerts/routesight.yaml` — recording rules (`routesight:restart_grace`, `routesight:probe_loss_ratio:5m`, `routesight:probe_rtt_p95:5m`, `routesight:probe_owd_forward_p95:5m`, `routesight:probe_owd_reverse_p95:5m`, `routesight:probe_jitter_p95:5m`) and alert groups covering CP consensus/security/storage/certs and Agent delivery/telemetry/listeners/network/probes/triggers/DNS/egress. Every alert carries `runbook` and VictoriaMetrics/VictoriaLogs `vmui` deep links (`vmui_url`, optional `vlui_url`); probe and CP-disconnect alerts mask planned restarts via `unless on(agent) routesight:restart_grace`.
+- `deploy/monitoring/alertmanager.yml` — reference Alertmanager routing (`group_by: [alertname, target, node]`, `critical` page vs. `warning` ticket receivers, and root-cause inhibition rules).
 
 Panel, recording-rule and alert-rule names are frozen at v1.0 like metric names: a rename requires a decision-log entry and coordinated `dashboards/<file>.json`, `dashboards/alerts/<group>.yaml` and `docs/runbook.md` updates in the same PR. Every operator-actionable failure mode with a named metric MUST have a `CATALOG.md` row and a runbook section keyed by alert name.
 

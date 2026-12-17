@@ -1,14 +1,19 @@
 {
   "uid": "routesight-mesh-overview",
   "title": "RouteSight — Mesh Overview",
-  "description": "Fleet-wide active probe RTT, packet loss, control-plane consensus health, certificate expiry, and telemetry push backpressure.",
+  "description": "Fleet-wide active probe RTT, packet loss matrices, control-plane consensus health, certificate expiry, and telemetry push backpressure.",
   "tags": ["routesight", "mesh", "overview"],
   "timezone": "utc",
   "editable": true,
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "15s",
   "time": {"from": "now-1h", "to": "now"},
+  "links": [
+    {"title": "Open in VictoriaMetrics vmui", "type": "link", "url": "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight%3Aprobe_loss_ratio%3A5m&g0.range_input=1h", "targetBlank": true},
+    {"title": "Open in VictoriaLogs vmui", "type": "link", "url": "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22", "targetBlank": true},
+    {"title": "RouteSight Dashboards", "type": "dashboards", "tags": ["routesight"], "asDropdown": true}
+  ],
   "templating": {
     "list": [
       {
@@ -48,11 +53,79 @@
   },
   "panels": [
     {
+      "id": 9,
+      "type": "table",
+      "title": "Fleet Pair Loss Matrix (5m)",
+      "description": "Source (agent) x Destination (target) max 5m loss ratio matrix across selected probes.",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "-",
+          "custom": {"cellOptions": {"type": "color-background"}},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 0.01},
+              {"color": "red", "value": 0.05}
+            ]
+          }
+        }
+      },
+      "transformations": [
+        {"id": "groupingToMatrix", "options": {"columnField": "target", "rowField": "agent", "valueField": "Value"}}
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (agent, target) (routesight:probe_loss_ratio:5m{agent=~\"$agent\", target=~\"$target\", probe=~\"$probe\"})",
+          "instant": true,
+          "format": "table"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Fleet Pair RTT p95 Matrix (5m)",
+      "description": "Source (agent) x Destination (target) max 5m p95 RTT matrix across selected probes.",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "-",
+          "custom": {"cellOptions": {"type": "color-background"}},
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 0.1},
+              {"color": "red", "value": 0.25}
+            ]
+          }
+        }
+      },
+      "transformations": [
+        {"id": "groupingToMatrix", "options": {"columnField": "target", "rowField": "agent", "valueField": "Value"}}
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (agent, target) (routesight:probe_rtt_p95:5m{agent=~\"$agent\", target=~\"$target\", probe=~\"$probe\"})",
+          "instant": true,
+          "format": "table"
+        }
+      ]
+    },
+    {
       "id": 1,
       "type": "timeseries",
       "title": "Fleet Probe RTT p95 (seconds)",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
       "fieldConfig": {
         "defaults": {
           "unit": "s",
@@ -84,7 +157,7 @@
       "type": "timeseries",
       "title": "Fleet Probe Loss Ratio (5m)",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
@@ -118,10 +191,8 @@
       "type": "stat",
       "title": "Active Probe Samples / sec",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 0, "y": 8, "w": 6, "h": 5},
-      "fieldConfig": {
-        "defaults": {"unit": "reqps", "decimals": 1}
-      },
+      "gridPos": {"x": 0, "y": 16, "w": 6, "h": 5},
+      "fieldConfig": {"defaults": {"unit": "reqps", "decimals": 1}},
       "options": {"colorMode": "value", "graphMode": "area"},
       "targets": [
         {
@@ -135,7 +206,7 @@
       "type": "stat",
       "title": "Metrics Push Buffered Blobs",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 6, "y": 8, "w": 6, "h": 5},
+      "gridPos": {"x": 6, "y": 16, "w": 6, "h": 5},
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -150,19 +221,14 @@
         }
       },
       "options": {"colorMode": "value", "graphMode": "area"},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(routesight_metrics_push_buffered_blobs)"
-        }
-      ]
+      "targets": [{"refId": "A", "expr": "sum(routesight_metrics_push_buffered_blobs)"}]
     },
     {
       "id": 5,
       "type": "stat",
       "title": "Control Plane Leadership & Safe Mode",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 12, "y": 8, "w": 6, "h": 5},
+      "gridPos": {"x": 12, "y": 16, "w": 6, "h": 5},
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -194,16 +260,8 @@
       },
       "options": {"colorMode": "background", "graphMode": "none"},
       "targets": [
-        {
-          "refId": "A",
-          "expr": "max(routesight_cp_is_leader)",
-          "legendFormat": "Raft Leader Elected"
-        },
-        {
-          "refId": "B",
-          "expr": "sum(routesight_cp_safe_mode)",
-          "legendFormat": "Nodes in Safe Mode"
-        }
+        {"refId": "A", "expr": "max(routesight_cp_is_leader)", "legendFormat": "Raft Leader Elected"},
+        {"refId": "B", "expr": "sum(routesight_cp_safe_mode)", "legendFormat": "Nodes in Safe Mode"}
       ]
     },
     {
@@ -211,7 +269,7 @@
       "type": "stat",
       "title": "TLS Certificate Days Remaining",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 18, "y": 8, "w": 6, "h": 5},
+      "gridPos": {"x": 18, "y": 16, "w": 6, "h": 5},
       "fieldConfig": {
         "defaults": {
           "unit": "d",
@@ -227,32 +285,19 @@
         }
       },
       "options": {"colorMode": "value", "graphMode": "none"},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "min((routesight_tls_cert_not_after_seconds > 0) - time()) / 86400"
-        }
-      ]
+      "targets": [{"refId": "A", "expr": "min((routesight_tls_cert_not_after_seconds > 0) - time()) / 86400"}]
     },
     {
       "id": 7,
       "type": "timeseries",
       "title": "Connected Agents & Cached Bundle Fallback",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 0, "y": 13, "w": 12, "h": 7},
+      "gridPos": {"x": 0, "y": 21, "w": 12, "h": 7},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
       "targets": [
-        {
-          "refId": "A",
-          "expr": "sum(routesight_agent_cp_connected)",
-          "legendFormat": "Agents Connected to CP"
-        },
-        {
-          "refId": "B",
-          "expr": "sum(routesight_agent_using_cached_bundle)",
-          "legendFormat": "Agents Using Cached Bundle"
-        }
+        {"refId": "A", "expr": "sum(routesight_agent_cp_connected)", "legendFormat": "Agents Connected to CP"},
+        {"refId": "B", "expr": "sum(routesight_agent_using_cached_bundle)", "legendFormat": "Agents Using Cached Bundle"}
       ]
     },
     {
@@ -260,20 +305,12 @@
       "type": "timeseries",
       "title": "Metrics Push Failures & Ring Drops",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 12, "y": 13, "w": 12, "h": 7},
+      "gridPos": {"x": 12, "y": 21, "w": 12, "h": 7},
       "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
       "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (agent, node) (rate(routesight_metrics_push_failures_total[5m]))",
-          "legendFormat": "push failures {{agent}}{{node}}"
-        },
-        {
-          "refId": "B",
-          "expr": "sum by (agent, node) (rate(routesight_metrics_push_dropped_total[5m]))",
-          "legendFormat": "ring drops {{agent}}{{node}}"
-        }
+        {"refId": "A", "expr": "sum by (agent, node) (rate(routesight_metrics_push_failures_total[5m]))", "legendFormat": "push failures {{agent}}{{node}}"},
+        {"refId": "B", "expr": "sum by (agent, node) (rate(routesight_metrics_push_dropped_total[5m]))", "legendFormat": "ring drops {{agent}}{{node}}"}
       ]
     }
   ]
