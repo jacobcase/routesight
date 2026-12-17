@@ -59,19 +59,23 @@ func TestOWDTrackerRebaseAndIPDV(t *testing.T) {
 func TestProbe2InMemoryHMACReflectRoundTrip(t *testing.T) {
 	mk, _ := crypto.NewMasterKey(make([]byte, 32))
 	psk, _ := crypto.GenerateRandomBytes(crypto.PSKSize)
-	pairKey, err := crypto.DerivePairKey(mk, psk, crypto.ProtocolUDP, crypto.DirectionRequest, 1, 2, 1, 1)
+	reqKey, err := crypto.DerivePairKey(mk, psk, crypto.ProtocolUDP, crypto.DirectionRequest, 1, 2, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repKey, err := crypto.DerivePairKey(mk, psk, crypto.ProtocolUDP, crypto.DirectionReply, 1, 2, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	kr := listeners.NewKeyRing([]*v1.KeyEntry{
-		{KeyId: 1, SenderAgentId: 1, PeerAgentId: 2, PairKey: pairKey[:], Primary: true},
+		{KeyId: 1, SenderAgentId: 1, PeerAgentId: 2, Protocol: listeners.ProtoUDP, PairKey: reqKey[:], ReplyPairKey: repKey[:], Primary: true},
 	})
 	proc := listeners.NewUDPProcessor(&v1.ListenerSpec{
 		Name: "udp_main",
 		Auth: v1.AuthMode_AUTH_MODE_HMAC,
 	}, 2, kr, nil)
 
-	_, signer, ok := kr.PrimaryFor(1, 2)
+	_, reqSigner, repSigner, ok := kr.PrimaryFor(listeners.ProtoUDP, 1, 2)
 	if !ok {
 		t.Fatal("missing primary signer")
 	}
@@ -85,7 +89,7 @@ func TestProbe2InMemoryHMACReflectRoundTrip(t *testing.T) {
 		TimestampNS:   123456,
 		SenderAgentID: 1,
 		TargetAgentID: 2,
-	}, len(pkt), signer)
+	}, len(pkt), reqSigner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,8 +99,12 @@ func TestProbe2InMemoryHMACReflectRoundTrip(t *testing.T) {
 		t.Fatalf("expected valid HMAC reflection, ok=%v len=%d", ok, replyLen)
 	}
 	rep, err := wire.DecodeProbe2(pkt[:replyLen], true)
-	if err != nil || rep.SenderAgentID != 2 || !signer.Verify16(wire.Probe2MACInput(pkt[:replyLen]), rep.HMACTag) {
+	if err != nil || rep.SenderAgentID != 2 || !repSigner.Verify16(wire.Probe2MACInput(pkt[:replyLen]), rep.HMACTag) {
 		t.Fatalf("reply verify failed: rep=%+v err=%v", rep, err)
+	}
+	// Request key must NOT verify reply (directional separation prevents reflection forgery).
+	if reqSigner.Verify16(wire.Probe2MACInput(pkt[:replyLen]), rep.HMACTag) {
+		t.Fatal("request-direction key must not verify reply MAC")
 	}
 	// Replay of identical packet (re-encoded with seq=42) must be dropped.
 	_, _ = wire.EncodeProbe2(pkt, wire.Probe2Frame{
@@ -106,7 +114,7 @@ func TestProbe2InMemoryHMACReflectRoundTrip(t *testing.T) {
 		TimestampNS:   123456,
 		SenderAgentID: 1,
 		TargetAgentID: 2,
-	}, len(pkt), signer)
+	}, len(pkt), reqSigner)
 	if _, ok := proc.ProcessPacket(context.Background(), pkt[:n], netip.MustParseAddr("192.0.2.1")); ok {
 		t.Fatal("replayed seq=42 must be dropped")
 	}

@@ -213,7 +213,7 @@ test_sets:
 
 	// 5. Query live AgentAdmin via CLI `routesight agent status`.
 	out, errOut, code = execCLI("--agent-socket", agSock, "agent", "status", "--json")
-	if code != 0 || !strings.Contains(out, `"agent_id": "edge-1"`) {
+	if code != 0 || !strings.Contains(out, `"agent_id":"edge-1"`) {
 		t.Fatalf("cli agent status failed: code=%d out=%q err=%q", code, out, errOut)
 	}
 

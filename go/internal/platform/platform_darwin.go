@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -96,13 +97,17 @@ func ApplySocketOpts(raw syscall.RawConn, opts SocketOpts) (clampedBuf bool, err
 			if opts.DontFragment {
 				df = 1
 			}
-			_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, df)
+			if err := unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, df); err != nil && opts.DontFragment {
+				ctrlErr = err
+			}
 			_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_TCLASS, int(opts.DSCP)<<2)
 			if opts.RecvPktInfo {
 				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1)
 			}
 			if opts.TTL > 0 {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_TTL, opts.TTL)
+				if err := unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, opts.TTL); err != nil {
+					ctrlErr = err
+				}
 			}
 			if opts.RecvTTL {
 				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_RECVHOPLIMIT, 1)
@@ -137,22 +142,23 @@ func ApplySocketOpts(raw syscall.RawConn, opts SocketOpts) (clampedBuf bool, err
 	return clampedBuf, ctrlErr
 }
 
-// SetICMPFilter installs ICMP6_FILTER on macOS IPv6 raw sockets (IPv4 has no kernel filter on macOS).
+// SetICMPFilter installs ICMP6_FILTER on macOS IPv6 raw sockets (RFC 3542 polarity: 1=pass, 0=block).
 func SetICMPFilter(raw syscall.RawConn, ipv6 bool) error {
 	if !ipv6 {
 		return nil
 	}
-	return raw.Control(func(fd uintptr) {
+	var ctrlErr error
+	if err := raw.Control(func(fd uintptr) {
 		var f unix.ICMPv6Filter
-		// Block all, then pass Types 1, 2, 3, 4, 129, 137.
-		for i := range f.Filt {
-			f.Filt[i] = 0xffffffff
-		}
+		// Zero-initialized blocks all; set bits to pass Types 1, 2, 3, 4, 129, 137.
 		for _, typ := range []uint8{1, 2, 3, 4, 129, 137} {
-			f.Filt[typ>>5] &^= 1 << (typ & 31)
+			f.Filt[typ>>5] |= 1 << (typ & 31)
 		}
-		_ = unix.SetsockoptICMPv6Filter(int(fd), unix.IPPROTO_ICMPV6, unix.ICMP6_FILTER, &f)
-	})
+		ctrlErr = unix.SetsockoptICMPv6Filter(int(fd), unix.IPPROTO_ICMPV6, unix.ICMP6_FILTER, &f)
+	}); err != nil {
+		return err
+	}
+	return ctrlErr
 }
 
 // SetTCPUserTimeout is a no-op on macOS (returns false to signal warning).
@@ -197,12 +203,16 @@ type darwinFallbackResolver struct {
 	r *net.Resolver
 }
 
-func (d *darwinFallbackResolver) Query(ctx context.Context, name string, ipv6 bool, _ DNSQueryOpts) (DNSResult, error) {
+func (d *darwinFallbackResolver) Query(ctx context.Context, name string, ipv6 bool, opts DNSQueryOpts) (DNSResult, error) {
 	network := "ip4"
 	if ipv6 {
 		network = "ip6"
 	}
-	ips, err := d.r.LookupIP(ctx, network, name)
+	qname := name
+	if opts.DisableSearch && !strings.HasSuffix(qname, ".") {
+		qname += "."
+	}
+	ips, err := d.r.LookupIP(ctx, network, qname)
 	if err != nil {
 		var dnsErr *net.DNSError
 		if ok := errorAs(err, &dnsErr); ok && dnsErr.IsNotFound {
@@ -213,7 +223,10 @@ func (d *darwinFallbackResolver) Query(ctx context.Context, name string, ipv6 bo
 	out := make([]netip.Addr, 0, len(ips))
 	for _, ip := range ips {
 		if a, ok := netip.AddrFromSlice(ip); ok {
-			out = append(out, a.Unmap().WithZone(""))
+			a = a.Unmap().WithZone("")
+			if (ipv6 && a.Is6()) || (!ipv6 && a.Is4()) {
+				out = append(out, a)
+			}
 		}
 	}
 	if len(out) == 0 {

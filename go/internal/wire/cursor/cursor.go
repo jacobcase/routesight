@@ -77,7 +77,7 @@ func (r *Reader) ReadUint64() (uint64, error) {
 
 // ReadBytes returns a zero-copy subslice of n bytes.
 func (r *Reader) ReadBytes(n int) ([]byte, error) {
-	if n < 0 || r.off+n > len(r.b) {
+	if n < 0 || n > len(r.b)-r.off {
 		return nil, ErrShortBuffer
 	}
 	out := r.b[r.off : r.off+n]
@@ -154,7 +154,7 @@ func (w *Writer) WriteUint64(v uint64) error {
 
 // WriteBytes copies src into the buffer.
 func (w *Writer) WriteBytes(src []byte) error {
-	if w.off+len(src) > len(w.b) {
+	if len(src) > len(w.b)-w.off {
 		return ErrShortBuffer
 	}
 	copy(w.b[w.off:w.off+len(src)], src)

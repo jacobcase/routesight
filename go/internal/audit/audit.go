@@ -6,6 +6,7 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,8 +15,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jacobcase/routesight/go/internal/audit/canonical"
@@ -74,21 +77,27 @@ type coalesceKey struct {
 type coalesceEntry struct {
 	firstSeen time.Time
 	count     uint64
+	sample    Record
 }
 
 // Logger writes fsynced, monotonically sequenced audit records via group commit.
 type Logger struct {
 	cfg Config
 
-	mu          sync.Mutex
+	writeMu     sync.Mutex
 	seq         uint64
 	activePath  string
 	historyPath string
 	f           *os.File
 	size        int64
 	maxBytes    int64
-	closed      bool
 
+	closeMu   sync.RWMutex
+	closed    bool
+	closeOnce sync.Once
+	closeErr  error
+
+	coalMu    sync.Mutex
 	denyCoal  map[coalesceKey]*coalesceEntry
 	allowCoal map[coalesceKey]*coalesceEntry
 
@@ -96,8 +105,8 @@ type Logger struct {
 	done chan struct{}
 }
 
-// Open initializes or recovers the CP audit log directory, scanning the tail
-// of audit.jsonl to continue the monotonic sequence counter.
+// Open initializes or recovers the CP audit log directory, scanning rotated
+// backups, audit.jsonl, and audit.history to continue the monotonic sequence counter.
 func Open(cfg Config) (*Logger, error) {
 	if cfg.Dir == "" {
 		return nil, errors.New("audit dir is required")
@@ -116,11 +125,12 @@ func Open(cfg Config) (*Logger, error) {
 	}
 
 	activePath := filepath.Join(cfg.Dir, activeFileName)
-	lastSeq, err := scanLastSeq(activePath)
+	historyPath := filepath.Join(cfg.Dir, historyFileName)
+	lastSeq, err := recoverLastSeq(cfg.Dir, historyPath)
 	if err != nil {
 		return nil, fmt.Errorf("audit recovery scan: %w", err)
 	}
-	f, err := os.OpenFile(activePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(activePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +145,7 @@ func Open(cfg Config) (*Logger, error) {
 		cfg:         cfg,
 		seq:         lastSeq,
 		activePath:  activePath,
-		historyPath: filepath.Join(cfg.Dir, historyFileName),
+		historyPath: historyPath,
 		f:           f,
 		size:        st.Size(),
 		maxBytes:    int64(cfg.MaxSizeMB) * 1024 * 1024,
@@ -165,15 +175,20 @@ func (l *Logger) LogAccess(ctx context.Context, rec Record) error {
 	now := time.Now().UTC()
 	key := coalesceKey{rpc: rec.RPC, principal: rec.Principal, outcome: rec.Outcome}
 
-	l.mu.Lock()
+	l.coalMu.Lock()
 	tbl := l.denyCoal
 	if rec.Allowed {
 		tbl = l.allowCoal
 	}
 	ent, exists := tbl[key]
+	if !exists && len(tbl) >= MaxCoalescerKeys {
+		// Fall back to a bounded overflow key rather than silently discarding counts.
+		key = coalesceKey{rpc: "<overflow>", principal: "<overflow>", outcome: rec.Outcome}
+		ent, exists = tbl[key]
+	}
 	if exists && now.Sub(ent.firstSeen) < l.cfg.CoalesceWindow {
 		ent.count++
-		l.mu.Unlock()
+		l.coalMu.Unlock()
 		return nil
 	}
 	var prior uint64
@@ -181,40 +196,28 @@ func (l *Logger) LogAccess(ctx context.Context, rec Record) error {
 		prior = ent.count
 		ent.firstSeen = now
 		ent.count = 0
+		ent.sample = rec
 	} else {
-		if len(tbl) >= MaxCoalescerKeys {
-			// Evict oldest key in this isolated table only.
-			evictOldest(tbl)
-		}
-		tbl[key] = &coalesceEntry{firstSeen: now}
+		tbl[key] = &coalesceEntry{firstSeen: now, sample: rec}
 	}
-	l.mu.Unlock()
+	l.coalMu.Unlock()
 
 	rec.CoalescedCount = prior
 	return l.enqueueSync(ctx, rec)
 }
 
-func evictOldest(tbl map[coalesceKey]*coalesceEntry) {
-	var oldestKey coalesceKey
-	var oldestTime time.Time
-	first := true
-	for k, v := range tbl {
-		if first || v.firstSeen.Before(oldestTime) {
-			oldestKey = k
-			oldestTime = v.firstSeen
-			first = false
-		}
-	}
-	if !first {
-		delete(tbl, oldestKey)
-	}
-}
-
 func (l *Logger) enqueueSync(ctx context.Context, rec Record) error {
 	req := writeReq{rec: rec, done: make(chan error, 1)}
+	l.closeMu.RLock()
+	if l.closed {
+		l.closeMu.RUnlock()
+		return os.ErrClosed
+	}
 	select {
 	case l.ch <- req:
+		l.closeMu.RUnlock()
 	case <-ctx.Done():
+		l.closeMu.RUnlock()
 		return ctx.Err()
 	}
 	select {
@@ -261,24 +264,28 @@ func (l *Logger) groupCommitLoop() {
 }
 
 func (l *Logger) flushBatch(batch []writeReq) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed || l.f == nil {
+	l.writeMu.Lock()
+	defer l.writeMu.Unlock()
+	if l.f == nil {
 		return os.ErrClosed
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	var totalBytes int64
+	var buf bytes.Buffer
+	nextSeq := l.seq
 	for i := range batch {
-		l.seq++
+		nextSeq++
 		rec := batch[i].rec
-		rec.Seq = l.seq
+		rec.Seq = nextSeq
 		if rec.Time == "" {
 			rec.Time = now
 		}
 		rec.Service = "routesight-cp"
 		rec.Stream = "audit"
 		rec.Node = l.cfg.NodeID
+		if len(rec.Diff) > 0 {
+			rec.Diff = canonical.RedactDiff(rec.Diff)
+		}
 		if rec.Msg == "" {
 			rec.Msg = fmt.Sprintf("%s %s (%s)", rec.RPC, rec.Outcome, rec.Principal)
 		}
@@ -286,17 +293,26 @@ func (l *Logger) flushBatch(batch []writeReq) error {
 		if err != nil {
 			return err
 		}
-		line = append(line, '\n')
-		n, err := l.f.Write(line)
-		totalBytes += int64(n)
-		if err != nil {
-			return err
-		}
+		buf.Write(line)
+		buf.WriteByte('\n')
 	}
-	if err := l.f.Sync(); err != nil {
+
+	startSize := l.size
+	payload := buf.Bytes()
+	n, err := l.f.Write(payload)
+	if err != nil || n != len(payload) {
+		_ = l.f.Truncate(startSize)
+		if err == nil {
+			return io.ErrShortWrite
+		}
 		return err
 	}
-	l.size += totalBytes
+	if err := l.f.Sync(); err != nil {
+		_ = l.f.Truncate(startSize)
+		return err
+	}
+	l.seq = nextSeq
+	l.size += int64(n)
 	if l.size >= l.maxBytes {
 		return l.rotateLocked()
 	}
@@ -320,11 +336,15 @@ func (l *Logger) rotateLocked() error {
 		backupPath = filepath.Join(l.cfg.Dir, backupName)
 	}
 	if err := os.Rename(l.activePath, backupPath); err != nil && !os.IsNotExist(err) {
+		// Reopen the active file so subsequent audit writes do not permanently fail with ErrClosed.
+		if rf, rerr := os.OpenFile(l.activePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600); rerr == nil {
+			l.f = rf
+		}
 		return err
 	}
 	// Record rotation in audit.history.
 	histLine := fmt.Sprintf("%s rotated=%s last_seq=%d\n", time.Now().UTC().Format(time.RFC3339Nano), backupName, l.seq)
-	if hf, err := os.OpenFile(l.historyPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+	if hf, err := os.OpenFile(l.historyPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600); err == nil {
 		_, _ = hf.WriteString(histLine)
 		_ = hf.Sync()
 		_ = hf.Close()
@@ -334,7 +354,7 @@ func (l *Logger) rotateLocked() error {
 	if entries, err := os.ReadDir(l.cfg.Dir); err == nil {
 		var backups []string
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasPrefix(e.Name(), "audit-") && strings.HasSuffix(e.Name(), ".jsonl") {
+			if !e.IsDir() && isValidAuditBackupName(e.Name()) {
 				backups = append(backups, filepath.Join(l.cfg.Dir, e.Name()))
 			}
 		}
@@ -345,7 +365,7 @@ func (l *Logger) rotateLocked() error {
 		}
 	}
 
-	f, err := os.OpenFile(l.activePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(l.activePath, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -355,28 +375,47 @@ func (l *Logger) rotateLocked() error {
 	return nil
 }
 
-// Close flushes pending group-commit records and closes audit.jsonl.
+// Close flushes pending coalesced summaries and group-commit records, then closes audit.jsonl.
 func (l *Logger) Close() error {
-	l.mu.Lock()
-	if l.closed {
-		l.mu.Unlock()
-		return nil
-	}
-	l.mu.Unlock()
+	l.closeOnce.Do(func() {
+		// Flush non-zero coalescer summaries before shutting down the queue.
+		var summaries []Record
+		l.coalMu.Lock()
+		for _, tbl := range []map[coalesceKey]*coalesceEntry{l.denyCoal, l.allowCoal} {
+			for k, ent := range tbl {
+				if ent.count > 0 {
+					rec := ent.sample
+					rec.CoalescedCount = ent.count
+					rec.Time = ""
+					summaries = append(summaries, rec)
+					ent.count = 0
+				}
+				delete(tbl, k)
+			}
+		}
+		l.coalMu.Unlock()
+		for _, rec := range summaries {
+			_ = l.enqueueSync(context.Background(), rec)
+		}
 
-	close(l.ch)
-	<-l.done
+		l.closeMu.Lock()
+		if !l.closed {
+			l.closed = true
+			close(l.ch)
+		}
+		l.closeMu.Unlock()
 
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.closed = true
-	if l.f != nil {
-		_ = l.f.Sync()
-		err := l.f.Close()
-		l.f = nil
-		return err
-	}
-	return nil
+		<-l.done
+
+		l.writeMu.Lock()
+		defer l.writeMu.Unlock()
+		if l.f != nil {
+			_ = l.f.Sync()
+			l.closeErr = l.f.Close()
+			l.f = nil
+		}
+	})
+	return l.closeErr
 }
 
 // InspectFilter filters audit records returned by Inspect.
@@ -474,6 +513,18 @@ func copyFile0600(src, dst string) error {
 	return out.Close()
 }
 
+func isValidAuditBackupName(name string) bool {
+	if !strings.HasPrefix(name, "audit-") || !strings.HasSuffix(name, ".jsonl") {
+		return false
+	}
+	ts := strings.TrimSuffix(strings.TrimPrefix(name, "audit-"), ".jsonl")
+	if len(ts) != 19 {
+		return false
+	}
+	_, err := time.Parse("2006-01-02T15-04-05", ts)
+	return err == nil
+}
+
 func listAuditFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -488,7 +539,7 @@ func listAuditFiles(dir string) ([]string, error) {
 		name := e.Name()
 		if name == activeFileName {
 			active = filepath.Join(dir, name)
-		} else if strings.HasPrefix(name, "audit-") && strings.HasSuffix(name, ".jsonl") {
+		} else if isValidAuditBackupName(name) {
 			backups = append(backups, filepath.Join(dir, name))
 		}
 	}
@@ -497,6 +548,50 @@ func listAuditFiles(dir string) ([]string, error) {
 		backups = append(backups, active)
 	}
 	return backups, nil
+}
+
+func recoverLastSeq(dir, historyPath string) (uint64, error) {
+	var maxSeq uint64
+	if files, err := listAuditFiles(dir); err == nil {
+		// Scan newest-to-oldest (active file first, then latest backups).
+		for i := len(files) - 1; i >= 0; i-- {
+			seq, err := scanLastSeq(files[i])
+			if err != nil {
+				return 0, err
+			}
+			if seq > maxSeq {
+				maxSeq = seq
+				break
+			}
+		}
+	}
+	if histSeq, err := scanHistoryLastSeq(historyPath); err == nil && histSeq > maxSeq {
+		maxSeq = histSeq
+	}
+	return maxSeq, nil
+}
+
+func scanHistoryLastSeq(path string) (uint64, error) {
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	var maxSeq uint64
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		for _, field := range strings.Fields(sc.Text()) {
+			if strings.HasPrefix(field, "last_seq=") {
+				if v, err := strconv.ParseUint(strings.TrimPrefix(field, "last_seq="), 10, 64); err == nil && v > maxSeq {
+					maxSeq = v
+				}
+			}
+		}
+	}
+	return maxSeq, sc.Err()
 }
 
 func scanLastSeq(path string) (uint64, error) {

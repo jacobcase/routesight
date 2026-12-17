@@ -42,8 +42,8 @@ func TestCLILocalCommandsAndExitCodes(t *testing.T) {
 		t.Fatalf("master-key generate failed: %d", code)
 	}
 	_, _, code = runCLI("cp", "master-key", "generate", mkPath)
-	if code != exitcode.CantCreat {
-		t.Fatalf("duplicate master-key generate expected exit %d, got %d", exitcode.CantCreat, code)
+	if code != exitcode.PreconditionFailed {
+		t.Fatalf("duplicate master-key generate expected exit %d, got %d", exitcode.PreconditionFailed, code)
 	}
 
 	// 3. validate valid + invalid MeshConfig
@@ -62,28 +62,28 @@ probes:
 		t.Fatal(err)
 	}
 	out, _, code = runCLI("validate", "-f", meshPath, "--json")
-	if code != 0 || !strings.Contains(out, `"valid": true`) {
+	if code != 0 || !strings.Contains(out, `"valid":true`) {
 		t.Fatalf("validate valid mesh failed: code=%d out=%q", code, out)
 	}
 
 	// 4. egress explain locally
 	out, _, code = runCLI("egress", "explain", "169.254.169.254", "-f", meshPath, "--json")
-	if code != 0 || !strings.Contains(out, `"allowed": false`) {
+	if code != 0 || !strings.Contains(out, `"allowed":false`) {
 		t.Fatalf("egress explain metadata failed: code=%d out=%q", code, out)
 	}
 	out, _, code = runCLI("egress", "explain", "8.8.8.8", "-f", meshPath, "--json")
-	if code != 0 || !strings.Contains(out, `"allowed": true`) {
+	if code != 0 || !strings.Contains(out, `"allowed":true`) {
 		t.Fatalf("egress explain 8.8.8.8 failed: code=%d out=%q", code, out)
 	}
 
 	// 5. trigger test valid + invalid
 	out, _, code = runCLI("trigger", "test", "--expr", `loss_rate("1m") > 0.2`, "--samples", `[{"success":false,"rtt_ms":0,"age_sec":5},{"success":true,"rtt_ms":10,"age_sec":10}]`, "--json")
-	if code != 0 || !strings.Contains(out, `"matched": true`) {
+	if code != 0 || !strings.Contains(out, `"matched":true`) {
 		t.Fatalf("trigger test failed: code=%d out=%q", code, out)
 	}
 	_, _, code = runCLI("trigger", "test", "--expr", `len("bad") > 0`)
-	if code != exitcode.DataErr {
-		t.Fatalf("expected exit %d on invalid trigger expr, got %d", exitcode.DataErr, code)
+	if code != exitcode.ValidationErr {
+		t.Fatalf("expected exit %d on invalid trigger expr, got %d", exitcode.ValidationErr, code)
 	}
 
 	// 6. agent init-state-dir

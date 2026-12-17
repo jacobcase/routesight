@@ -12,13 +12,14 @@ import (
 // BuiltinDefaultDenySets lists the 7 built-in default-deny Address Sets
 // (docs/security-spec.md §Egress policy).
 var BuiltinDefaultDenySets = map[string][]string{
-	"@loopback":   {"127.0.0.0/8", "::1/128"},
-	"@link-local": {"169.254.0.0/16", "fe80::/10"},
-	"@rfc1918":    {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
-	"@cgnat":      {"100.64.0.0/10"},
-	"@ula":        {"fc00::/7"},
-	"@multicast":  {"224.0.0.0/4", "ff00::/8"},
-	"@reserved":   {"0.0.0.0/8", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "255.255.255.255/32", "::/128", "100::/64", "2001:db8::/32"},
+	"@cloud_metadata": {"168.63.129.16/32", "169.254.169.254/32", "100.100.100.200/32", "fd00:ec2::254/128"},
+	"@loopback":       {"127.0.0.0/8", "::1/128"},
+	"@link-local":     {"169.254.0.0/16", "fe80::/10"},
+	"@rfc1918":        {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"},
+	"@cgnat":          {"100.64.0.0/10"},
+	"@ula":            {"fc00::/7", "64:ff9b:1::/48"},
+	"@multicast":      {"224.0.0.0/4", "ff00::/8"},
+	"@reserved":       {"0.0.0.0/8", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "255.255.255.255/32", "::/128", "::/96", "::ffff:0:0:0/96", "100::/64", "2001::/32", "2001:db8::/32", "2002::/16"},
 }
 
 // BuiltinAllSet expands @all strictly to all IPv4 and IPv6 addresses.
@@ -56,6 +57,7 @@ type EgressEvaluator struct {
 	denyEntries     []EgressRuleEntry
 	allowSet        *netipx.IPSet
 	allowEntries    []EgressRuleEntry
+	hasAllowList    bool
 }
 
 // NewEgressEvaluator compiles AddressSets and EgressPolicy into an immutable evaluator.
@@ -96,14 +98,20 @@ func NewEgressEvaluator(policy EgressPolicy, addrSets map[string][]string) (*Egr
 	if ev.allowSet, ev.allowEntries, err = compileRuleList(policy.Allow, addrSets, "allow"); err != nil {
 		return nil, err
 	}
+	ev.hasAllowList = len(policy.Allow) > 0
 	return ev, nil
 }
+
+const maxExpandedPrefixes = 65536
 
 func compileRuleList(items []string, addrSets map[string][]string, label string) (*netipx.IPSet, []EgressRuleEntry, error) {
 	var b netipx.IPSetBuilder
 	var entries []EgressRuleEntry
+	memo := make(map[string][]netip.Prefix)
+	total := 0
 	for _, item := range items {
-		resolved, err := resolveAddressToken(item, addrSets, 0)
+		visiting := make(map[string]bool)
+		resolved, err := resolveAddressToken(item, addrSets, 0, visiting, memo, &total)
 		if err != nil {
 			return nil, nil, fmt.Errorf("egress_policy.%s %q: %w", label, item, err)
 		}
@@ -119,15 +127,23 @@ func compileRuleList(items []string, addrSets map[string][]string, label string)
 	return s, entries, nil
 }
 
-func resolveAddressToken(tok string, addrSets map[string][]string, depth int) ([]netip.Prefix, error) {
+func resolveAddressToken(tok string, addrSets map[string][]string, depth int, visiting map[string]bool, memo map[string][]netip.Prefix, total *int) ([]netip.Prefix, error) {
 	if depth > 8 {
 		return nil, fmt.Errorf("address set nesting exceeds depth 8 at %q", tok)
+	}
+	if cached, ok := memo[tok]; ok {
+		*total += len(cached)
+		if *total > maxExpandedPrefixes {
+			return nil, fmt.Errorf("expanded address set exceeds %d prefix cap", maxExpandedPrefixes)
+		}
+		return cached, nil
 	}
 	if tok == "@all" {
 		out := make([]netip.Prefix, 0, len(BuiltinAllSet))
 		for _, c := range BuiltinAllSet {
 			out = append(out, netip.MustParsePrefix(c))
 		}
+		*total += len(out)
 		return out, nil
 	}
 	if cidrs, ok := BuiltinDefaultDenySets[tok]; ok {
@@ -135,27 +151,41 @@ func resolveAddressToken(tok string, addrSets map[string][]string, depth int) ([
 		for _, c := range cidrs {
 			out = append(out, netip.MustParsePrefix(c))
 		}
+		*total += len(out)
 		return out, nil
 	}
 	if strings.HasPrefix(tok, "@") {
+		if visiting[tok] {
+			return nil, fmt.Errorf("cycle detected in address set %q", tok)
+		}
 		name := strings.TrimPrefix(tok, "@")
 		members, ok := addrSets[name]
 		if !ok {
 			return nil, fmt.Errorf("unknown address set %q", tok)
 		}
+		visiting[tok] = true
 		var out []netip.Prefix
 		for _, m := range members {
-			sub, err := resolveAddressToken(m, addrSets, depth+1)
+			sub, err := resolveAddressToken(m, addrSets, depth+1, visiting, memo, total)
 			if err != nil {
 				return nil, err
 			}
 			out = append(out, sub...)
+			if len(out) > maxExpandedPrefixes || *total > maxExpandedPrefixes {
+				return nil, fmt.Errorf("expanded address set exceeds %d prefix cap", maxExpandedPrefixes)
+			}
 		}
+		delete(visiting, tok)
+		memo[tok] = out
 		return out, nil
 	}
 	p, err := parsePrefixOrAddr(tok)
 	if err != nil {
 		return nil, err
+	}
+	*total++
+	if *total > maxExpandedPrefixes {
+		return nil, fmt.Errorf("expanded address set exceeds %d prefix cap", maxExpandedPrefixes)
 	}
 	return []netip.Prefix{p}, nil
 }
@@ -222,18 +252,17 @@ func (e *EgressEvaluator) Explain(addr netip.Addr) EgressDecision {
 		}
 	}
 
-	// Layer 3: Explicit egress_policy.allow.
-	// Original address must match allow (and if IPv4-mapped, unmapped IPv4 also accepted).
-	if e.allowSet.Contains(addr) {
-		p, src := findMatchingEntry(e.allowEntries, addr)
+	// Layer 3: Explicit egress_policy.allow (when empty, non-denied addresses are allowed).
+	if !e.hasAllowList {
 		return EgressDecision{
-			Allowed:       true,
-			Layer:         3,
-			Rule:          src,
-			MatchedPrefix: p,
-			Reason:        "matched egress_policy.allow",
+			Allowed: true,
+			Layer:   3,
+			Rule:    "default_allow_non_denied",
+			Reason:  "no explicit allowlist configured; address passed default-deny and explicit-deny",
 		}
 	}
+	// For IPv4-mapped IPv6 (::ffff:0:0/96), require the unmapped IPv4 address to match allowSet
+	// so an IPv6-only allow: ["::/0"] cannot silently authorize arbitrary IPv4 targets.
 	if addr.Is4In6() {
 		unmapped := addr.Unmap()
 		if e.allowSet.Contains(unmapped) {
@@ -246,6 +275,23 @@ func (e *EgressEvaluator) Explain(addr netip.Addr) EgressDecision {
 				EmbeddedIPv4:  unmapped.String(),
 				Reason:        "IPv4-mapped address matched egress_policy.allow",
 			}
+		}
+		return EgressDecision{
+			Allowed:      false,
+			Layer:        4,
+			Rule:         "implicit_deny",
+			EmbeddedIPv4: unmapped.String(),
+			Reason:       "IPv4-mapped address did not match any IPv4 egress_policy.allow rule",
+		}
+	}
+	if e.allowSet.Contains(addr) {
+		p, src := findMatchingEntry(e.allowEntries, addr)
+		return EgressDecision{
+			Allowed:       true,
+			Layer:         3,
+			Rule:          src,
+			MatchedPrefix: p,
+			Reason:        "matched egress_policy.allow",
 		}
 	}
 

@@ -76,6 +76,7 @@ func CompileTriggerExpr(src string, maxWindow time.Duration) (*CompiledTrigger, 
 		expr.AsBool(),
 		expr.DisableAllBuiltins(),
 		expr.Optimize(false),
+		expr.MaxNodes(256),
 		expr.Patch(v),
 	)
 	if err != nil {

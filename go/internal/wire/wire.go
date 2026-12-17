@@ -291,18 +291,24 @@ func DecodeProbe2(b []byte, requireHMAC bool) (Probe2Frame, error) {
 
 // Probe2MACInput returns the exact MAC-covered slice (header || body) of a raw Probe 2 frame.
 func Probe2MACInput(raw []byte) []byte {
+	if len(raw) < wirehmac.TagSize {
+		return nil
+	}
 	return raw[:len(raw)-wirehmac.TagSize]
 }
 
 // WriteProbe2ReplyInPlace mutates a verified Probe 2 request buffer into its reply
 // (preserving exact length and body) and re-MACs when signer != nil.
 func WriteProbe2ReplyInPlace(buf []byte, recv100, reflect100 uint32, responderAgentID uint32, signer *wirehmac.Signer) {
+	if len(buf) < Probe2HeaderSize {
+		return
+	}
 	w := cursor.NewWriter(buf[29:37])
 	_ = w.WriteUint32(recv100)
 	_ = w.WriteUint32(reflect100)
 	ws := cursor.NewWriter(buf[40:43])
 	_ = ws.WriteUint24(responderAgentID)
-	if signer != nil {
+	if signer != nil && len(buf) >= Probe2MinSizeAuthHMAC {
 		bodyEnd := len(buf) - wirehmac.TagSize
 		tag := signer.Sign16(buf[:bodyEnd])
 		copy(buf[bodyEnd:], tag[:])
@@ -437,16 +443,22 @@ func DecodeProbe3Body(body []byte, requireHMAC bool) (Probe3Frame, error) {
 
 // Probe3MACInput returns the MAC-covered slice of a Probe 3 body (after `len`, before `hmac_tag`).
 func Probe3MACInput(body []byte) []byte {
+	if len(body) < wirehmac.TagSize {
+		return nil
+	}
 	return body[:len(body)-wirehmac.TagSize]
 }
 
 // WriteProbe3ReplyBodyInPlace updates a Probe 3 frame body (after `len`) in place for a reply.
 func WriteProbe3ReplyBodyInPlace(body []byte, responderAgentID uint32, replyTS int64, signer *wirehmac.Signer) {
+	if len(body) < Probe3MinLenNoHMAC {
+		return
+	}
 	ws := cursor.NewWriter(body[5:8])
 	_ = ws.WriteUint24(responderAgentID)
 	wt := cursor.NewWriter(body[35:43])
 	_ = wt.WriteUint64(uint64(replyTS))
-	if signer != nil {
+	if signer != nil && len(body) >= Probe3MinLenHMAC {
 		end := len(body) - wirehmac.TagSize
 		tag := signer.Sign16(body[:end])
 		copy(body[end:], tag[:])
@@ -511,10 +523,11 @@ func DecodeUDPParisQuote(udpBytes []byte) (UDPParisQuote, error) {
 	if len(udpBytes) >= 16 {
 		magic, _ := r.ReadUint32()
 		idLo, _ := r.ReadUint32()
-		if magic == Magic {
-			q.HasMagic = true
-			q.IDLo = idLo
+		if magic != Magic {
+			return UDPParisQuote{}, &DropError{Reason: DropBadMagic}
 		}
+		q.HasMagic = true
+		q.IDLo = idLo
 	}
 	return q, nil
 }

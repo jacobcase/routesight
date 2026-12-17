@@ -3,17 +3,20 @@ Description=RouteSight Control Plane
 Documentation=https://github.com/jacobcase/routesight/blob/main/docs/user-guide.md
 After=network-online.target time-sync.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
 User=routesight-cp
 Group=routesight-cp
 ExecStart=/usr/local/bin/routesight serve --config /etc/routesight-cp/cp.yaml
-Restart=on-failure
-RestartSec=3s
+Restart=always
+RestartSec=5s
+SuccessExitStatus=143
 TimeoutStartSec=60s
 TimeoutStopSec=30s
-WatchdogSec=60s
+WatchdogSec=30s
+LimitNOFILE=65536
 
 ConfigurationDirectory=routesight-cp
 ConfigurationDirectoryMode=0750

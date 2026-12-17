@@ -6,7 +6,6 @@ package canonical
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -86,20 +85,38 @@ func RedactDiff(summary map[string]any) map[string]any {
 
 func sanitizeValue(v any) any {
 	switch x := v.(type) {
+	case nil:
+		return nil
 	case map[string]any:
 		return RedactDiff(x)
+	case map[string]string:
+		m := make(map[string]any, len(x))
+		for k, val := range x {
+			m[k] = val
+		}
+		return RedactDiff(m)
+	case []any:
+		cp := make([]any, len(x))
+		for i, el := range x {
+			cp[i] = sanitizeValue(el)
+		}
+		return cp
+	case []map[string]any:
+		cp := make([]map[string]any, len(x))
+		for i, el := range x {
+			cp[i] = RedactDiff(el)
+		}
+		return cp
 	case []string:
 		cp := make([]string, len(x))
 		copy(cp, x)
 		return cp
-	case string, bool, int, int64, uint64, float64:
+	case string, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return x
 	default:
-		b, err := json.Marshal(x)
-		if err != nil {
-			return "[REDACTED]"
-		}
-		return string(b)
+		// Fail closed on unknown structs/slices/maps so uninspected nested fields
+		// can never serialize secret material into the audit log.
+		return "[REDACTED]"
 	}
 }
 

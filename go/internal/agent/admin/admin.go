@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/jacobcase/routesight/go/internal/auth"
 	v1 "github.com/jacobcase/routesight/go/internal/proto/v1"
@@ -53,14 +54,14 @@ func Start(sockPath, version, commit string, statusFn func() StatusSnapshot) (*S
 		return nil, errors.New("agent admin socket path is required")
 	}
 	_ = os.Remove(sockPath)
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o700); err != nil {
 		return nil, err
 	}
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		return nil, fmt.Errorf("listen agent admin unix %s: %w", sockPath, err)
 	}
-	_ = os.Chmod(sockPath, 0o660)
+	_ = os.Chmod(sockPath, 0o600)
 
 	ic := auth.NewInterceptor(auth.InterceptorConfig{
 		ListenerName:    "agent-admin-unix",
@@ -86,10 +87,19 @@ func Start(sockPath, version, commit string, statusFn func() StatusSnapshot) (*S
 	return s, nil
 }
 
-// Stop gracefully shuts down the AgentAdmin server and removes the socket file.
+// Stop gracefully shuts down the AgentAdmin server (bounded to 2 s) and removes the socket file.
 func (s *Server) Stop() {
 	if s.grpcSrv != nil {
-		s.grpcSrv.GracefulStop()
+		done := make(chan struct{})
+		go func() {
+			s.grpcSrv.GracefulStop()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			s.grpcSrv.Stop()
+		}
 	}
 	if s.ln != nil {
 		_ = s.ln.Close()

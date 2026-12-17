@@ -78,6 +78,7 @@ func TestInterceptorEnforcesListenerServiceLifetimeAndRevocation(t *testing.T) {
 	hp := &config.HostPolicy{
 		WriterCertMaxLifetime: config.Duration{Duration: 24 * time.Hour},
 		Principals: config.PrincipalBindings{
+			Admins:    []string{"dns:admin.example"},
 			Operators: []string{"dns:ops.example"},
 		},
 		HostAdminUIDs: []uint32{0, 1000},
@@ -97,17 +98,23 @@ func TestInterceptorEnforcesListenerServiceLifetimeAndRevocation(t *testing.T) {
 	})
 	unary := ic.Unary()
 
-	shortCert := &x509.Certificate{
+	shortAdminCert := &x509.Certificate{
 		SerialNumber: big.NewInt(42),
-		DNSNames:     []string{"ops.example"},
+		DNSNames:     []string{"admin.example"},
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(12 * time.Hour),
 	}
-	longCert := &x509.Certificate{
+	longAdminCert := &x509.Certificate{
 		SerialNumber: big.NewInt(43),
-		DNSNames:     []string{"ops.example"},
+		DNSNames:     []string{"admin.example"},
 		NotBefore:    now.Add(-time.Hour),
 		NotAfter:     now.Add(48 * time.Hour),
+	}
+	opsCert := &x509.Certificate{
+		SerialNumber: big.NewInt(44),
+		DNSNames:     []string{"ops.example"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(12 * time.Hour),
 	}
 
 	ctxWithCert := func(c *x509.Certificate) context.Context {
@@ -126,27 +133,33 @@ func TestInterceptorEnforcesListenerServiceLifetimeAndRevocation(t *testing.T) {
 		return p, nil
 	}
 
-	// 1. Short-lived cert allowed on ApplyMeshConfig.
-	if _, err := unary(ctxWithCert(shortCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/ApplyMeshConfig"}, noop); err != nil {
-		t.Fatalf("short cert ApplyMeshConfig should pass: %v", err)
+	// 1. Short-lived admin cert allowed on ApplyMeshConfig; read-only operator denied write, allowed read.
+	if _, err := unary(ctxWithCert(shortAdminCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/ApplyMeshConfig"}, noop); err != nil {
+		t.Fatalf("short admin cert ApplyMeshConfig should pass: %v", err)
+	}
+	if _, err := unary(ctxWithCert(opsCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/ApplyMeshConfig"}, noop); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("operator write should fail PermissionDenied, got %v", err)
+	}
+	if _, err := unary(ctxWithCert(opsCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/GetMeshConfig"}, noop); err != nil {
+		t.Fatalf("operator read should pass: %v", err)
 	}
 
-	// 2. Long-lived cert rejected on mutating RPC, but allowed on read-only GetMeshConfig.
-	if _, err := unary(ctxWithCert(longCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/ApplyMeshConfig"}, noop); status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("long cert write should fail PermissionDenied, got %v", err)
+	// 2. Long-lived writer cert rejected Unauthenticated on BOTH writes and reads.
+	if _, err := unary(ctxWithCert(longAdminCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/ApplyMeshConfig"}, noop); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("long writer cert write should fail Unauthenticated, got %v", err)
 	}
-	if _, err := unary(ctxWithCert(longCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/GetMeshConfig"}, noop); err != nil {
-		t.Fatalf("long cert read should pass: %v", err)
+	if _, err := unary(ctxWithCert(longAdminCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/GetMeshConfig"}, noop); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("long writer cert read should fail Unauthenticated, got %v", err)
 	}
 
 	// 3. Disallowed service on this listener rejected.
-	if _, err := unary(ctxWithCert(shortCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.PSKService/ListPSKs"}, noop); status.Code(err) != codes.PermissionDenied {
+	if _, err := unary(ctxWithCert(shortAdminCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.PSKService/ListPSKs"}, noop); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("service not in allowed_services should fail PermissionDenied, got %v", err)
 	}
 
 	// 4. Live revocation immediately denies request.
 	pol.revErr = errors.New("cert revoked by CRL")
-	if _, err := unary(ctxWithCert(shortCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/GetMeshConfig"}, noop); status.Code(err) != codes.Unauthenticated {
+	if _, err := unary(ctxWithCert(shortAdminCert), nil, &grpc.UnaryServerInfo{FullMethod: "/routesight.v1.ControlPlane/GetMeshConfig"}, noop); status.Code(err) != codes.Unauthenticated {
 		t.Fatalf("revoked cert should fail Unauthenticated, got %v", err)
 	}
 

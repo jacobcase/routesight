@@ -4,7 +4,11 @@ groups:
     rules:
       - record: routesight:probe_loss_ratio:5m
         expr: |
-          sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total{outcome!="ok"}[5m]))
+          (
+            sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total{outcome!="ok"}[5m]))
+            or
+            (0 * sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[5m])))
+          )
           /
           clamp_min(sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[5m])), 1e-9)
       - record: routesight:probe_rtt_p95:5m
@@ -68,7 +72,7 @@ groups:
   - name: routesight.cp.certs
     rules:
       - alert: RouteSightCertExpiringSoon
-        expr: (routesight_tls_cert_not_after_seconds - time()) < 7 * 86400
+        expr: routesight_tls_cert_not_after_seconds > 0 and (routesight_tls_cert_not_after_seconds - time()) < 7 * 86400
         for: 10m
         labels: {severity: warning}
         annotations:
@@ -78,7 +82,7 @@ groups:
   - name: routesight.agent.delivery
     rules:
       - alert: RouteSightAgentDisconnectedFromCP
-        expr: routesight_agent_cp_connected == 0 and routesight_shutting_down != 1
+        expr: routesight_agent_cp_connected == 0 unless (last_over_time(routesight_shutting_down[15m]) == 1)
         for: 5m
         labels: {severity: warning}
         annotations:

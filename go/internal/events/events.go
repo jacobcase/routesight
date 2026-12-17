@@ -107,6 +107,9 @@ type Emitter struct {
 	done    chan struct{}
 	close   sync.Once
 
+	closeMu sync.RWMutex
+	closed  bool
+
 	mu      sync.Mutex
 	buckets map[bucketKey]*bucketState
 	globals map[Type]*bucketState
@@ -192,6 +195,11 @@ func (e *Emitter) Emit(_ context.Context, t Type, attrs map[string]any) {
 	}
 
 	line := e.marshalLine(now, t, name, attrs)
+	e.closeMu.RLock()
+	if e.closed {
+		e.closeMu.RUnlock()
+		return
+	}
 	select {
 	case e.ch <- line:
 	default:
@@ -199,6 +207,7 @@ func (e *Emitter) Emit(_ context.Context, t Type, attrs map[string]any) {
 			e.hooks.OnEmitDropped(t)
 		}
 	}
+	e.closeMu.RUnlock()
 }
 
 func (e *Emitter) marshalLine(now time.Time, t Type, name string, attrs map[string]any) []byte {
@@ -214,7 +223,21 @@ func (e *Emitter) marshalLine(now time.Time, t Type, name string, attrs map[stri
 	if name != "" {
 		rec[e.roleKey] = name
 	}
-	b, _ := json.Marshal(rec)
+	b, err := json.Marshal(rec)
+	if err != nil {
+		fallback := map[string]any{
+			"time":          now.UTC().Format(time.RFC3339Nano),
+			"level":         "ERROR",
+			"msg":           string(t),
+			"service":       "events",
+			"event_type":    string(t),
+			"marshal_error": err.Error(),
+		}
+		if name != "" {
+			fallback[e.roleKey] = name
+		}
+		b, _ = json.Marshal(fallback)
+	}
 	return append(b, '\n')
 }
 
@@ -245,6 +268,7 @@ func (e *Emitter) collectIdle(now time.Time) {
 	}
 	var summaries []summary
 	e.mu.Lock()
+	name := e.name
 	for bk, bs := range e.buckets {
 		if now.Sub(bs.lastUsed) > 30*time.Minute {
 			if bs.suppressed > 0 {
@@ -253,21 +277,37 @@ func (e *Emitter) collectIdle(now time.Time) {
 			delete(e.buckets, bk)
 		}
 	}
+	for typ, bs := range e.globals {
+		if now.Sub(bs.lastUsed) > 30*time.Minute {
+			if bs.suppressed > 0 {
+				summaries = append(summaries, summary{typ: typ, key: "", count: bs.suppressed})
+				bs.suppressed = 0
+			}
+			delete(e.globals, typ)
+		}
+	}
 	e.mu.Unlock()
+	if e.out == nil {
+		return
+	}
 	for _, s := range summaries {
-		e.Emit(context.Background(), EventSuppressionSummary, map[string]any{
+		line := e.marshalLine(now, EventSuppressionSummary, name, map[string]any{
 			"suppressed_event_type": string(s.typ),
 			"bucket_key":            s.key,
 			"suppressed_count":      s.count,
 			"window_seconds":        1800,
 		})
+		_, _ = e.out.Write(line)
 	}
 }
 
 // Close flushes queued events and stops the drain goroutine.
 func (e *Emitter) Close() {
 	e.close.Do(func() {
+		e.closeMu.Lock()
+		e.closed = true
 		close(e.ch)
+		e.closeMu.Unlock()
 		<-e.done
 	})
 }

@@ -38,6 +38,9 @@ func ValidateEndpoint(endpoint string, allowInsecureLoopback bool) error {
 	}
 	switch u.Scheme {
 	case "https":
+		if u.Hostname() == "" {
+			return errors.New("https metrics_push.endpoint requires a hostname")
+		}
 		return nil
 	case "http":
 		h := u.Hostname()
@@ -70,12 +73,18 @@ func EncodeRemoteWrite(mfs []*dto.MetricFamily, extLabelName, extLabelVal string
 				h := m.GetHistogram()
 				buf = appendTimeSeries(buf, name+"_sum", baseLabels, h.GetSampleSum(), tsMillis)
 				buf = appendTimeSeries(buf, name+"_count", baseLabels, float64(h.GetSampleCount()), tsMillis)
+				hasInf := false
 				for _, b := range h.GetBucket() {
-					bLabels := appendLabel(baseLabels, "le", formatFloat(b.GetUpperBound()))
+					if math.IsInf(b.GetUpperBound(), 1) {
+						hasInf = true
+					}
+					bLabels := setLabel(baseLabels, "le", formatFloat(b.GetUpperBound()))
 					buf = appendTimeSeries(buf, name+"_bucket", bLabels, float64(b.GetCumulativeCount()), tsMillis)
 				}
-				infLabels := appendLabel(baseLabels, "le", "+Inf")
-				buf = appendTimeSeries(buf, name+"_bucket", infLabels, float64(h.GetSampleCount()), tsMillis)
+				if !hasInf {
+					infLabels := setLabel(baseLabels, "le", "+Inf")
+					buf = appendTimeSeries(buf, name+"_bucket", infLabels, float64(h.GetSampleCount()), tsMillis)
+				}
 			}
 		}
 	}
@@ -97,10 +106,11 @@ type kv struct{ k, v string }
 func collectLabels(pairs []*dto.LabelPair, extK, extV string) []kv {
 	out := make([]kv, 0, len(pairs)+2)
 	for _, lp := range pairs {
-		if lp.GetName() == extK {
+		k, v := lp.GetName(), lp.GetValue()
+		if k == "" || v == "" || k == "__name__" || k == extK {
 			continue
 		}
-		out = append(out, kv{k: lp.GetName(), v: lp.GetValue()})
+		out = append(out, kv{k: k, v: v})
 	}
 	if extK != "" && extV != "" {
 		out = append(out, kv{k: extK, v: extV})
@@ -108,10 +118,20 @@ func collectLabels(pairs []*dto.LabelPair, extK, extV string) []kv {
 	return out
 }
 
-func appendLabel(base []kv, k, v string) []kv {
-	out := make([]kv, len(base)+1)
-	copy(out, base)
-	out[len(base)] = kv{k: k, v: v}
+func setLabel(base []kv, k, v string) []kv {
+	out := make([]kv, 0, len(base)+1)
+	replaced := false
+	for _, item := range base {
+		if item.k == k {
+			out = append(out, kv{k: k, v: v})
+			replaced = true
+			continue
+		}
+		out = append(out, item)
+	}
+	if !replaced {
+		out = append(out, kv{k: k, v: v})
+	}
 	return out
 }
 
@@ -171,10 +191,11 @@ type PushConfig struct {
 // Pusher snapshots a Registry and pushes Snappy-compressed remote-write 1.0 blobs
 // with an in-memory ring buffer and paced oldest-first drain.
 type Pusher struct {
-	reg  prometheus.Gatherer
-	cfg  PushConfig
-	mu   sync.Mutex
-	ring [][]byte
+	reg    prometheus.Gatherer
+	cfg    PushConfig
+	pushMu sync.Mutex
+	mu     sync.Mutex
+	ring   [][]byte
 
 	BufferedGauge prometheus.Gauge
 	DroppedTotal  prometheus.Counter
@@ -196,6 +217,9 @@ func NewPusher(reg *prometheus.Registry, cfg PushConfig) *Pusher {
 				IdleConnTimeout:       30 * time.Second,
 				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 30 * time.Second,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
 			},
 		}
 	}
@@ -226,15 +250,24 @@ func (p *Pusher) SetExtLabelValue(v string) {
 	p.mu.Unlock()
 }
 
+var errPermanent4xx = errors.New("permanent remote write 4xx")
+
 // PushOnce drains up to 2 buffered blobs oldest-first and pushes the current snapshot.
 func (p *Pusher) PushOnce(ctx context.Context) error {
 	if p.cfg.Endpoint == "" {
 		return nil
 	}
+	p.pushMu.Lock()
+	defer p.pushMu.Unlock()
+
 	reqTimeout := min(10*time.Second, time.Duration(float64(p.cfg.FlushInterval)*0.67))
 	if reqTimeout < time.Second {
 		reqTimeout = time.Second
 	}
+
+	// Capture the current snapshot up front so even if draining older ring blobs
+	// fails transiently, the current scrape interval is still preserved in the ring.
+	curBlob, snapErr := p.snapshotBlob()
 
 	// Drain up to 2 buffered blobs oldest-first.
 	for drained := 0; drained < 2; drained++ {
@@ -250,25 +283,42 @@ func (p *Pusher) PushOnce(ctx context.Context) error {
 		err := p.postBlob(pctx, blob)
 		cancel()
 		if err != nil {
+			if errors.Is(err, errPermanent4xx) {
+				// Drop non-retryable poison pill so it never blocks subsequent metrics forever.
+				p.mu.Lock()
+				if len(p.ring) > 0 {
+					p.ring[0] = nil
+					p.ring = p.ring[1:]
+				}
+				p.DroppedTotal.Inc()
+				p.BufferedGauge.Set(float64(len(p.ring)))
+				p.mu.Unlock()
+				continue
+			}
+			if snapErr == nil && curBlob != nil {
+				p.enqueueRing(curBlob)
+			}
 			return err
 		}
 		p.mu.Lock()
 		if len(p.ring) > 0 {
+			p.ring[0] = nil
 			p.ring = p.ring[1:]
 		}
 		p.BufferedGauge.Set(float64(len(p.ring)))
 		p.mu.Unlock()
 	}
 
-	blob, err := p.snapshotBlob()
-	if err != nil {
-		return err
+	if snapErr != nil {
+		return snapErr
 	}
 	pctx, cancel := context.WithTimeout(ctx, reqTimeout)
-	err = p.postBlob(pctx, blob)
+	err := p.postBlob(pctx, curBlob)
 	cancel()
 	if err != nil {
-		p.enqueueRing(blob)
+		if !errors.Is(err, errPermanent4xx) {
+			p.enqueueRing(curBlob)
+		}
 		return err
 	}
 	return nil
@@ -279,6 +329,9 @@ func (p *Pusher) PushFinalShutdown(ctx context.Context) {
 	if p.cfg.Endpoint == "" {
 		return
 	}
+	p.pushMu.Lock()
+	defer p.pushMu.Unlock()
+
 	p.mu.Lock()
 	extK, extV := p.cfg.ExtLabelName, p.cfg.ExtLabelValue
 	p.mu.Unlock()
@@ -315,6 +368,7 @@ func (p *Pusher) enqueueRing(blob []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if len(p.ring) >= p.cfg.BufferCap {
+		p.ring[0] = nil
 		p.ring = p.ring[1:]
 		p.DroppedTotal.Inc()
 	}
@@ -354,6 +408,13 @@ func (p *Pusher) postBlob(ctx context.Context, blob []byte) error {
 		reason = "http_4xx"
 	}
 	p.FailuresTotal.WithLabelValues(reason).Inc()
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 &&
+		resp.StatusCode != http.StatusUnauthorized &&
+		resp.StatusCode != http.StatusForbidden &&
+		resp.StatusCode != http.StatusRequestTimeout &&
+		resp.StatusCode != http.StatusTooManyRequests {
+		return fmt.Errorf("%w: HTTP %d", errPermanent4xx, resp.StatusCode)
+	}
 	return fmt.Errorf("remote write HTTP %d", resp.StatusCode)
 }
 

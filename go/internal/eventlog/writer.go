@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -62,7 +63,7 @@ func NewRotatingWriter(opts RotatingOptions) (*RotatingWriter, error) {
 }
 
 func (w *RotatingWriter) openLocked() error {
-	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -155,7 +156,7 @@ func (w *RotatingWriter) pruneBackupsLocked(dir, stem, ext string) {
 	var backups []string
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ext) {
+		if !e.IsDir() && isValidRotatingBackup(name, prefix, ext) {
 			backups = append(backups, filepath.Join(dir, name))
 		}
 	}
@@ -164,6 +165,18 @@ func (w *RotatingWriter) pruneBackupsLocked(dir, stem, ext string) {
 		_ = os.Remove(backups[0])
 		backups = backups[1:]
 	}
+}
+
+func isValidRotatingBackup(name, prefix, ext string) bool {
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ext) {
+		return false
+	}
+	ts := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ext)
+	if len(ts) != 19 {
+		return false
+	}
+	_, err := time.Parse("2006-01-02T15-04-05", ts)
+	return err == nil
 }
 
 // Close syncs and closes the active log file.

@@ -35,7 +35,7 @@ type DialOptions struct {
 	ServerName      string
 }
 
-// ResolveProfile merges CLI config file + profile + explicit flag overrides.
+// ResolveProfile merges CLI config file + profile + env + explicit flag overrides.
 func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
 	var prof config.CLIProfile
 	cfgPath := opts.ConfigPath
@@ -46,6 +46,9 @@ func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
 				cfgPath = cand
 			}
 		}
+	}
+	if cfgPath == "" && opts.ProfileName != "" {
+		return prof, fmt.Errorf("cli profile %q requested, but no CLI config file was found", opts.ProfileName)
 	}
 	if cfgPath != "" {
 		raw, _, err := platform.ReadRegularFileLimited(cfgPath, 1024*1024, false)
@@ -68,8 +71,20 @@ func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
 			prof = p
 		}
 	}
+	if envCP := strings.TrimSpace(os.Getenv("ROUTESIGHT_CP")); envCP != "" && opts.Endpoint == "" && len(prof.CPEndpoints) == 0 {
+		for _, ep := range strings.Split(envCP, ",") {
+			if t := strings.TrimSpace(ep); t != "" {
+				prof.CPEndpoints = append(prof.CPEndpoints, t)
+			}
+		}
+	}
 	if opts.Endpoint != "" {
-		prof.CPEndpoints = []string{opts.Endpoint}
+		prof.CPEndpoints = nil
+		for _, ep := range strings.Split(opts.Endpoint, ",") {
+			if t := strings.TrimSpace(ep); t != "" {
+				prof.CPEndpoints = append(prof.CPEndpoints, t)
+			}
+		}
 	}
 	if opts.HostAdminSocket != "" {
 		prof.HostAdminSocket = opts.HostAdminSocket
@@ -92,17 +107,50 @@ func ResolveProfile(opts DialOptions) (config.CLIProfile, error) {
 	return prof, nil
 }
 
+func parseUnixTarget(target string) (string, bool) {
+	if strings.HasPrefix(target, "unix://") {
+		return strings.TrimPrefix(target, "unix://"), true
+	}
+	if strings.HasPrefix(target, "unix:") {
+		return strings.TrimPrefix(target, "unix:"), true
+	}
+	return "", false
+}
+
+// pickReachableEndpoint selects the first reachable endpoint from candidates
+// (supporting multi-endpoint CP failover), falling back to candidates[0].
+func pickReachableEndpoint(endpoints []string) string {
+	if len(endpoints) <= 1 {
+		return endpoints[0]
+	}
+	d := net.Dialer{Timeout: 1500 * time.Millisecond}
+	for _, ep := range endpoints {
+		var c net.Conn
+		var err error
+		if sock, isUnix := parseUnixTarget(ep); isUnix {
+			c, err = d.Dial("unix", sock)
+		} else {
+			c, err = d.Dial("tcp", ep)
+		}
+		if err == nil {
+			_ = c.Close()
+			return ep
+		}
+	}
+	return endpoints[0]
+}
+
 // DialControlPlane opens a gRPC connection to the CP (preferring explicit endpoint,
-// then profile cp_endpoints, then host_admin_socket if set).
+// then profile cp_endpoints with failover, then host_admin_socket, then default admin.sock).
 func DialControlPlane(opts DialOptions) (*grpc.ClientConn, error) {
 	prof, err := ResolveProfile(opts)
 	if err != nil {
 		return nil, err
 	}
 	if len(prof.CPEndpoints) > 0 {
-		target := prof.CPEndpoints[0]
-		if strings.HasPrefix(target, "unix://") {
-			return dialUnix(strings.TrimPrefix(target, "unix://"))
+		target := pickReachableEndpoint(prof.CPEndpoints)
+		if sock, isUnix := parseUnixTarget(target); isUnix {
+			return dialUnix(sock)
 		}
 		return dialMTLS(target, prof)
 	}
@@ -110,27 +158,31 @@ func DialControlPlane(opts DialOptions) (*grpc.ClientConn, error) {
 		return dialUnix(prof.HostAdminSocket)
 	}
 	_, _, runDir := platform.DefaultDirs(platform.RoleCP)
-	return dialUnix(filepath.Join(runDir, "host-admin.sock"))
+	return dialUnix(filepath.Join(runDir, "admin.sock"))
 }
 
-// DialHostAdmin opens a gRPC connection to the local HostAdmin Unix socket
-// (or explicit unix:// / mTLS endpoint if overridden).
+// DialHostAdmin opens a gRPC connection to HostAdmin, honoring explicit CLI flags
+// (--host-admin-socket, --endpoint) before profile settings and default admin.sock.
 func DialHostAdmin(opts DialOptions) (*grpc.ClientConn, error) {
 	prof, err := ResolveProfile(opts)
 	if err != nil {
 		return nil, err
 	}
+	if opts.HostAdminSocket != "" {
+		return dialUnix(opts.HostAdminSocket)
+	}
+	if opts.Endpoint != "" {
+		target := pickReachableEndpoint(prof.CPEndpoints)
+		if sock, isUnix := parseUnixTarget(target); isUnix {
+			return dialUnix(sock)
+		}
+		return dialMTLS(target, prof)
+	}
 	if prof.HostAdminSocket != "" {
 		return dialUnix(prof.HostAdminSocket)
 	}
-	if opts.Endpoint != "" {
-		if strings.HasPrefix(opts.Endpoint, "unix://") {
-			return dialUnix(strings.TrimPrefix(opts.Endpoint, "unix://"))
-		}
-		return dialMTLS(opts.Endpoint, prof)
-	}
 	_, _, runDir := platform.DefaultDirs(platform.RoleCP)
-	return dialUnix(filepath.Join(runDir, "host-admin.sock"))
+	return dialUnix(filepath.Join(runDir, "admin.sock"))
 }
 
 // DialAgentAdmin opens a gRPC connection to the local AgentAdmin read-only Unix socket.
@@ -142,7 +194,7 @@ func DialAgentAdmin(opts DialOptions) (*grpc.ClientConn, error) {
 	sock := prof.AgentSocket
 	if sock == "" {
 		_, _, runDir := platform.DefaultDirs(platform.RoleAgent)
-		sock = filepath.Join(runDir, "agent-admin.sock")
+		sock = filepath.Join(runDir, "admin.sock")
 	}
 	return dialUnix(sock)
 }

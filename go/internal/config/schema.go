@@ -495,26 +495,95 @@ func ValidateIdentifier(field, v string) error {
 	return nil
 }
 
-// DecodeStrict scans bytes, enforces single YAML document + KnownFields(true) + expected Kind.
+// DecodeStrict scans raw bytes AND decoded YAML scalar values (blocking
+// YAML double-quoted escapes like \x1b, \u202e, \0), enforces single YAML
+// document + KnownFields(true) + expected Kind.
 func DecodeStrict[T any](data []byte, expectedKind Kind, getKind func(*T) Kind) (*T, error) {
 	if err := ScanSafeConfigBytes(data); err != nil {
 		return nil, err
 	}
+	var doc yaml.Node
+	nodeDec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := nodeDec.Decode(&doc); err != nil {
+		return nil, fmt.Errorf("yaml decode (%s): %w", expectedKind, err)
+	}
+	var extra yaml.Node
+	if err := nodeDec.Decode(&extra); err != io.EOF {
+		return nil, fmt.Errorf("yaml decode (%s): multiple YAML documents are not allowed", expectedKind)
+	}
+	if err := scanYAMLNodeValues(&doc); err != nil {
+		return nil, err
+	}
+
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var out T
 	if err := dec.Decode(&out); err != nil {
 		return nil, fmt.Errorf("yaml decode (%s): %w", expectedKind, err)
 	}
-	// Reject trailing YAML documents.
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return nil, fmt.Errorf("yaml decode (%s): multiple YAML documents are not allowed", expectedKind)
-	}
 	if expectedKind != "" && getKind != nil && getKind(&out) != expectedKind {
 		return nil, fmt.Errorf("unexpected kind %q: expected %q", getKind(&out), expectedKind)
 	}
 	return &out, nil
+}
+
+func scanYAMLNodeValues(n *yaml.Node) error {
+	if n == nil {
+		return nil
+	}
+	if n.Kind == yaml.ScalarNode && n.Value != "" {
+		if err := ScanSafeConfigBytes([]byte(n.Value)); err != nil {
+			return fmt.Errorf("decoded YAML scalar at line %d: %w", n.Line, err)
+		}
+	}
+	for _, c := range n.Content {
+		if err := scanYAMLNodeValues(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateTargetAddress verifies s is either a canonical IP (no %zone) or a
+// legal RFC 1123 DNS hostname (no brackets, ports, non-canonical numeric IPs, or control chars).
+func ValidateTargetAddress(s string) (netip.Addr, bool, error) {
+	if s == "" || len(s) > 253 {
+		return netip.Addr{}, false, fmt.Errorf("address %q must be 1..253 chars", s)
+	}
+	if strings.ContainsAny(s, "%[]/\\ \t\r\n") {
+		return netip.Addr{}, false, fmt.Errorf("address %q contains forbidden characters", s)
+	}
+	if ip, err := netip.ParseAddr(s); err == nil {
+		return ip, true, nil
+	}
+	// Reject host:port or malformed IPv6 strings (colons cannot appear in hostnames).
+	if strings.ContainsRune(s, ':') {
+		return netip.Addr{}, false, fmt.Errorf("invalid IP address %q", s)
+	}
+	// Validate DNS hostname labels (also rejects non-canonical numeric IPv4 like 127.1 or 0177.0.0.1).
+	host := strings.TrimSuffix(s, ".")
+	labels := strings.Split(host, ".")
+	allNumeric := true
+	for _, lbl := range labels {
+		if len(lbl) == 0 || len(lbl) > 63 || lbl[0] == '-' || lbl[len(lbl)-1] == '-' {
+			return netip.Addr{}, false, fmt.Errorf("invalid hostname label %q in %q", lbl, s)
+		}
+		for i := 0; i < len(lbl); i++ {
+			c := lbl[i]
+			isDigit := c >= '0' && c <= '9'
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+			if !isDigit {
+				allNumeric = false
+			}
+			if !isDigit && !isAlpha && c != '-' {
+				return netip.Addr{}, false, fmt.Errorf("invalid character %q in hostname %q", c, s)
+			}
+		}
+	}
+	if allNumeric {
+		return netip.Addr{}, false, fmt.Errorf("non-canonical numeric address %q is forbidden", s)
+	}
+	return netip.Addr{}, false, nil
 }
 
 // ParseMeshConfig decodes and validates raw MeshConfig YAML.

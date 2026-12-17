@@ -14,10 +14,11 @@ import (
 
 // State tracks serving status and safe-mode reasons without ever blocking on I/O.
 type State struct {
-	serving     atomic.Bool
-	shuttingDwn atomic.Bool
-	mu          sync.RWMutex
-	safeReasons map[string]string
+	serving      atomic.Bool
+	shuttingDwn  atomic.Bool
+	watchdogOnce sync.Once
+	mu           sync.RWMutex
+	safeReasons  map[string]string
 }
 
 // New creates a health State (initially not serving).
@@ -74,25 +75,38 @@ func (s *State) InSafeMode() bool {
 }
 
 // StartWatchdog pings systemd WATCHDOG=1 every interval and sends RESTART_RESET=1
-// once after 10 minutes healthy, continuing through graceful stop until ctx cancels.
+// once after 10 continuous minutes outside safe-mode and shutdown, continuing
+// through graceful stop until ctx cancels. Safe to call more than once.
 func (s *State) StartWatchdog(ctx context.Context, interval time.Duration) {
 	if interval <= 0 {
 		interval = 15 * time.Second
 	}
-	go func() {
-		ping := time.NewTicker(interval)
-		reset := time.NewTimer(10 * time.Minute)
-		defer ping.Stop()
-		defer reset.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ping.C:
-				_ = platform.NotifySystemd("WATCHDOG=1")
-			case <-reset.C:
-				_ = platform.NotifySystemd("RESTART_RESET=1")
+	s.watchdogOnce.Do(func() {
+		go func() {
+			ping := time.NewTicker(interval)
+			defer ping.Stop()
+			var healthySince time.Time
+			resetSent := false
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ping.C:
+					_ = platform.NotifySystemd("WATCHDOG=1")
+					if !resetSent {
+						if s.InSafeMode() || s.ShuttingDown() {
+							healthySince = time.Time{}
+						} else {
+							if healthySince.IsZero() {
+								healthySince = now
+							} else if now.Sub(healthySince) >= 10*time.Minute {
+								_ = platform.NotifySystemd("RESTART_RESET=1")
+								resetSent = true
+							}
+						}
+					}
+				}
 			}
-		}
-	}()
+		}()
+	})
 }

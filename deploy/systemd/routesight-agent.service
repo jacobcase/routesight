@@ -3,17 +3,20 @@ Description=RouteSight Active Measurement Agent
 Documentation=https://github.com/jacobcase/routesight/blob/main/docs/user-guide.md
 After=network-online.target time-sync.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=notify
 User=routesight-agent
 Group=routesight-agent
 ExecStart=/usr/local/bin/routesight agent --config /etc/routesight-agent/agent.yaml
-Restart=on-failure
-RestartSec=3s
+Restart=always
+RestartSec=5s
+SuccessExitStatus=143
 TimeoutStartSec=30s
 TimeoutStopSec=15s
-WatchdogSec=60s
+WatchdogSec=30s
+LimitNOFILE=65536
 
 ConfigurationDirectory=routesight-agent
 ConfigurationDirectoryMode=0750

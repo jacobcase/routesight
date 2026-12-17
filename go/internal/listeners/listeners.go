@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jacobcase/routesight/go/internal/crypto/wirehmac"
@@ -17,6 +18,7 @@ import (
 	"github.com/jacobcase/routesight/go/internal/platform"
 	v1 "github.com/jacobcase/routesight/go/internal/proto/v1"
 	"github.com/jacobcase/routesight/go/internal/wire"
+	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/time/rate"
 )
 
@@ -26,19 +28,51 @@ const (
 	defaultIdleTime  = 60 * time.Second
 )
 
+const (
+	ProtoUDP        = "udp"
+	ProtoTCPAppPing = "tcp-app-ping"
+)
+
+// Metrics holds Prometheus listener counters matching dashboards/alerts/routesight.yaml.
+type Metrics struct {
+	AuthFailures *prometheus.CounterVec
+	ReplayDrops  *prometheus.CounterVec
+}
+
+// NewMetrics registers listener auth-failure and replay-drop counters on reg.
+func NewMetrics(reg prometheus.Registerer) *Metrics {
+	m := &Metrics{
+		AuthFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "routesight_listener_auth_failures_total",
+			Help: "Total listener HMAC authentication failures by listener.",
+		}, []string{"listener"}),
+		ReplayDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "routesight_listener_replay_drops_total",
+			Help: "Total listener replay/cap drops by listener.",
+		}, []string{"listener"}),
+	}
+	if reg != nil {
+		reg.MustRegister(m.AuthFailures, m.ReplayDrops)
+	}
+	return m
+}
+
 type dirPair struct {
-	src uint32
-	dst uint32
+	proto string
+	src   uint32
+	dst   uint32
 }
 
 type signerEntry struct {
-	keyID   uint32
-	primary bool
-	signer  *wirehmac.Signer
+	keyID       uint32
+	primary     bool
+	reqSigner   *wirehmac.Signer
+	replySigner *wirehmac.Signer
 }
 
-// KeyRing stores pooled zero-alloc HMAC signers swapped atomically on bundle reload.
-// Supports 2-generation overlap (trying primary first, then secondary).
+// KeyRing stores pooled zero-alloc directional HMAC signers separated by
+// protocol ("udp" vs "tcp-app-ping") and direction (request vs reply),
+// swapped atomically on bundle reload with 2-generation overlap.
 type KeyRing struct {
 	mu      sync.RWMutex
 	byPair  map[dirPair][]signerEntry
@@ -60,16 +94,29 @@ func (kr *KeyRing) Replace(entries []*v1.KeyEntry) {
 		if len(e.GetPairKey()) != 32 {
 			continue
 		}
-		var k wirehmac.Key
-		copy(k[:], e.GetPairKey())
-		se := signerEntry{
-			keyID:   e.GetKeyId(),
-			primary: e.GetPrimary(),
-			signer:  wirehmac.NewSigner(k),
+		var reqK wirehmac.Key
+		copy(reqK[:], e.GetPairKey())
+		reqSigner := wirehmac.NewSigner(reqK)
+
+		repSigner := reqSigner
+		if len(e.GetReplyPairKey()) == 32 {
+			var repK wirehmac.Key
+			copy(repK[:], e.GetReplyPairKey())
+			repSigner = wirehmac.NewSigner(repK)
 		}
-		dp := dirPair{src: e.GetSenderAgentId(), dst: e.GetPeerAgentId()}
+
+		proto := e.GetProtocol()
+		if proto == "" {
+			proto = ProtoUDP
+		}
+		se := signerEntry{
+			keyID:       e.GetKeyId(),
+			primary:     e.GetPrimary(),
+			reqSigner:   reqSigner,
+			replySigner: repSigner,
+		}
+		dp := dirPair{proto: proto, src: e.GetSenderAgentId(), dst: e.GetPeerAgentId()}
 		if se.primary {
-			// Put primary first for fast-path verification.
 			byPair[dp] = append([]signerEntry{se}, byPair[dp]...)
 			primary[dp] = se
 		} else {
@@ -82,26 +129,42 @@ func (kr *KeyRing) Replace(entries []*v1.KeyEntry) {
 	kr.mu.Unlock()
 }
 
-// Verify tries the active (primary + optional secondary) signers for (senderID, peerID)
-// and returns the matching Signer if valid.
-func (kr *KeyRing) Verify(senderID, peerID uint32, input []byte, tag [wirehmac.TagSize]byte) *wirehmac.Signer {
+// VerifyRequest validates an incoming request MAC for (proto, senderID -> peerID)
+// across active (primary + optional secondary) keys and returns the paired
+// reply-direction Signer on success.
+func (kr *KeyRing) VerifyRequest(proto string, senderID, peerID uint32, input []byte, tag [wirehmac.TagSize]byte) *wirehmac.Signer {
 	kr.mu.RLock()
-	list := kr.byPair[dirPair{src: senderID, dst: peerID}]
+	list := kr.byPair[dirPair{proto: proto, src: senderID, dst: peerID}]
 	kr.mu.RUnlock()
 	for _, se := range list {
-		if se.signer.Verify16(input, tag) {
-			return se.signer
+		if se.reqSigner.Verify16(input, tag) {
+			return se.replySigner
 		}
 	}
 	return nil
 }
 
-// PrimaryFor returns the active primary (keyID, Signer) for outbound (senderID -> peerID).
-func (kr *KeyRing) PrimaryFor(senderID, peerID uint32) (uint32, *wirehmac.Signer, bool) {
+// VerifyReply validates an incoming reply MAC for (proto, senderID -> peerID)
+// using the reply-direction signer across active (primary + optional secondary) keys.
+func (kr *KeyRing) VerifyReply(proto string, senderID, peerID uint32, input []byte, tag [wirehmac.TagSize]byte) bool {
 	kr.mu.RLock()
-	se, ok := kr.primary[dirPair{src: senderID, dst: peerID}]
+	list := kr.byPair[dirPair{proto: proto, src: senderID, dst: peerID}]
 	kr.mu.RUnlock()
-	return se.keyID, se.signer, ok
+	for _, se := range list {
+		if se.replySigner.Verify16(input, tag) {
+			return true
+		}
+	}
+	return false
+}
+
+// PrimaryFor returns the active primary (keyID, reqSigner, replySigner, ok)
+// for outbound (proto, senderID -> peerID).
+func (kr *KeyRing) PrimaryFor(proto string, senderID, peerID uint32) (uint32, *wirehmac.Signer, *wirehmac.Signer, bool) {
+	kr.mu.RLock()
+	se, ok := kr.primary[dirPair{proto: proto, src: senderID, dst: peerID}]
+	kr.mu.RUnlock()
+	return se.keyID, se.reqSigner, se.replySigner, ok
 }
 
 // ListenerStats exposes atomic listener counters for telemetry and tests.
@@ -121,6 +184,8 @@ type UDPListener struct {
 	hmacSlab    *ReplaySlab
 	unauthLRU   *UnauthLRU
 	conn        *net.UDPConn
+	authFailCtr prometheus.Counter
+	replayCtr   prometheus.Counter
 	Stats       ListenerStats
 
 	cancel context.CancelFunc
@@ -128,7 +193,7 @@ type UDPListener struct {
 }
 
 // StartUDPListener binds and starts a Probe 2 UDP reflector.
-func StartUDPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID uint32, keys *KeyRing, emitter *events.Emitter) (*UDPListener, error) {
+func StartUDPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID uint32, keys *KeyRing, emitter *events.Emitter, m ...*Metrics) (*UDPListener, error) {
 	bind := spec.GetBind()
 	if bind == "" {
 		bind = "0.0.0.0"
@@ -138,17 +203,27 @@ func StartUDPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID
 	if err != nil {
 		return nil, err
 	}
-	conn, err := net.ListenUDP("udp", uaddr)
+	isIPv6 := uaddr.IP != nil && uaddr.IP.To4() == nil
+	lc := net.ListenConfig{
+		Control: func(_, _ string, raw syscall.RawConn) error {
+			// Apply SO_REUSEPORT before bind().
+			_, _ = platform.ApplySocketOpts(raw, platform.SocketOpts{
+				IPv6:        isIPv6,
+				BufferBytes: 2 * 1024 * 1024,
+				RecvPktInfo: true,
+				ReusePort:   true,
+			})
+			return nil
+		},
+	}
+	pc, err := lc.ListenPacket(parent, "udp", addrStr)
 	if err != nil {
 		return nil, fmt.Errorf("udp listener %s bind %s: %w", spec.GetName(), addrStr, err)
 	}
-	if raw, err := conn.SyscallConn(); err == nil {
-		_, _ = platform.ApplySocketOpts(raw, platform.SocketOpts{
-			IPv6:        uaddr.IP.To4() == nil,
-			BufferBytes: 2 * 1024 * 1024,
-			RecvPktInfo: true,
-			ReusePort:   true,
-		})
+	conn, ok := pc.(*net.UDPConn)
+	if !ok {
+		_ = pc.Close()
+		return nil, fmt.Errorf("udp listener %s: unexpected packet conn type %T", spec.GetName(), pc)
 	}
 
 	ctx, cancel := context.WithCancel(parent)
@@ -160,6 +235,10 @@ func StartUDPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID
 		conn:        conn,
 		cancel:      cancel,
 		done:        make(chan struct{}),
+	}
+	if len(m) > 0 && m[0] != nil {
+		l.authFailCtr = m[0].AuthFailures.WithLabelValues(spec.GetName())
+		l.replayCtr = m[0].ReplayDrops.WithLabelValues(spec.GetName())
 	}
 	if spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC {
 		l.hmacSlab = NewReplaySlab(int(spec.GetReplayStateTotal()), int(spec.GetReplayStatePerSource()), defaultIdleExpiry)
@@ -233,9 +312,24 @@ func (l *UDPListener) serveLoop(ctx context.Context) {
 	}
 }
 
+func (l *UDPListener) incAuthFail() {
+	l.Stats.AuthFailures.Add(1)
+	if l.authFailCtr != nil {
+		l.authFailCtr.Inc()
+	}
+}
+
+func (l *UDPListener) incReplayDrop() {
+	l.Stats.ReplayDrops.Add(1)
+	if l.replayCtr != nil {
+		l.replayCtr.Inc()
+	}
+}
+
 // ProcessPacket validates one Probe 2 UDP request in-place and rewrites it into a reply.
 func (l *UDPListener) ProcessPacket(ctx context.Context, pkt []byte, srcIP netip.Addr) (int, bool) {
-	rxNs := platform.BootTimeNow().Nanoseconds()
+	rxMonoNs := platform.BootTimeNow().Nanoseconds()
+	rxWallNs := time.Now().UnixNano()
 	requireHMAC := l.spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC
 	req, err := wire.DecodeProbe2(pkt, requireHMAC)
 	if err != nil {
@@ -248,46 +342,46 @@ func (l *UDPListener) ProcessPacket(ctx context.Context, pkt []byte, srcIP netip
 
 	var replySigner *wirehmac.Signer
 	if requireHMAC {
-		if l.keys == nil {
-			l.Stats.AuthFailures.Add(1)
+		if l.keys == nil || l.selfAgentID == 0 || req.TargetAgentID != l.selfAgentID {
+			l.incAuthFail()
 			l.emit(ctx, events.ListenerAuthFail, srcIP)
 			return 0, false
 		}
-		s := l.keys.Verify(req.SenderAgentID, l.selfAgentID, wire.Probe2MACInput(pkt), req.HMACTag)
+		s := l.keys.VerifyRequest(ProtoUDP, req.SenderAgentID, l.selfAgentID, wire.Probe2MACInput(pkt), req.HMACTag)
 		if s == nil {
-			l.Stats.AuthFailures.Add(1)
+			l.incAuthFail()
 			l.emit(ctx, events.ListenerAuthFail, srcIP)
 			return 0, false
 		}
 		res := l.hmacSlab.CheckAndAdvance(ReplayKey{
 			SenderAgentID: req.SenderAgentID,
-			InstanceID:    req.InstanceID.Lo32(),
-		}, srcIP, req.Seq, rxNs)
+			InstanceID:    req.InstanceID,
+		}, srcIP, req.Seq, rxMonoNs)
 		switch res {
 		case ReplayAccept:
 		case ReplayPerSourceCap:
-			l.Stats.ReplayDrops.Add(1)
+			l.incReplayDrop()
 			l.emit(ctx, events.ListenerReplayStatePerSrcCap, srcIP)
 			return 0, false
 		default:
-			l.Stats.ReplayDrops.Add(1)
+			l.incReplayDrop()
 			l.emit(ctx, events.ListenerReplayDrop, srcIP)
 			return 0, false
 		}
 		replySigner = s
 	} else {
-		if !l.unauthLRU.CheckAndAdvance(srcIP, req.InstanceID.Lo32(), req.Seq) {
-			l.Stats.ReplayDrops.Add(1)
+		if !l.unauthLRU.CheckAndAdvance(srcIP, req.InstanceID, req.Seq) {
+			l.incReplayDrop()
 			l.emit(ctx, events.ListenerReplayDrop, srcIP)
 			return 0, false
 		}
 	}
 
-	txNs := platform.BootTimeNow().Nanoseconds()
-	recv100 := uint32((rxNs / 100) & 0xffffffff)
+	txMonoNs := platform.BootTimeNow().Nanoseconds()
+	recv100 := uint32((rxWallNs / 100) & 0xffffffff)
 	reflect100 := uint32(0)
-	if txNs > rxNs {
-		d := (txNs - rxNs) / 100
+	if txMonoNs > rxMonoNs {
+		d := (txMonoNs - rxMonoNs) / 100
 		if d > 0xffffffff {
 			d = 0xffffffff
 		}
@@ -304,26 +398,32 @@ func (l *UDPListener) emit(ctx context.Context, typ events.Type, src netip.Addr)
 }
 
 // TCPListener implements the Probe 3 (TCP app-ping) reflector with connection caps,
-// post-accept rate limiting, 30 s stall deadline, idle timeout, and close-on-first-auth-fail.
+// per-source CIDR caps, post-accept rate limiting, 30 s stall deadline, idle timeout,
+// and close-on-first-auth-fail.
 type TCPListener struct {
-	spec        *v1.ListenerSpec
-	selfAgentID uint32
-	keys        *KeyRing
-	emitter     *events.Emitter
-	hmacSlab    *ReplaySlab
-	unauthLRU   *UnauthLRU
-	ln          net.Listener
-	connSem     chan struct{}
-	acceptLim   *rate.Limiter
-	idleTimeout time.Duration
-	Stats       ListenerStats
+	spec          *v1.ListenerSpec
+	selfAgentID   uint32
+	keys          *KeyRing
+	emitter       *events.Emitter
+	hmacSlab      *ReplaySlab
+	unauthLRU     *UnauthLRU
+	ln            net.Listener
+	connSem       chan struct{}
+	acceptLim     *rate.Limiter
+	idleTimeout   time.Duration
+	perSrcMaxConn int
+	srcConnMu     sync.Mutex
+	srcConns      map[[16]byte]int
+	authFailCtr   prometheus.Counter
+	replayCtr     prometheus.Counter
+	Stats         ListenerStats
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
 
 // StartTCPListener binds and starts a Probe 3 TCP app-ping reflector.
-func StartTCPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID uint32, keys *KeyRing, emitter *events.Emitter) (*TCPListener, error) {
+func StartTCPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID uint32, keys *KeyRing, emitter *events.Emitter, m ...*Metrics) (*TCPListener, error) {
 	bind := spec.GetBind()
 	if bind == "" {
 		bind = "0.0.0.0"
@@ -337,6 +437,13 @@ func StartTCPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID
 	if maxConns <= 0 {
 		maxConns = defaultMaxConns
 	}
+	perSrcMax := maxConns / 8
+	if perSrcMax < 16 {
+		perSrcMax = 16
+	}
+	if perSrcMax > maxConns {
+		perSrcMax = maxConns
+	}
 	idle := time.Duration(spec.GetIdleTimeoutMs()) * time.Millisecond
 	if idle <= 0 {
 		idle = defaultIdleTime
@@ -344,15 +451,21 @@ func StartTCPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID
 
 	ctx, cancel := context.WithCancel(parent)
 	l := &TCPListener{
-		spec:        spec,
-		selfAgentID: selfAgentID,
-		keys:        keys,
-		emitter:     emitter,
-		ln:          ln,
-		connSem:     make(chan struct{}, maxConns),
-		acceptLim:   rate.NewLimiter(rate.Limit(maxConns), maxConns),
-		idleTimeout: idle,
-		cancel:      cancel,
+		spec:          spec,
+		selfAgentID:   selfAgentID,
+		keys:          keys,
+		emitter:       emitter,
+		ln:            ln,
+		connSem:       make(chan struct{}, maxConns),
+		acceptLim:     rate.NewLimiter(rate.Limit(maxConns), maxConns),
+		idleTimeout:   idle,
+		perSrcMaxConn: perSrcMax,
+		srcConns:      make(map[[16]byte]int),
+		cancel:        cancel,
+	}
+	if len(m) > 0 && m[0] != nil {
+		l.authFailCtr = m[0].AuthFailures.WithLabelValues(spec.GetName())
+		l.replayCtr = m[0].ReplayDrops.WithLabelValues(spec.GetName())
 	}
 	if spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC {
 		l.hmacSlab = NewReplaySlab(int(spec.GetReplayStateTotal()), int(spec.GetReplayStatePerSource()), defaultIdleExpiry)
@@ -367,12 +480,26 @@ func StartTCPListener(parent context.Context, spec *v1.ListenerSpec, selfAgentID
 // Addr returns the bound TCP address.
 func (l *TCPListener) Addr() net.Addr { return l.ln.Addr() }
 
-// Close stops accepting new TCP connections and waits for active handlers to exit.
+// Close stops accepting new TCP connections, unblocks active connections, and waits for exit.
 func (l *TCPListener) Close() error {
 	l.cancel()
 	err := l.ln.Close()
 	l.wg.Wait()
 	return err
+}
+
+func (l *TCPListener) incAuthFail() {
+	l.Stats.AuthFailures.Add(1)
+	if l.authFailCtr != nil {
+		l.authFailCtr.Inc()
+	}
+}
+
+func (l *TCPListener) incReplayDrop() {
+	l.Stats.ReplayDrops.Add(1)
+	if l.replayCtr != nil {
+		l.replayCtr.Inc()
+	}
 }
 
 func (l *TCPListener) acceptLoop(ctx context.Context) {
@@ -389,26 +516,57 @@ func (l *TCPListener) acceptLoop(ctx context.Context) {
 			_ = conn.Close()
 			continue
 		}
+		var srcIP netip.Addr
+		if ta, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+			srcIP, _ = netip.AddrFromSlice(ta.IP)
+			srcIP = srcIP.Unmap()
+		}
+		srcBkt := srcBucketKey(srcIP)
+		l.srcConnMu.Lock()
+		if l.srcConns[srcBkt] >= l.perSrcMaxConn {
+			l.srcConnMu.Unlock()
+			_ = conn.Close()
+			continue
+		}
+		l.srcConns[srcBkt]++
+		l.srcConnMu.Unlock()
+
 		select {
 		case l.connSem <- struct{}{}:
 			l.wg.Add(1)
-			go l.handleConn(ctx, conn)
+			go l.handleConn(ctx, conn, srcIP, srcBkt)
 		default:
+			l.releaseSrcConn(srcBkt)
 			_ = conn.Close()
 		}
 	}
 }
 
-func (l *TCPListener) handleConn(ctx context.Context, conn net.Conn) {
+func (l *TCPListener) releaseSrcConn(srcBkt [16]byte) {
+	l.srcConnMu.Lock()
+	if c := l.srcConns[srcBkt]; c <= 1 {
+		delete(l.srcConns, srcBkt)
+	} else {
+		l.srcConns[srcBkt] = c - 1
+	}
+	l.srcConnMu.Unlock()
+}
+
+func (l *TCPListener) handleConn(ctx context.Context, conn net.Conn, srcIP netip.Addr, srcBkt [16]byte) {
+	// Immediately close conn when listener ctx cancels so Close() never stalls on idleTimeout.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer func() {
+		stopClose()
 		_ = conn.Close()
+		l.releaseSrcConn(srcBkt)
 		<-l.connSem
 		l.wg.Done()
 	}()
-	var srcIP netip.Addr
-	if ta, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
-		srcIP, _ = netip.AddrFromSlice(ta.IP)
-		srcIP = srcIP.Unmap()
+
+	if tc, ok := conn.(*net.TCPConn); ok {
+		if raw, err := tc.SyscallConn(); err == nil {
+			_, _ = platform.SetTCPUserTimeout(raw, tcpStallDeadline)
+		}
 	}
 
 	requireHMAC := l.spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC
@@ -417,17 +575,14 @@ func (l *TCPListener) handleConn(ctx context.Context, conn net.Conn) {
 	frameOut := make([]byte, 2+wire.Probe3MaxLen)
 
 	for {
-		dl := l.idleTimeout
-		if dl > tcpStallDeadline {
-			dl = tcpStallDeadline
-		}
-		_ = conn.SetReadDeadline(time.Now().Add(dl))
+		// Use configured idleTimeout between frames; use tcpStallDeadline mid-frame.
+		_ = conn.SetReadDeadline(time.Now().Add(l.idleTimeout))
 		if _, err := io.ReadFull(conn, hdr[:]); err != nil {
 			return
 		}
 		frameLen := binary.BigEndian.Uint16(hdr[:])
 		if err := wire.ValidateProbe3Len(frameLen, requireHMAC); err != nil {
-			l.Stats.AuthFailures.Add(1)
+			l.incAuthFail()
 			return
 		}
 		body := bodyBuf[:frameLen]
@@ -440,37 +595,46 @@ func (l *TCPListener) handleConn(ctx context.Context, conn net.Conn) {
 		rxNs := platform.BootTimeNow().Nanoseconds()
 		req, err := wire.DecodeProbe3Body(body, requireHMAC)
 		if err != nil {
-			l.Stats.AuthFailures.Add(1)
+			l.incAuthFail()
 			return
 		}
 
-		var signer *wirehmac.Signer
+		var replySigner *wirehmac.Signer
 		if requireHMAC {
-			if l.keys == nil {
-				l.Stats.AuthFailures.Add(1)
+			if l.keys == nil || l.selfAgentID == 0 || req.TargetAgentID != l.selfAgentID {
+				l.incAuthFail()
+				if l.emitter != nil {
+					l.emitter.Emit(ctx, events.ListenerAuthFail, map[string]any{"listener": l.spec.GetName(), "src": srcIP.String()})
+				}
 				return
 			}
-			s := l.keys.Verify(req.SenderAgentID, l.selfAgentID, wire.Probe3MACInput(body), req.HMACTag)
+			s := l.keys.VerifyRequest(ProtoTCPAppPing, req.SenderAgentID, l.selfAgentID, wire.Probe3MACInput(body), req.HMACTag)
 			if s == nil {
-				l.Stats.AuthFailures.Add(1)
+				l.incAuthFail()
+				if l.emitter != nil {
+					l.emitter.Emit(ctx, events.ListenerAuthFail, map[string]any{"listener": l.spec.GetName(), "src": srcIP.String()})
+				}
 				return // close immediately on first auth failure
 			}
 			if l.hmacSlab.CheckAndAdvance(ReplayKey{
 				SenderAgentID: req.SenderAgentID,
-				InstanceID:    req.InstanceID.Lo32(),
+				InstanceID:    req.InstanceID,
 			}, srcIP, req.Seq, rxNs) != ReplayAccept {
-				l.Stats.ReplayDrops.Add(1)
+				l.incReplayDrop()
+				if l.emitter != nil {
+					l.emitter.Emit(ctx, events.ListenerReplayDrop, map[string]any{"listener": l.spec.GetName(), "src": srcIP.String()})
+				}
 				return
 			}
-			signer = s
+			replySigner = s
 		} else {
-			if !l.unauthLRU.CheckAndAdvance(srcIP, req.InstanceID.Lo32(), req.Seq) {
-				l.Stats.ReplayDrops.Add(1)
+			if !l.unauthLRU.CheckAndAdvance(srcIP, req.InstanceID, req.Seq) {
+				l.incReplayDrop()
 				return
 			}
 		}
 
-		wire.WriteProbe3ReplyBodyInPlace(body, l.selfAgentID, platform.BootTimeNow().Nanoseconds(), signer)
+		wire.WriteProbe3ReplyBodyInPlace(body, l.selfAgentID, time.Now().UnixNano(), replySigner)
 		binary.BigEndian.PutUint16(frameOut[:2], frameLen)
 		copy(frameOut[2:2+frameLen], body)
 		_ = conn.SetWriteDeadline(time.Now().Add(tcpStallDeadline))

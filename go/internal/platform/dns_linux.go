@@ -400,18 +400,19 @@ func ParseDNSResponse(raw []byte, expectedTXID uint16, expectedQName dnsmessage.
 	if err != nil {
 		return DNSResult{}, err
 	}
-	if !hdr.Response || hdr.ID != expectedTXID {
+	if !hdr.Response || hdr.OpCode != 0 || hdr.ID != expectedTXID {
 		return DNSResult{}, errors.New("dns header mismatch")
 	}
 	q, err := p.Question()
 	if err != nil {
 		return DNSResult{}, err
 	}
-	if !strings.EqualFold(q.Name.String(), expectedQName.String()) || q.Type != expectedType {
+	if !strings.EqualFold(q.Name.String(), expectedQName.String()) || q.Type != expectedType || q.Class != dnsmessage.ClassINET {
 		return DNSResult{}, errors.New("dns question mismatch")
 	}
-	if err := p.SkipAllQuestions(); err != nil {
-		return DNSResult{}, err
+	// Require QDCOUNT == 1.
+	if _, err := p.Question(); !errors.Is(err, dnsmessage.ErrSectionDone) {
+		return DNSResult{}, errors.New("dns response has unexpected extra questions")
 	}
 
 	switch hdr.RCode {
@@ -438,6 +439,12 @@ func ParseDNSResponse(raw []byte, expectedTXID uint16, expectedQName dnsmessage.
 		}
 		if err != nil {
 			return DNSResult{}, err
+		}
+		if rh.Class != dnsmessage.ClassINET {
+			if err := p.SkipAnswer(); err != nil {
+				return DNSResult{}, err
+			}
+			continue
 		}
 		owner := strings.ToLower(rh.Name.String())
 		switch rh.Type {
@@ -470,36 +477,47 @@ func ParseDNSResponse(raw []byte, expectedTXID uint16, expectedQName dnsmessage.
 		}
 	}
 
-	// Walk CNAME chain from qname with cycle detection & depth cap.
-	cur := strings.ToLower(expectedQName.String())
-	visited := map[string]bool{cur: true}
-	var minTTL uint32 = 0xffffffff
-	for depth := 0; depth < maxCNAMEDepth; depth++ {
-		if recs := byName[cur]; len(recs) > 0 {
-			out := make([]netip.Addr, 0, min(len(recs), maxRRsetAddrs))
-			for _, rec := range recs {
-				if len(out) >= maxRRsetAddrs {
-					break
+	// Only return positive answers on RCodeSuccess; NXDOMAIN always falls through to negative SOA parsing.
+	if hdr.RCode == dnsmessage.RCodeSuccess {
+		cur := strings.ToLower(expectedQName.String())
+		visited := map[string]bool{cur: true}
+		var minTTL uint32 = 0xffffffff
+		for depth := 0; depth <= maxCNAMEDepth; depth++ {
+			if recs := byName[cur]; len(recs) > 0 {
+				out := make([]netip.Addr, 0, min(len(recs), maxRRsetAddrs))
+				for _, rec := range recs {
+					if len(out) >= maxRRsetAddrs {
+						break
+					}
+					a := rec.addr.Unmap().WithZone("")
+					if (expectedType == dnsmessage.TypeA && !a.Is4()) || (expectedType == dnsmessage.TypeAAAA && !a.Is6()) {
+						continue
+					}
+					if rec.ttl < minTTL {
+						minTTL = rec.ttl
+					}
+					out = append(out, a)
 				}
-				if rec.ttl < minTTL {
-					minTTL = rec.ttl
+				if len(out) > 0 {
+					return DNSResult{Addrs: out, TTL: time.Duration(minTTL) * time.Second}, nil
 				}
-				out = append(out, rec.addr.Unmap().WithZone(""))
 			}
-			return DNSResult{Addrs: out, TTL: time.Duration(minTTL) * time.Second}, nil
+			cn, ok := cnames[cur]
+			if !ok {
+				break
+			}
+			if depth == maxCNAMEDepth {
+				return DNSResult{}, errors.New("dns cname chain exceeds max depth")
+			}
+			if visited[cn.target] {
+				return DNSResult{}, errors.New("dns cname cycle detected")
+			}
+			visited[cn.target] = true
+			if cn.ttl < minTTL {
+				minTTL = cn.ttl
+			}
+			cur = cn.target
 		}
-		cn, ok := cnames[cur]
-		if !ok {
-			break
-		}
-		if visited[cn.target] {
-			return DNSResult{}, errors.New("dns cname cycle detected")
-		}
-		visited[cn.target] = true
-		if cn.ttl < minTTL {
-			minTTL = cn.ttl
-		}
-		cur = cn.target
 	}
 
 	// Negative response (NXDOMAIN or NODATA): inspect Authority section for SOA.

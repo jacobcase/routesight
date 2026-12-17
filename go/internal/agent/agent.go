@@ -58,6 +58,7 @@ type Options struct {
 	FetchClient   FetchClient // optional override for tests
 	Logger        *slog.Logger
 	SkipAdminSock bool
+	SkipWatchdog  bool
 }
 
 type runningListener struct {
@@ -68,15 +69,18 @@ type runningListener struct {
 
 // Runtime is the complete RouteSight Agent daemon.
 type Runtime struct {
-	cfg       *config.AgentConfig
-	logger    *slog.Logger
-	stateDir  string
-	runDir    string
-	senderSt  *probes.SenderState
-	dnsCache  *dns.Cache
-	demuxer   *icmperr.Demuxer
-	keyRing   *listeners.KeyRing
-	registry  *prometheus.Registry
+	cfg             *config.AgentConfig
+	skipWatchdog    bool
+	logger          *slog.Logger
+	stateDir        string
+	runDir          string
+	senderSt        *probes.SenderState
+	dnsCache        *dns.Cache
+	demuxer         *icmperr.Demuxer
+	stopICMPReaders func()
+	keyRing         *listeners.KeyRing
+	listenerMetrics *listeners.Metrics
+	registry        *prometheus.Registry
 	emitter   *events.Emitter
 	logWriter *eventlog.RotatingWriter
 	logFwd    *eventlog.Forwarder
@@ -101,9 +105,11 @@ type Runtime struct {
 	tlsCertNotAfterGauge prometheus.Gauge
 	totalSent            atomic.Uint64
 	totalTrigs           atomic.Uint64
+	dnsRR                atomic.Uint64
 	cpConnected          atomic.Bool
 	usingCached          atomic.Bool
 
+	reconcileMu   sync.Mutex
 	mu            sync.RWMutex
 	lastCPErr     string
 	activeBundle  *v1.AgentBundle
@@ -218,6 +224,7 @@ func New(opts Options) (*Runtime, error) {
 
 	rt := &Runtime{
 		cfg:                  cfg,
+		skipWatchdog:         opts.SkipWatchdog,
 		logger:               logger,
 		stateDir:             stateDir,
 		runDir:               runDir,
@@ -225,6 +232,7 @@ func New(opts Options) (*Runtime, error) {
 		dnsCache:             dns.NewCache(platform.NewDNSResolver(), platform.DNSQueryOpts{}),
 		demuxer:              icmperr.NewDemuxer(emitter, reg, icmperr.DefaultQueueDepth),
 		keyRing:              listeners.NewKeyRing(nil),
+		listenerMetrics:      listeners.NewMetrics(reg),
 		registry:             reg,
 		emitter:              emitter,
 		logWriter:            logWriter,
@@ -242,6 +250,13 @@ func New(opts Options) (*Runtime, error) {
 		activeListens:        make(map[string]*runningListener),
 	}
 
+	cleanupOnErr := func() {
+		emitter.Close()
+		if logWriter != nil {
+			_ = logWriter.Close()
+		}
+	}
+
 	if cfg.CertPath != "" && cfg.KeyPath != "" {
 		rt.certRel, err = tlsutil.NewReloadingCert(cfg.CertPath, cfg.KeyPath, "", logger, func(leaf *x509.Certificate) {
 			if leaf != nil {
@@ -249,6 +264,7 @@ func New(opts Options) (*Runtime, error) {
 			}
 		})
 		if err != nil {
+			cleanupOnErr()
 			return nil, fmt.Errorf("load agent cert: %w", err)
 		}
 		if rt.certRel.Leaf() != nil {
@@ -258,6 +274,7 @@ func New(opts Options) (*Runtime, error) {
 	if cfg.TrustBundlePath != "" {
 		rt.trustRel, err = tlsutil.NewReloadingTrustBundle(cfg.TrustBundlePath, logger, nil)
 		if err != nil {
+			cleanupOnErr()
 			return nil, fmt.Errorf("load agent trust bundle: %w", err)
 		}
 	}
@@ -265,6 +282,7 @@ func New(opts Options) (*Runtime, error) {
 	if cfg.MetricsPush.Endpoint != "" {
 		allowInsec := cfg.MetricsPush.AllowInsecureLoopback != nil && bool(*cfg.MetricsPush.AllowInsecureLoopback)
 		if err := metrics.ValidateEndpoint(cfg.MetricsPush.Endpoint, allowInsec); err != nil {
+			cleanupOnErr()
 			return nil, err
 		}
 		rt.pusher = metrics.NewPusher(reg, metrics.PushConfig{
@@ -273,6 +291,8 @@ func New(opts Options) (*Runtime, error) {
 			ExtLabelValue: cfg.AgentID,
 			FlushInterval: cfg.MetricsPush.FlushInterval.Duration,
 			BufferCap:     cfg.MetricsPush.BufferCapacity,
+			Client:        tlsutil.HTTPClient(rt.trustRel, rt.certRel, 30*time.Second),
+			AuthHeader:    platform.BearerAuthHeaderFunc(cfg.MetricsPush.BearerTokenPath),
 			Logger:        logger,
 		})
 	}
@@ -294,6 +314,10 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if r.trustRel != nil {
 		r.trustRel.StartPoll(runCtx)
 	}
+	r.stopICMPReaders = r.demuxer.StartReaders(runCtx)
+	if !r.skipWatchdog {
+		r.health.StartWatchdog(runCtx, 15*time.Second)
+	}
 
 	// Hydrate cached last_reconciled.bundle so agent survives CP outage on boot.
 	if cached, err := r.loadCachedBundle(); err == nil && cached != nil {
@@ -307,7 +331,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	// Start AgentAdmin read-only Unix socket.
 	sockPath := r.cfg.AdminSocket
 	if sockPath == "" {
-		sockPath = filepath.Join(r.runDir, "agent-admin.sock")
+		sockPath = filepath.Join(r.runDir, "admin.sock")
 	}
 	if sockPath != "disabled" {
 		srv, err := admin.Start(sockPath, VersionString, GitCommit, r.StatusSnapshot)
@@ -326,6 +350,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 			Endpoint:              r.cfg.EventLog.ForwardEndpoint,
 			StreamFields:          "service,agent",
 			AllowInsecureLoopback: allowInsec,
+			AuthHeader:            platform.BearerAuthHeaderFunc(r.cfg.EventLog.BearerTokenPath),
+			Client:                tlsutil.HTTPClient(r.trustRel, r.certRel, 15*time.Second),
 			Logger:                r.logger,
 		})
 		if err != nil {
@@ -340,7 +366,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 		if flushInt <= 0 {
 			flushInt = 15 * time.Second
 		}
+		r.pollWG.Add(1)
 		go func() {
+			defer r.pollWG.Done()
 			t := time.NewTicker(flushInt)
 			defer t.Stop()
 			for {
@@ -392,6 +420,9 @@ func (r *Runtime) Stop() error {
 	if r.adminSrv != nil {
 		r.adminSrv.Stop()
 	}
+	if r.stopICMPReaders != nil {
+		r.stopICMPReaders()
+	}
 	if r.cpConn != nil {
 		_ = r.cpConn.Close()
 	}
@@ -414,11 +445,13 @@ func (r *Runtime) Stop() error {
 }
 
 // ReconcileBundle atomically swaps keys, egress policy, listeners (keep-previous),
-// and probe schedules to match b, persisting last_reconciled.bundle to disk.
+// and probe schedules to match b, persisting last_reconciled.bundle (keyless) to disk.
 func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error {
 	if b == nil {
 		return errors.New("nil bundle")
 	}
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
 
 	// Build live egress evaluator from bundle snapshot.
 	var ev *config.EgressEvaluator
@@ -443,18 +476,26 @@ func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error 
 	// Swap key ring immediately so listeners & senders see new keys before schedule swap.
 	r.keyRing.Replace(b.GetKeys())
 
+	maxWin := time.Duration(b.GetMaxTriggerWindowMs()) * time.Millisecond
 	disp := triggers.NewDispatcher(
 		int(b.GetMaxTriggerChainDepth()),
-		time.Duration(b.GetMaxTriggerWindowMs())*time.Millisecond,
+		maxWin,
 		r.emitter,
 		func(tctx context.Context, tr *v1.TriggerSpec, pinned netip.Addr, depth int) {
 			r.totalTrigs.Add(1)
 			r.triggerFiresTotal.WithLabelValues(tr.GetName()).Inc()
-			r.runTriggeredProbe(tctx, tr, pinned, depth)
+			r.probeWG.Add(1)
+			go func() {
+				defer r.probeWG.Done()
+				r.runTriggeredProbe(tctx, tr, pinned, depth)
+			}()
 		},
 	)
+	disp.OnBudgetExhausted = func(triggerID string) {
+		r.triggerBudgetTotal.WithLabelValues(triggerID).Inc()
+	}
 
-	// Reconcile listeners with keep-previous semantics.
+	// Reconcile listeners with keep-previous semantics (without holding r.mu across I/O).
 	r.reconcileListeners(ctx, b)
 
 	// Swap probe workers.
@@ -477,7 +518,8 @@ func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error 
 		var ring *triggers.RingBuffer
 		var compiledRules []*triggers.CompiledRule
 		if len(spec.GetTriggers()) > 0 {
-			ring = triggers.NewRingBuffer(1024)
+			interval := time.Duration(spec.GetIntervalMs()) * time.Millisecond
+			ring = triggers.NewRingBuffer(triggers.RingCapacityFor(maxWin, interval))
 			compiledRules, _ = disp.Compile(spec.GetTriggers())
 		}
 		r.probeWG.Add(1)
@@ -494,35 +536,45 @@ func (r *Runtime) reconcileListeners(ctx context.Context, b *v1.AgentBundle) {
 		desired[ls.GetName()] = ls
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	var toClose []*runningListener
+	var toStart []string
 
-	// Remove listeners no longer in bundle or whose spec changed.
+	r.mu.Lock()
 	for name, rl := range r.activeListens {
 		ds, keep := desired[name]
 		if !keep || listenerSpecHash(ds) != rl.specHash {
-			if rl.udp != nil {
-				_ = rl.udp.Close()
-			}
-			if rl.tcp != nil {
-				_ = rl.tcp.Close()
-			}
+			toClose = append(toClose, rl)
 			delete(r.activeListens, name)
 		}
 	}
-
-	// Start newly added or changed listeners.
-	for name, ds := range desired {
-		if _, running := r.activeListens[name]; running {
-			continue
+	for name := range desired {
+		if _, running := r.activeListens[name]; !running {
+			toStart = append(toStart, name)
 		}
+	}
+	r.mu.Unlock()
+
+	// Perform blocking Close() outside r.mu.
+	for _, rl := range toClose {
+		if rl.udp != nil {
+			_ = rl.udp.Close()
+		}
+		if rl.tcp != nil {
+			_ = rl.tcp.Close()
+		}
+	}
+
+	// Start newly added or changed listeners outside r.mu.
+	started := make(map[string]*runningListener, len(toStart))
+	for _, name := range toStart {
+		ds := desired[name]
 		rl := &runningListener{specHash: listenerSpecHash(ds)}
 		var err error
 		switch ds.GetProtocol() {
 		case "udp":
-			rl.udp, err = listeners.StartUDPListener(ctx, ds, b.GetSenderAgentId(), r.keyRing, r.emitter)
+			rl.udp, err = listeners.StartUDPListener(ctx, ds, b.GetSenderAgentId(), r.keyRing, r.emitter, r.listenerMetrics)
 		case "tcp":
-			rl.tcp, err = listeners.StartTCPListener(ctx, ds, b.GetSenderAgentId(), r.keyRing, r.emitter)
+			rl.tcp, err = listeners.StartTCPListener(ctx, ds, b.GetSenderAgentId(), r.keyRing, r.emitter, r.listenerMetrics)
 		default:
 			err = fmt.Errorf("unsupported listener protocol %q", ds.GetProtocol())
 		}
@@ -531,7 +583,15 @@ func (r *Runtime) reconcileListeners(ctx context.Context, b *v1.AgentBundle) {
 			r.emitter.Emit(ctx, events.ListenerLoadError, map[string]any{"listener": name, "err": err.Error()})
 			continue
 		}
-		r.activeListens[name] = rl
+		started[name] = rl
+	}
+
+	if len(started) > 0 {
+		r.mu.Lock()
+		for name, rl := range started {
+			r.activeListens[name] = rl
+		}
+		r.mu.Unlock()
 	}
 }
 
@@ -570,7 +630,7 @@ func (r *Runtime) runProbeLoop(ctx context.Context, selfID uint32, spec *v1.Prob
 	}
 }
 
-func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pinned netip.Addr, _ int) {
+func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pinned netip.Addr, depth int) {
 	spec := tr.GetTargetProbeSpec()
 	if spec == nil {
 		return
@@ -581,6 +641,7 @@ func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pin
 		selfID = r.activeBundle.GetSenderAgentId()
 	}
 	ev := r.egressEval
+	disp := r.dispatcher
 	r.mu.RUnlock()
 
 	dst := pinned
@@ -591,6 +652,7 @@ func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pin
 			return
 		}
 	} else if ev != nil && !ev.Allow(dst) {
+		r.egressDeniedTotal.Inc()
 		r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
 			"probe_instance": tr.GetName(),
 			"dst":            dst.String(),
@@ -605,41 +667,62 @@ func (r *Runtime) runTriggeredProbe(ctx context.Context, tr *v1.TriggerSpec, pin
 		Emitter:     r.emitter,
 	}, spec, dst, nil)
 	r.observeOutcome(spec, outcome)
+	if disp != nil && len(spec.GetTriggers()) > 0 {
+		if rules, err := disp.Compile(spec.GetTriggers()); err == nil && len(rules) > 0 {
+			ring := triggers.NewRingBuffer(64)
+			disp.Evaluate(ctx, ring, rules, outcome, depth)
+		}
+	}
 }
 
 func (r *Runtime) resolveAndCheckEgress(ctx context.Context, spec *v1.ProbeSpec) (netip.Addr, bool) {
 	addrStr := spec.GetTargetAddress()
-	var dst netip.Addr
-	if parsed, err := config.ParseStrictIP(addrStr); err == nil {
-		dst = parsed
-	} else {
-		addrs, err := r.dnsCache.Resolve(ctx, addrStr, false)
-		if err != nil || len(addrs) == 0 {
-			addrs, err = r.dnsCache.Resolve(ctx, addrStr, true)
-		}
-		if err != nil || len(addrs) == 0 {
-			r.dnsUnresolvedTotal.Inc()
-			r.emitter.Emit(ctx, events.DNSUnresolved, map[string]any{
-				"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
-				"host":           addrStr,
-			})
-			return netip.Addr{}, false
-		}
-		dst = addrs[0]
-	}
-
 	r.mu.RLock()
 	ev := r.egressEval
 	r.mu.RUnlock()
-	if ev != nil && !ev.Allow(dst) {
-		r.egressDeniedTotal.Inc()
-		r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
+
+	if parsed, err := config.ParseStrictIP(addrStr); err == nil {
+		if ev != nil && !ev.Allow(parsed) {
+			r.egressDeniedTotal.Inc()
+			r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
+				"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
+				"dst":            parsed.String(),
+			})
+			return netip.Addr{}, false
+		}
+		return parsed, true
+	}
+
+	addrs, err := r.dnsCache.Resolve(ctx, addrStr, false)
+	if err != nil || len(addrs) == 0 {
+		addrs, err = r.dnsCache.Resolve(ctx, addrStr, true)
+	}
+	if err != nil || len(addrs) == 0 {
+		r.dnsUnresolvedTotal.Inc()
+		r.emitter.Emit(ctx, events.DNSUnresolved, map[string]any{
 			"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
-			"dst":            dst.String(),
+			"host":           addrStr,
 		})
 		return netip.Addr{}, false
 	}
-	return dst, true
+
+	// Filter all resolved IPs through egress policy and round-robin across allowed IPs.
+	allowed := make([]netip.Addr, 0, len(addrs))
+	for _, a := range addrs {
+		if ev == nil || ev.Allow(a) {
+			allowed = append(allowed, a)
+		}
+	}
+	if len(allowed) == 0 {
+		r.egressDeniedTotal.Inc()
+		r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
+			"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
+			"dst":            addrs[0].String(),
+		})
+		return netip.Addr{}, false
+	}
+	idx := r.dnsRR.Add(1) - 1
+	return allowed[idx%uint64(len(allowed))], true
 }
 
 func (r *Runtime) observeOutcome(spec *v1.ProbeSpec, o probes.Outcome) {
@@ -666,6 +749,7 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 		client, err := r.ensureCPClient(epIdx)
 		if err != nil {
 			r.cpConnected.Store(false)
+			r.cpConnectedGauge.Set(0)
 			r.setLastCPErr(err.Error())
 			epIdx++
 			if !sleepCtx(ctx, backoff) {
@@ -682,17 +766,26 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 		}
 		r.mu.RUnlock()
 
-		resp, err := client.FetchConfig(ctx, &v1.FetchConfigRequest{
+		fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
+		resp, err := client.FetchConfig(fctx, &v1.FetchConfigRequest{
 			AgentId:           r.cfg.AgentID,
 			KnownVersionToken: knownTok,
 			WaitSeconds:       30,
 		})
+		fcancel()
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			r.cpConnected.Store(false)
+			r.cpConnectedGauge.Set(0)
 			r.setLastCPErr(err.Error())
+			// Close and clear managed gRPC client so the next iteration fails over to the next CP endpoint.
+			if r.cpConn != nil {
+				_ = r.cpConn.Close()
+				r.cpConn = nil
+				r.cpClient = nil
+			}
 			epIdx++
 			if !sleepCtx(ctx, backoff) {
 				return
@@ -747,7 +840,10 @@ func (r *Runtime) ensureCPClient(epIdx int) (FetchClient, error) {
 }
 
 func (r *Runtime) saveCachedBundle(b *v1.AgentBundle) error {
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(b)
+	// Never persist plaintext pair keys on disk: strip Keys before writing last_reconciled.bundle.
+	clone := proto.Clone(b).(*v1.AgentBundle)
+	clone.Keys = nil
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(clone)
 	if err != nil {
 		return err
 	}

@@ -353,15 +353,18 @@ func (x *EgressRuleDecision) GetReason() string {
 	return ""
 }
 
-// KeyEntry carries one scoped, HKDF-derived pair key delivered to an agent inside its bundle.
+// KeyEntry carries one scoped, HKDF-derived directional pair-key tuple
+// (request + reply) for a specific protocol delivered to an agent inside its bundle.
 type KeyEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	KeyId         uint32                 `protobuf:"varint,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
 	KeyEpoch      uint32                 `protobuf:"varint,2,opt,name=key_epoch,json=keyEpoch,proto3" json:"key_epoch,omitempty"`
 	SenderAgentId uint32                 `protobuf:"varint,3,opt,name=sender_agent_id,json=senderAgentId,proto3" json:"sender_agent_id,omitempty"`
 	PeerAgentId   uint32                 `protobuf:"varint,4,opt,name=peer_agent_id,json=peerAgentId,proto3" json:"peer_agent_id,omitempty"`
-	PairKey       []byte                 `protobuf:"bytes,5,opt,name=pair_key,json=pairKey,proto3" json:"pair_key,omitempty"`
+	PairKey       []byte                 `protobuf:"bytes,5,opt,name=pair_key,json=pairKey,proto3" json:"pair_key,omitempty"` // HKDF request-direction key
 	Primary       bool                   `protobuf:"varint,6,opt,name=primary,proto3" json:"primary,omitempty"`
+	Protocol      string                 `protobuf:"bytes,7,opt,name=protocol,proto3" json:"protocol,omitempty"`                               // "udp" | "tcp-app-ping"
+	ReplyPairKey  []byte                 `protobuf:"bytes,8,opt,name=reply_pair_key,json=replyPairKey,proto3" json:"reply_pair_key,omitempty"` // HKDF reply-direction key
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -436,6 +439,20 @@ func (x *KeyEntry) GetPrimary() bool {
 		return x.Primary
 	}
 	return false
+}
+
+func (x *KeyEntry) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *KeyEntry) GetReplyPairKey() []byte {
+	if x != nil {
+		return x.ReplyPairKey
+	}
+	return nil
 }
 
 // ListenerSpec is the typed listener instruction delivered to an agent.
@@ -1197,14 +1214,16 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"\x04rule\x18\x03 \x01(\tR\x04rule\x12%\n" +
 	"\x0ematched_prefix\x18\x04 \x01(\tR\rmatchedPrefix\x12#\n" +
 	"\rembedded_ipv4\x18\x05 \x01(\tR\fembeddedIpv4\x12\x16\n" +
-	"\x06reason\x18\x06 \x01(\tR\x06reasonJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xcf\x01\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reasonJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x91\x02\n" +
 	"\bKeyEntry\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\rR\x05keyId\x12\x1b\n" +
 	"\tkey_epoch\x18\x02 \x01(\rR\bkeyEpoch\x12&\n" +
 	"\x0fsender_agent_id\x18\x03 \x01(\rR\rsenderAgentId\x12\"\n" +
 	"\rpeer_agent_id\x18\x04 \x01(\rR\vpeerAgentId\x12\x19\n" +
 	"\bpair_key\x18\x05 \x01(\fR\apairKey\x12\x18\n" +
-	"\aprimary\x18\x06 \x01(\bR\aprimaryJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xb6\x03\n" +
+	"\aprimary\x18\x06 \x01(\bR\aprimary\x12\x1a\n" +
+	"\bprotocol\x18\a \x01(\tR\bprotocol\x12$\n" +
+	"\x0ereply_pair_key\x18\b \x01(\fR\freplyPairKeyJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xb6\x03\n" +
 	"\fListenerSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\tR\bprotocol\x12\x12\n" +

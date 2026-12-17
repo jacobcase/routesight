@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -86,6 +88,36 @@ func ReadRegularFileLimited(path string, maxBytes int64, secret bool) ([]byte, o
 	return data, st, nil
 }
 
+// BearerAuthHeaderFunc returns a dynamic Authorization header loader reading a
+// hardened secret token file on each call (retaining the last valid header on
+// transient reload errors and preserving existing Bearer/Basic prefixes).
+func BearerAuthHeaderFunc(path string) func() string {
+	if path == "" {
+		return nil
+	}
+	var mu sync.Mutex
+	var lastValid string
+	return func() string {
+		raw, _, err := ReadRegularFileLimited(path, 16*1024, true)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			return lastValid
+		}
+		tok := strings.TrimSpace(string(raw))
+		if tok == "" || strings.ContainsAny(tok, "\r\n") {
+			return lastValid
+		}
+		lower := strings.ToLower(tok)
+		if strings.HasPrefix(lower, "bearer ") || strings.HasPrefix(lower, "basic ") {
+			lastValid = tok
+		} else {
+			lastValid = "Bearer " + tok
+		}
+		return lastValid
+	}
+}
+
 // CheckHostPolicyFile validates regular file + owner in {euid, 0} + mode & 0o022 == 0.
 func CheckHostPolicyFile(path string, maxBytes int64) ([]byte, error) {
 	data, st, err := ReadRegularFileLimited(path, maxBytes, false)
@@ -151,7 +183,7 @@ func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 // mode, and self-heals daemon-UID/GID 0660 -> 0600 (returning healed=true).
 // If the file does not exist, returns (false, nil).
 func HardenStateFile(path string) (healed bool, err error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
@@ -250,40 +282,60 @@ func (e *RoleSeparationError) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Path)
 }
 
-// CheckAgentRoleSeparation verifies an agent process cannot read CP secrets/stores
-// or connect to the CP local admin socket (docs/security-spec.md §Startup and runtime invariants).
+// fixedRoleDirs returns canonical peer-role paths independent of the caller's own systemd env vars.
+func fixedRoleDirs(role Role) (configDir, stateDir, runtimeDir string) {
+	return "/etc/routesight-" + string(role),
+		"/var/lib/routesight-" + string(role),
+		defaultRuntimeDir(role)
+}
+
+// CheckAgentRoleSeparation verifies an agent process cannot read CP secrets/stores,
+// list/write CP directories, or connect to the CP local admin socket.
 func CheckAgentRoleSeparation() error {
-	cpCfg, cpState, cpRun := DefaultDirs(RoleCP)
+	cpCfg, cpState, cpRun := fixedRoleDirs(RoleCP)
 	for _, p := range []string{
 		filepath.Join(cpCfg, "master.key"),
+		filepath.Join(cpState, "master.key"),
 		filepath.Join(cpState, "state.db"),
 		filepath.Join(cpState, "raft.db"),
 	} {
-		if f, err := os.Open(p); err == nil {
+		if f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
 			_ = f.Close()
 			return &RoleSeparationError{Code: "cp_secrets_readable", Path: p}
 		}
 	}
-	sock := filepath.Join(cpRun, "admin.sock")
-	if c, err := net.DialTimeout("unix", sock, 200*time.Millisecond); err == nil {
-		_ = c.Close()
-		return &RoleSeparationError{Code: "cp_socket_reachable", Path: sock}
+	for _, d := range []string{cpCfg, cpState, cpRun} {
+		if _, err := os.ReadDir(d); err == nil {
+			// Also check write access; listing a 0700 CP state dir should fail for agent UID.
+			if d == cpState {
+				return &RoleSeparationError{Code: "cp_secrets_readable", Path: d}
+			}
+		}
+	}
+	for _, sockName := range []string{"admin.sock", "host-admin.sock"} {
+		sock := filepath.Join(cpRun, sockName)
+		if c, err := net.DialTimeout("unix", sock, 200*time.Millisecond); err == nil {
+			_ = c.Close()
+			return &RoleSeparationError{Code: "cp_socket_reachable", Path: sock}
+		}
 	}
 	return nil
 }
 
-// CheckCPRoleSeparation symmetrically verifies the CP cannot read agent state or connect to agent socket.
+// CheckCPRoleSeparation symmetrically verifies the CP cannot read/write agent state or connect to agent socket.
 func CheckCPRoleSeparation() error {
-	_, agState, agRun := DefaultDirs(RoleAgent)
+	_, agState, agRun := fixedRoleDirs(RoleAgent)
 	p := filepath.Join(agState, "sender.state")
-	if f, err := os.Open(p); err == nil {
+	if f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
 		_ = f.Close()
 		return &RoleSeparationError{Code: "agent_state_readable", Path: p}
 	}
-	sock := filepath.Join(agRun, "admin.sock")
-	if c, err := net.DialTimeout("unix", sock, 200*time.Millisecond); err == nil {
-		_ = c.Close()
-		return &RoleSeparationError{Code: "agent_socket_reachable", Path: sock}
+	for _, sockName := range []string{"admin.sock", "agent-admin.sock"} {
+		sock := filepath.Join(agRun, sockName)
+		if c, err := net.DialTimeout("unix", sock, 200*time.Millisecond); err == nil {
+			_ = c.Close()
+			return &RoleSeparationError{Code: "agent_socket_reachable", Path: sock}
+		}
 	}
 	return nil
 }

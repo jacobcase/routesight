@@ -60,7 +60,8 @@ func (a Action) IsReadOnly() bool {
 func (a Action) IsHostAdminOnly() bool {
 	switch a {
 	case ActionHostPolicyRead, ActionHostPolicyWrite, ActionHostRevoke,
-		ActionHostHWMReset, ActionHostRecoveryComplete, ActionAuditRead:
+		ActionHostHWMReset, ActionHostRecoveryComplete, ActionAuditRead,
+		ActionClusterAdmin:
 		return true
 	default:
 		return false
@@ -71,13 +72,15 @@ func (a Action) IsHostAdminOnly() bool {
 func RoleAllows(r Role, a Action) bool {
 	switch r {
 	case RoleHostAdmin:
-		// Local host_admin on the Unix admin socket has full local host & cluster access.
 		return true
 	case RoleAdmin:
-		if a.IsHostAdminOnly() || a == ActionAgentFetchConfig || a == ActionAgentAdminRead {
+		switch a {
+		case ActionMeshRead, ActionMeshWrite, ActionInventoryRead, ActionInventoryWrite,
+			ActionPSKRead, ActionPSKRotate, ActionClusterRead, ActionHostPolicyRead:
+			return true
+		default:
 			return false
 		}
-		return true
 	case RoleInventory:
 		switch a {
 		case ActionMeshRead, ActionInventoryRead, ActionInventoryWrite, ActionClusterRead:
@@ -87,7 +90,7 @@ func RoleAllows(r Role, a Action) bool {
 		}
 	case RoleOperator:
 		switch a {
-		case ActionMeshRead, ActionMeshWrite, ActionInventoryRead, ActionPSKRead, ActionClusterRead:
+		case ActionMeshRead, ActionInventoryRead, ActionPSKRead, ActionClusterRead:
 			return true
 		default:
 			return false

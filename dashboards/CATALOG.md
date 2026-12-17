@@ -4,11 +4,13 @@ Every alert listed below matches a rule in [`alerts/routesight.yaml`](alerts/rou
 
 ## Dashboards
 
-| Dashboard | File | Purpose |
+All dashboards target the provisioned Prometheus/VictoriaMetrics datasource UID `routesight-vm`.
+
+| Dashboard | File | Panels |
 |---|---|---|
-| Mesh Overview | [`mesh-overview.json`](mesh-overview.json) | Fleet-wide RTT p50/p95/p99, loss rates, active probe & listener counts |
-| Fault Localization | [`fault-localization.json`](fault-localization.json) | Per-pair matrix, OWD/jitter breakdown, ICMP error & PMTUD anomalies |
-| Chain Visibility | [`chain-visibility.json`](chain-visibility.json) | Cross-probe trigger fires, cooldowns, budget exhaustion, path traces |
+| RouteSight — Mesh Overview | [`mesh-overview.json`](mesh-overview.json) | `Fleet Probe RTT p95 (seconds)`, `Fleet Probe Loss Ratio (5m)`, `Active Probe Samples / sec`, `Metrics Push Buffered Blobs` |
+| RouteSight — Fault Localization | [`fault-localization.json`](fault-localization.json) | `Top Degraded Pairs (Loss > 0)`, `ICMP Redirects & Queue Drops`, `Probe Failures by Error Reason` |
+| RouteSight — Cross-Probe Trigger & Chain Visibility | [`chain-visibility.json`](chain-visibility.json) | `Trigger Fires by Trigger ID`, `Trigger Budget Exhaustion` |
 
 ## Alert Rules (3-Way Matched to `docs/runbook.md`)
 

@@ -221,37 +221,127 @@ func (s *Store) GetConfigs() (meshYAML []byte, meshGen uint64, invYAML []byte, i
 	return
 }
 
-// CheckAndUpdateHWM enforces host-local high-water mark anti-rollback.
-// If current total generation < persisted HWM, returns an error so the CP enters safe mode.
+// CheckAndUpdateHWM enforces host-local high-water mark anti-rollback using both
+// an external atomic-fsynced sibling file (<state_dir>/applied-index.high-water)
+// so replacing state.db with an older snapshot is always caught, and BucketLocalMeta.
 func (s *Store) CheckAndUpdateHWM() (uint64, error) {
-	var hwm uint64
-	err := s.Update(func(tx *bolt.Tx) error {
+	var curGen, curIdx, localGen uint64
+	if err := s.View(func(tx *bolt.Tx) error {
 		mb := tx.Bucket(BucketMeta)
 		lb := tx.Bucket(BucketLocalMeta)
-		cur := getU64(mb, KeyMeshGen) + getU64(mb, KeyInventoryGen) + getU64(mb, KeyPSKGen)
-		hwm = getU64(lb, LocalKeyHWMGen)
-		if cur < hwm {
-			return fmt.Errorf("anti-rollback violation: state generation %d < local high-water mark %d", cur, hwm)
-		}
-		if cur > hwm {
-			hwm = cur
-			return putU64(lb, LocalKeyHWMGen, cur)
-		}
+		curGen = getU64(mb, KeyMeshGen) + getU64(mb, KeyInventoryGen) + getU64(mb, KeyPSKGen)
+		curIdx = getU64(mb, KeyAppliedIndex)
+		localGen = getU64(lb, LocalKeyHWMGen)
 		return nil
-	})
-	return hwm, err
+	}); err != nil {
+		return 0, err
+	}
+
+	ext, err := s.readExternalHWM()
+	if err != nil {
+		return 0, err
+	}
+	hwmGen := max(localGen, ext.TotalGeneration)
+	hwmIdx := ext.AppliedIndex
+
+	if curGen < hwmGen {
+		return hwmGen, fmt.Errorf("anti-rollback violation: state generation %d < local high-water mark %d", curGen, hwmGen)
+	}
+	if curIdx < hwmIdx {
+		return hwmGen, fmt.Errorf("anti-rollback violation: applied_index %d < local high-water mark %d", curIdx, hwmIdx)
+	}
+	if curGen > hwmGen || curIdx > hwmIdx {
+		if err := s.writeExternalHWM(hwmRecord{TotalGeneration: curGen, AppliedIndex: curIdx}); err != nil {
+			return hwmGen, err
+		}
+		if err := s.Update(func(tx *bolt.Tx) error {
+			return putU64(tx.Bucket(BucketLocalMeta), LocalKeyHWMGen, curGen)
+		}); err != nil {
+			return hwmGen, err
+		}
+		hwmGen = curGen
+	}
+	return hwmGen, nil
 }
 
-// ResetHWM resets the local HWM to the current replicated generation (explicit HostAdmin recovery).
+// ResetHWM resets both the external HWM file and local_meta HWM to the current
+// replicated state (explicit HostAdmin recovery).
 func (s *Store) ResetHWM() (uint64, error) {
-	var cur uint64
+	var curGen, curIdx uint64
 	err := s.Update(func(tx *bolt.Tx) error {
 		mb := tx.Bucket(BucketMeta)
 		lb := tx.Bucket(BucketLocalMeta)
-		cur = getU64(mb, KeyMeshGen) + getU64(mb, KeyInventoryGen) + getU64(mb, KeyPSKGen)
-		return putU64(lb, LocalKeyHWMGen, cur)
+		curGen = getU64(mb, KeyMeshGen) + getU64(mb, KeyInventoryGen) + getU64(mb, KeyPSKGen)
+		curIdx = getU64(mb, KeyAppliedIndex)
+		return putU64(lb, LocalKeyHWMGen, curGen)
 	})
-	return cur, err
+	if err != nil {
+		return 0, err
+	}
+	if err := s.writeExternalHWM(hwmRecord{TotalGeneration: curGen, AppliedIndex: curIdx}); err != nil {
+		return 0, err
+	}
+	return curGen, nil
+}
+
+type hwmRecord struct {
+	TotalGeneration uint64 `json:"total_generation"`
+	AppliedIndex    uint64 `json:"applied_index"`
+}
+
+func (s *Store) hwmPath() string {
+	return filepath.Join(filepath.Dir(s.path), "applied-index.high-water")
+}
+
+func (s *Store) readExternalHWM() (hwmRecord, error) {
+	raw, err := os.ReadFile(s.hwmPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return hwmRecord{}, nil
+	}
+	if err != nil {
+		return hwmRecord{}, fmt.Errorf("read external hwm: %w", err)
+	}
+	var rec hwmRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return hwmRecord{}, fmt.Errorf("parse external hwm: %w", err)
+	}
+	return rec, nil
+}
+
+func (s *Store) writeExternalHWM(rec hwmRecord) error {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	dst := s.hwmPath()
+	tmp := dst + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("write external hwm: %w", err)
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if dir, err := os.Open(filepath.Dir(dst)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }
 
 // SetLocalFlag sets or clears a boolean flag in local_meta (e.g., joining, recovery_pending).
@@ -276,23 +366,26 @@ func (s *Store) GetLocalFlag(key string) (bool, error) {
 	return out, err
 }
 
-// ListPSKs returns all stored encrypted PSK records ordered by KeyID ascending.
-func (s *Store) ListPSKs() ([]EncryptedPSK, uint64, error) {
-	var out []EncryptedPSK
-	var gen uint64
-	err := s.View(func(tx *bolt.Tx) error {
-		gen = getU64(tx.Bucket(BucketMeta), KeyPSKGen)
+// ActivePSKsSnapshot reads all stored PSK records, psk_generation, and cluster_epoch
+// atomically in a single bbolt View transaction.
+func (s *Store) ActivePSKsSnapshot() (recs []EncryptedPSK, pskGen uint64, clusterEpoch string, err error) {
+	err = s.View(func(tx *bolt.Tx) error {
+		mb := tx.Bucket(BucketMeta)
+		pskGen = getU64(mb, KeyPSKGen)
+		if v := mb.Get([]byte(KeyClusterEpoch)); v != nil {
+			clusterEpoch = string(v)
+		}
 		b := tx.Bucket(BucketPSKs)
 		return b.ForEach(func(_, v []byte) error {
 			var p EncryptedPSK
 			if err := json.Unmarshal(v, &p); err != nil {
 				return err
 			}
-			out = append(out, p)
+			recs = append(recs, p)
 			return nil
 		})
 	})
-	slices.SortFunc(out, func(a, b EncryptedPSK) int {
+	slices.SortFunc(recs, func(a, b EncryptedPSK) int {
 		if a.KeyID < b.KeyID {
 			return -1
 		}
@@ -301,7 +394,13 @@ func (s *Store) ListPSKs() ([]EncryptedPSK, uint64, error) {
 		}
 		return 0
 	})
-	return out, gen, err
+	return recs, pskGen, clusterEpoch, err
+}
+
+// ListPSKs returns all stored encrypted PSK records ordered by KeyID ascending.
+func (s *Store) ListPSKs() ([]EncryptedPSK, uint64, error) {
+	recs, gen, _, err := s.ActivePSKsSnapshot()
+	return recs, gen, err
 }
 
 // ListAgentRegistrations returns all replicated agent registry records.
@@ -574,6 +673,14 @@ func ApplyRotatePSKTx(tx *bolt.Tx, newPSK EncryptedPSK) (uint64, error) {
 	mb := tx.Bucket(BucketMeta)
 	pb := tx.Bucket(BucketPSKs)
 
+	expectedNext := uint32(getU64(mb, KeyNextPSKID))
+	if expectedNext == 0 {
+		expectedNext = 1
+	}
+	if newPSK.KeyID != expectedNext {
+		return 0, fmt.Errorf("psk key_id conflict: got %d, expected next_psk_id %d", newPSK.KeyID, expectedNext)
+	}
+
 	gen := getU64(mb, KeyPSKGen) + 1
 	newPSK.CreatedGeneration = gen
 	newPSK.State = "primary"
@@ -621,19 +728,27 @@ func ApplyRotatePSKTx(tx *bolt.Tx, newPSK EncryptedPSK) (uint64, error) {
 	if err := putU64(mb, KeyPSKGen, gen); err != nil {
 		return 0, err
 	}
-	nextID := getU64(mb, KeyNextPSKID)
-	if uint64(newPSK.KeyID) >= nextID {
-		if err := putU64(mb, KeyNextPSKID, uint64(newPSK.KeyID)+1); err != nil {
-			return 0, err
-		}
+	if err := putU64(mb, KeyNextPSKID, uint64(newPSK.KeyID)+1); err != nil {
+		return 0, err
 	}
 	return gen, nil
 }
 
-// ApplyEmergencyRevokePSKTx removes revokedKeyID immediately and installs replacement as primary.
-func ApplyEmergencyRevokePSKTx(tx *bolt.Tx, revokedKeyID uint32, replacement EncryptedPSK) (uint64, error) {
-	if err := tx.Bucket(BucketPSKs).Delete(u32Key(revokedKeyID)); err != nil {
+// ApplyEmergencyRevokePSKTx purges ALL prior PSK entries immediately (zero grace window)
+// and installs replacement as the sole active primary PSK.
+func ApplyEmergencyRevokePSKTx(tx *bolt.Tx, _ uint32, replacement EncryptedPSK) (uint64, error) {
+	pb := tx.Bucket(BucketPSKs)
+	var keys [][]byte
+	if err := pb.ForEach(func(k, _ []byte) error {
+		keys = append(keys, append([]byte(nil), k...))
+		return nil
+	}); err != nil {
 		return 0, err
+	}
+	for _, k := range keys {
+		if err := pb.Delete(k); err != nil {
+			return 0, err
+		}
 	}
 	return ApplyRotatePSKTx(tx, replacement)
 }
@@ -676,7 +791,8 @@ func MoveAside(stateDir string) ([]string, error) {
 	return moved, nil
 }
 
-// RestoreFile copies a snapshot backup into stateDir/state.db atomically with mode 0600.
+// RestoreFile copies a validated snapshot or bbolt backup into stateDir/state.db
+// atomically with mode 0600 and fsync.
 func RestoreFile(backupPath, stateDir string) error {
 	in, err := os.Open(backupPath)
 	if err != nil {
@@ -687,7 +803,7 @@ func RestoreFile(backupPath, stateDir string) error {
 	if err != nil {
 		return err
 	}
-	// Verify valid JSON snapshot or valid bbolt magic before replacing.
+	// Verify valid JSON snapshot or valid bbolt database before replacing.
 	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
 		st, err := Open(filepath.Join(stateDir, "state.db"))
 		if err != nil {
@@ -701,8 +817,48 @@ func RestoreFile(backupPath, stateDir string) error {
 	}
 	dst := filepath.Join(stateDir, "state.db")
 	tmp := dst + ".restore-tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, dst)
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	// Validate bbolt file integrity and required schema bucket before swapping.
+	checkDB, err := bolt.Open(tmp, 0o600, &bolt.Options{ReadOnly: true, Timeout: 2 * time.Second})
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("backup file is not a valid bbolt database: %w", err)
+	}
+	validErr := checkDB.View(func(tx *bolt.Tx) error {
+		if tx.Bucket(BucketMeta) == nil {
+			return errors.New("backup bbolt missing required meta bucket")
+		}
+		return nil
+	})
+	_ = checkDB.Close()
+	if validErr != nil {
+		_ = os.Remove(tmp)
+		return validErr
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if dir, err := os.Open(stateDir); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
+	return nil
 }

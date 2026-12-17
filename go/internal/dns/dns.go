@@ -41,13 +41,14 @@ type EntrySnapshot struct {
 }
 
 type cacheEntry struct {
-	addrs     []netip.Addr
-	negative  bool
-	expiresAt time.Time
-	refreshAt time.Time
-	lastErr   string
-	backoff   time.Duration
-	nextRetry time.Time
+	addrs      []netip.Addr
+	negative   bool
+	expiresAt  time.Time
+	refreshAt  time.Time
+	refreshing bool
+	lastErr    string
+	backoff    time.Duration
+	nextRetry  time.Time
 }
 
 // Cache is a TTL-aware, singleflight-deduplicated, concurrency-bounded DNS cache.
@@ -94,16 +95,26 @@ func (c *Cache) Resolve(ctx context.Context, name string, ipv6 bool) ([]netip.Ad
 	key := CacheKey{Name: strings.ToLower(strings.TrimSuffix(name, ".")), IPv6: ipv6}
 	now := c.now()
 
-	c.mu.RLock()
+	c.mu.Lock()
 	e, ok := c.entries[key]
 	if ok {
 		if now.Before(e.expiresAt) {
 			addrs := append([]netip.Addr(nil), e.addrs...)
 			neg := e.negative
-			needRefresh := !neg && !now.Before(e.refreshAt) && !now.Before(e.nextRetry)
-			c.mu.RUnlock()
+			needRefresh := !neg && !e.refreshing && !now.Before(e.refreshAt) && !now.Before(e.nextRetry)
+			if needRefresh {
+				e.refreshing = true
+			}
+			c.mu.Unlock()
 			if needRefresh {
 				go func() { //nolint:gosec // G118: intentional detached proactive refresh bounded by 5s timeout
+					defer func() {
+						c.mu.Lock()
+						if cur := c.entries[key]; cur != nil {
+							cur.refreshing = false
+						}
+						c.mu.Unlock()
+					}()
 					rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					_, _ = c.refresh(rctx, key)
@@ -114,16 +125,24 @@ func (c *Cache) Resolve(ctx context.Context, name string, ipv6 bool) ([]netip.Ad
 			}
 			return addrs, nil
 		}
-		// Expired: check backoff before hitting resolver again
+		// Expired: fail closed during backoff, surfacing the last upstream error.
 		if now.Before(e.nextRetry) {
-			c.mu.RUnlock()
-			return nil, nil
+			lastErr := e.lastErr
+			c.mu.Unlock()
+			if lastErr == "" {
+				lastErr = "dns resolution in backoff"
+			}
+			return nil, &backoffErr{msg: lastErr}
 		}
 	}
-	c.mu.RUnlock()
+	c.mu.Unlock()
 
 	return c.refresh(ctx, key)
 }
+
+type backoffErr struct{ msg string }
+
+func (e *backoffErr) Error() string { return e.msg }
 
 var errZonedIPv6 = context.DeadlineExceeded // replaced below
 
@@ -140,19 +159,29 @@ func (c *Cache) refresh(ctx context.Context, key CacheKey) ([]netip.Addr, error)
 	if key.IPv6 {
 		sfKey = key.Name + "|v6"
 	}
-	v, err, _ := c.sf.Do(sfKey, func() (any, error) {
+	ch := c.sf.DoChan(sfKey, func() (any, error) {
+		qctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
 		select {
 		case c.sem <- struct{}{}:
 			defer func() { <-c.sem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-qctx.Done():
+			return nil, qctx.Err()
 		}
 
-		res, err := c.resolver.Query(ctx, key.Name, key.IPv6, c.opts)
+		res, err := c.resolver.Query(qctx, key.Name, key.IPv6, c.opts)
 		now := c.now()
 
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		// Bound cache growth by pruning expired entries when large.
+		if len(c.entries) > 4096 {
+			for k, ent := range c.entries {
+				if !now.Before(ent.expiresAt) && !now.Before(ent.nextRetry) && !ent.refreshing {
+					delete(c.entries, k)
+				}
+			}
+		}
 		e := c.entries[key]
 		if e == nil {
 			e = &cacheEntry{}
@@ -177,7 +206,18 @@ func (c *Cache) refresh(ctx context.Context, key CacheKey) ([]netip.Addr, error)
 		e.lastErr = ""
 		e.backoff = 0
 		e.nextRetry = time.Time{}
-		if res.Negative || len(res.Addrs) == 0 {
+
+		addrs := make([]netip.Addr, 0, len(res.Addrs))
+		for _, a := range res.Addrs {
+			a = a.Unmap().WithZone("")
+			if (key.IPv6 && !a.Is6()) || (!key.IPv6 && !a.Is4()) {
+				continue
+			}
+			if !slices.Contains(addrs, a) {
+				addrs = append(addrs, a)
+			}
+		}
+		if res.Negative || len(addrs) == 0 {
 			nttl := res.NegTTL
 			if nttl <= 0 {
 				nttl = DefaultNegTTL
@@ -190,31 +230,30 @@ func (c *Cache) refresh(ctx context.Context, key CacheKey) ([]netip.Addr, error)
 			return ([]netip.Addr)(nil), nil
 		}
 
-		addrs := make([]netip.Addr, 0, len(res.Addrs))
-		for _, a := range res.Addrs {
-			a = a.Unmap().WithZone("")
-			if !slices.Contains(addrs, a) {
-				addrs = append(addrs, a)
-			}
-		}
 		slices.SortFunc(addrs, netip.Addr.Compare)
 		ttl := clampDuration(res.TTL, MinPositiveTTL, MaxPositiveTTL)
 		e.addrs = addrs
 		e.negative = false
 		e.expiresAt = now.Add(ttl)
 		e.refreshAt = now.Add(time.Duration(float64(ttl) * 0.85))
-		return append([]netip.Addr(nil), addrs...), nil
+		return addrs, nil
 	})
-	if err != nil {
-		if addrs, ok := v.([]netip.Addr); ok && len(addrs) > 0 {
-			return addrs, nil
-		}
-		return nil, err
+	var res singleflight.Result
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res = <-ch:
 	}
-	if v == nil {
+	if res.Err != nil {
+		if addrs, ok := res.Val.([]netip.Addr); ok && len(addrs) > 0 {
+			return append([]netip.Addr(nil), addrs...), nil
+		}
+		return nil, res.Err
+	}
+	if res.Val == nil {
 		return nil, nil
 	}
-	return v.([]netip.Addr), nil
+	return append([]netip.Addr(nil), res.Val.([]netip.Addr)...), nil
 }
 
 // Snapshot returns all current cache entries sorted by name.

@@ -11,6 +11,8 @@ import (
 	"text/tabwriter"
 
 	"github.com/jacobcase/routesight/go/internal/render"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // Streams bundles sanitized stdout/stderr writers and output format selection.
@@ -68,11 +70,27 @@ func (s *Streams) WriteRaw(b []byte) {
 	_, _ = s.Out.Write(b)
 }
 
-// WriteJSON emits v as indented JSON to stdout.
+// WriteJSON emits v as a single-line newline-terminated JSON document (NDJSON).
+// Protobuf messages use canonical protojson (snake_case field names, populated defaults).
 func (s *Streams) WriteJSON(v any) error {
-	enc := json.NewEncoder(s.Out)
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
+	if pm, ok := v.(proto.Message); ok {
+		b, err := protojson.MarshalOptions{
+			EmitUnpopulated: true,
+			UseProtoNames:   true,
+			Multiline:       false,
+		}.Marshal(pm)
+		if err != nil {
+			return err
+		}
+		_, err = s.Out.Write(append(b, '\n'))
+		return err
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.Out.Write(append(b, '\n'))
+	return err
 }
 
 // Table renders an aligned, sanitized text table to stdout.

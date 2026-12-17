@@ -56,7 +56,8 @@ message EgressRuleDecision {
   string reason = 6;
 }
 
-// KeyEntry carries one scoped, HKDF-derived pair key delivered to an agent inside its bundle.
+// KeyEntry carries one scoped, HKDF-derived directional pair-key tuple
+// (request + reply) for a specific protocol delivered to an agent inside its bundle.
 message KeyEntry {
   reserved 1000 to 1099;
   reserved 5000 to 5099;
@@ -65,8 +66,10 @@ message KeyEntry {
   uint32 key_epoch = 2;
   uint32 sender_agent_id = 3;
   uint32 peer_agent_id = 4;
-  bytes pair_key = 5;
+  bytes pair_key = 5;       // HKDF request-direction key
   bool primary = 6;
+  string protocol = 7;      // "udp" | "tcp-app-ping"
+  bytes reply_pair_key = 8; // HKDF reply-direction key
 }
 
 // ListenerSpec is the typed listener instruction delivered to an agent.

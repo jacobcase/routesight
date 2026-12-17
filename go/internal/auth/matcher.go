@@ -135,11 +135,25 @@ func (c CompiledTemplate) Match(normalizedSAN string) (identity string, ok bool)
 		return "", false
 	}
 	captured := val[len(c.Prefix) : len(val)-len(c.Suffix)]
-	// Wildcard cannot cross label/path delimiters.
-	if strings.ContainsAny(captured, "./@") {
+	if !isValidCapturedID(captured) {
 		return "", false
 	}
 	return captured, true
+}
+
+func isValidCapturedID(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+			(ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // Matcher evaluates HostPolicy principal bindings and agent allowlists.
@@ -217,8 +231,8 @@ func (m *Matcher) ResolveCert(cert *x509.Certificate) (Role, string, string, err
 			if !ok {
 				continue
 			}
-			if found && tmpl.Role != foundRole {
-				return "", "", "", fmt.Errorf("client certificate SANs ambiguously match multiple roles (%s and %s)", foundRole, tmpl.Role)
+			if found && (tmpl.Role != foundRole || id != foundID) {
+				return "", "", "", fmt.Errorf("client certificate SANs ambiguously match multiple principals (%s:%s and %s:%s)", foundRole, foundID, tmpl.Role, id)
 			}
 			found = true
 			foundRole = tmpl.Role
@@ -254,8 +268,21 @@ func templatesOverlap(a, b CompiledTemplate) bool {
 		_, ok := a.Match(string(b.Type) + ":" + b.Pattern)
 		return ok
 	}
-	// Both have a single '*': check if prefix/suffix are mutually compatible.
-	prefixCompat := strings.HasPrefix(a.Prefix, b.Prefix) || strings.HasPrefix(b.Prefix, a.Prefix)
-	suffixCompat := strings.HasSuffix(a.Suffix, b.Suffix) || strings.HasSuffix(b.Suffix, a.Suffix)
-	return prefixCompat && suffixCompat
+	// Both have a single '*': check whether any valid [A-Za-z0-9._-]{1,64} capture
+	// could simultaneously satisfy both templates.
+	if strings.HasPrefix(a.Prefix, b.Prefix) && strings.HasSuffix(a.Suffix, b.Suffix) {
+		extraPrefix := strings.TrimPrefix(a.Prefix, b.Prefix)
+		extraSuffix := strings.TrimSuffix(a.Suffix, b.Suffix)
+		if isValidCapturedID(extraPrefix + "x" + extraSuffix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(b.Prefix, a.Prefix) && strings.HasSuffix(b.Suffix, a.Suffix) {
+		extraPrefix := strings.TrimPrefix(b.Prefix, a.Prefix)
+		extraSuffix := strings.TrimSuffix(b.Suffix, a.Suffix)
+		if isValidCapturedID(extraPrefix + "x" + extraSuffix) {
+			return true
+		}
+	}
+	return false
 }

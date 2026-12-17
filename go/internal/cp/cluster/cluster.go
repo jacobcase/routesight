@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/jacobcase/routesight/go/internal/cp/store"
 	"github.com/jacobcase/routesight/go/internal/health"
 	bolt "go.etcd.io/bbolt"
+	"gopkg.in/yaml.v3"
 )
 
 // CmdType enumerates typed, deterministic Raft FSM commands.
@@ -101,6 +104,7 @@ type Config struct {
 // and our deterministic state.db FSM.
 type Node struct {
 	cfg       Config
+	raftCfg   *raft.Config
 	raft      *raft.Raft
 	raftStore *BoltRaftStore
 	snapStore raft.SnapshotStore
@@ -121,6 +125,12 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		return nil, err
+	}
+
+	// Enforce startup HWM anti-rollback check BEFORE starting Raft so a rolled-back
+	// state.db cannot participate in consensus or overwrite local HWM state.
+	if _, err := cfg.Store.CheckAndUpdateHWM(); err != nil && cfg.Health != nil {
+		cfg.Health.SetSafeMode("hwm_violation", err.Error())
 	}
 
 	rStore, err := OpenBoltRaftStore(filepath.Join(cfg.StateDir, "raft.db"))
@@ -179,16 +189,12 @@ func NewNode(cfg Config) (*Node, error) {
 
 	n := &Node{
 		cfg:       cfg,
+		raftCfg:   rc,
 		raft:      r,
 		raftStore: rStore,
 		snapStore: snapStore,
 		transport: trans,
 		fsm:       f,
-	}
-
-	// Enforce startup HWM check.
-	if _, err := cfg.Store.CheckAndUpdateHWM(); err != nil && cfg.Health != nil {
-		cfg.Health.SetSafeMode("hwm_violation", err.Error())
 	}
 
 	return n, nil
@@ -241,18 +247,59 @@ func (n *Node) Bootstrap(ctx context.Context) (string, error) {
 	return epoch, nil
 }
 
-// RecoverCluster forces single-node cluster recovery from local state and
-// enters safe mode until CompleteRecovery is invoked.
+// RecoverCluster forces single-node Raft quorum recovery from local state via
+// raft.RecoverCluster and enters safe mode until CompleteRecovery is invoked.
 func (n *Node) RecoverCluster(ctx context.Context) (string, error) {
 	if n.cfg.Health != nil {
 		n.cfg.Health.SetSafeMode("recovery_pending", "cluster recovered; run cp recovery-complete after verifying state")
 	}
 	_ = n.cfg.Store.SetLocalFlag(store.LocalKeyRecoveryPending, true)
+
+	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return "", errors.New("cluster node is closed")
+	}
+	if err := n.raft.Shutdown().Error(); err != nil {
+		n.mu.Unlock()
+		return "", fmt.Errorf("shutdown raft before recovery: %w", err)
+	}
+	singleCfg := raft.Configuration{
+		Servers: []raft.Server{
+			{
+				ID:       raft.ServerID(n.cfg.NodeID),
+				Address:  n.transport.LocalAddr(),
+				Suffrage: raft.Voter,
+			},
+		},
+	}
+	if err := raft.RecoverCluster(n.raftCfg, n.fsm, n.raftStore, n.raftStore, n.snapStore, n.transport, singleCfg); err != nil {
+		n.mu.Unlock()
+		return "", fmt.Errorf("raft.RecoverCluster: %w", err)
+	}
+	r, err := raft.NewRaft(n.raftCfg, n.fsm, n.raftStore, n.raftStore, n.snapStore, n.transport)
+	if err != nil {
+		n.mu.Unlock()
+		return "", fmt.Errorf("restart raft after recovery: %w", err)
+	}
+	n.raft = r
+	n.mu.Unlock()
+
+	if err := n.WaitForLeader(ctx, 10*time.Second); err != nil {
+		return "", err
+	}
 	meta, err := n.cfg.Store.Meta()
 	if err != nil {
 		return "", err
 	}
 	return meta.ClusterEpoch, nil
+}
+
+func (n *Node) raftHandle() *raft.Raft {
+	n.mu.RLock()
+	r := n.raft
+	n.mu.RUnlock()
+	return r
 }
 
 // WaitForLeader blocks until a leader is elected or timeout/ctx expires.
@@ -262,7 +309,7 @@ func (n *Node) WaitForLeader(ctx context.Context, timeout time.Duration) error {
 	tk := time.NewTicker(25 * time.Millisecond)
 	defer tk.Stop()
 	for {
-		addr, id := n.raft.LeaderWithID()
+		addr, id := n.raftHandle().LeaderWithID()
 		if addr != "" && id != "" {
 			return nil
 		}
@@ -278,12 +325,12 @@ func (n *Node) WaitForLeader(ctx context.Context, timeout time.Duration) error {
 
 // IsLeader reports whether this node is currently the Raft leader.
 func (n *Node) IsLeader() bool {
-	return n.raft.State() == raft.Leader
+	return n.raftHandle().State() == raft.Leader
 }
 
 // LeaderAddress returns the current leader's (id, address).
 func (n *Node) LeaderAddress() (string, string) {
-	addr, id := n.raft.LeaderWithID()
+	addr, id := n.raftHandle().LeaderWithID()
 	return string(id), string(addr)
 }
 
@@ -303,7 +350,7 @@ func (n *Node) Apply(ctx context.Context, cmd Command) (ApplyResult, error) {
 			timeout = rem
 		}
 	}
-	f := n.raft.Apply(raw, timeout)
+	f := n.raftHandle().Apply(raw, timeout)
 	if err := f.Error(); err != nil {
 		return ApplyResult{}, err
 	}
@@ -316,31 +363,32 @@ func (n *Node) Apply(ctx context.Context, cmd Command) (ApplyResult, error) {
 
 // Barrier waits until all committed log entries up to now have been applied locally.
 func (n *Node) Barrier(timeout time.Duration) error {
-	return n.raft.Barrier(timeout).Error()
+	return n.raftHandle().Barrier(timeout).Error()
 }
 
 // JoinVoter adds nodeID at address as a voting member of the Raft cluster.
 func (n *Node) JoinVoter(nodeID, address string) error {
-	return n.raft.AddVoter(raft.ServerID(nodeID), raft.ServerAddress(address), 0, 10*time.Second).Error()
+	return n.raftHandle().AddVoter(raft.ServerID(nodeID), raft.ServerAddress(address), 0, 10*time.Second).Error()
 }
 
 // RemoveServer removes nodeID from the Raft cluster.
 func (n *Node) RemoveServer(nodeID string) error {
-	return n.raft.RemoveServer(raft.ServerID(nodeID), 0, 10*time.Second).Error()
+	return n.raftHandle().RemoveServer(raft.ServerID(nodeID), 0, 10*time.Second).Error()
 }
 
 // TransferLeadership hands leadership to targetNodeID (or any eligible peer if empty).
 func (n *Node) TransferLeadership(targetNodeID string) error {
+	r := n.raftHandle()
 	if targetNodeID == "" {
-		return n.raft.LeadershipTransfer().Error()
+		return r.LeadershipTransfer().Error()
 	}
-	cfgFut := n.raft.GetConfiguration()
+	cfgFut := r.GetConfiguration()
 	if err := cfgFut.Error(); err != nil {
 		return err
 	}
 	for _, s := range cfgFut.Configuration().Servers {
 		if string(s.ID) == targetNodeID {
-			return n.raft.LeadershipTransferToServer(s.ID, s.Address).Error()
+			return r.LeadershipTransferToServer(s.ID, s.Address).Error()
 		}
 	}
 	return fmt.Errorf("target server %q not found in raft configuration", targetNodeID)
@@ -376,28 +424,35 @@ func (n *Node) HandoverOnAuditFailure() error {
 
 // TakeSnapshot triggers an immediate Raft snapshot.
 func (n *Node) TakeSnapshot() (uint64, error) {
-	fut := n.raft.Snapshot()
+	r := n.raftHandle()
+	fut := r.Snapshot()
 	if err := fut.Error(); err != nil {
 		return 0, err
 	}
-	return n.raft.AppliedIndex(), nil
+	return r.AppliedIndex(), nil
 }
 
 // Status returns a complete StatusView snapshot.
 func (n *Node) Status() StatusView {
-	laddr, lid := n.raft.LeaderWithID()
+	r := n.raftHandle()
+	laddr, lid := r.LeaderWithID()
 	meta, _ := n.cfg.Store.Meta()
+	var term uint64
+	if ts := r.Stats()["term"]; ts != "" {
+		term, _ = strconv.ParseUint(ts, 10, 64)
+	}
 	sv := StatusView{
 		NodeID:        n.cfg.NodeID,
-		RaftState:     n.raft.State().String(),
+		RaftState:     r.State().String(),
 		LeaderID:      string(lid),
 		LeaderAddress: string(laddr),
-		LastIndex:     n.raft.LastIndex(),
-		AppliedIndex:  n.raft.AppliedIndex(),
+		Term:          term,
+		LastIndex:     r.LastIndex(),
+		AppliedIndex:  r.AppliedIndex(),
 		ClusterEpoch:  meta.ClusterEpoch,
 		FeatureLevel:  meta.FeatureLevel,
 	}
-	if cfgFut := n.raft.GetConfiguration(); cfgFut.Error() == nil {
+	if cfgFut := r.GetConfiguration(); cfgFut.Error() == nil {
 		for _, s := range cfgFut.Configuration().Servers {
 			suf := "voter"
 			if s.Suffrage != raft.Voter {
@@ -422,9 +477,10 @@ func (n *Node) Shutdown() error {
 		return nil
 	}
 	n.closed = true
+	r := n.raft
 	n.mu.Unlock()
 
-	err := n.raft.Shutdown().Error()
+	err := r.Shutdown().Error()
 	_ = n.raftStore.Close()
 	return err
 }
@@ -489,16 +545,6 @@ func (f *fsm) Apply(log *raft.Log) any {
 				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
 				return nil
 			}
-			inv, err := config.ParseInventory(cmd.InventoryYAML)
-			if err != nil {
-				res.Err = err
-				return nil
-			}
-			for aid := range inv.Agents {
-				if _, err := store.EnsureRegisteredTx(tx, aid); err != nil {
-					return err
-				}
-			}
 			srcName := cmd.Source
 			if srcName == "" {
 				srcName = "default"
@@ -507,10 +553,63 @@ func (f *fsm) Apply(log *raft.Log) any {
 			if len(srcBytes) == 0 {
 				srcBytes = cmd.InventoryYAML
 			}
+			srcInv, err := config.ParseInventory(srcBytes)
+			if err != nil {
+				res.Err = err
+				return nil
+			}
+			// Merge authoritatively inside FSM.Apply across BucketInventorySources so
+			// concurrent named-source writes never race or overwrite each other.
+			mergedInv, mergedYAML, err := mergeInventorySourcesTx(tx, srcName, srcInv, false)
+			if err != nil {
+				res.Err = err
+				return nil
+			}
+			if mYAML := cb.Get([]byte(store.KeyMeshYAML)); len(mYAML) > 0 {
+				if mesh, merr := config.ParseMeshConfig(mYAML); merr == nil {
+					if _, verr := config.ValidateMeshWithOptions(mesh, mergedInv, true); verr != nil {
+						res.Err = verr
+						return nil
+					}
+				}
+			}
+
+			// Detect previously-deleted agents being re-added so their key_epoch bumps monotonically.
+			var prevActive map[string]struct{}
+			if curYAML := cb.Get([]byte(store.KeyInventoryYAML)); len(curYAML) > 0 {
+				if prevInv, perr := config.ParseInventory(curYAML); perr == nil {
+					prevActive = make(map[string]struct{}, len(prevInv.Agents))
+					for aid := range prevInv.Agents {
+						prevActive[aid] = struct{}{}
+					}
+				}
+			}
+			// Deterministic sorted agent registration order across all Raft replicas!
+			agentIDs := make([]string, 0, len(mergedInv.Agents))
+			for aid := range mergedInv.Agents {
+				agentIDs = append(agentIDs, aid)
+			}
+			slices.Sort(agentIDs)
+			rb := tx.Bucket(store.BucketAgentRegistry)
+			for _, aid := range agentIDs {
+				existed := rb.Get([]byte(aid)) != nil
+				if existed && prevActive != nil {
+					if _, wasActive := prevActive[aid]; !wasActive {
+						if _, err := store.BumpKeyEpochTx(tx, aid); err != nil {
+							return err
+						}
+						continue
+					}
+				}
+				if _, err := store.EnsureRegisteredTx(tx, aid); err != nil {
+					return err
+				}
+			}
+
 			sb := tx.Bucket(store.BucketInventorySources)
 			curYAML := cb.Get([]byte(store.KeyInventoryYAML))
 			curSrc := sb.Get([]byte(srcName))
-			if string(curYAML) == string(cmd.InventoryYAML) && string(curSrc) == string(srcBytes) {
+			if string(curYAML) == string(mergedYAML) && string(curSrc) == string(srcBytes) {
 				res.Generation = curGen
 				res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
 				res.Changed = false
@@ -520,7 +619,7 @@ func (f *fsm) Apply(log *raft.Log) any {
 				return err
 			}
 			newGen := curGen + 1
-			if err := cb.Put([]byte(store.KeyInventoryYAML), cmd.InventoryYAML); err != nil {
+			if err := cb.Put([]byte(store.KeyInventoryYAML), mergedYAML); err != nil {
 				return err
 			}
 			if err := store.PutU64(mb, store.KeyInventoryGen, newGen); err != nil {
@@ -544,10 +643,15 @@ func (f *fsm) Apply(log *raft.Log) any {
 				res.Changed = false
 				return nil
 			}
+			_, mergedYAML, err := mergeInventorySourcesTx(tx, cmd.Source, nil, true)
+			if err != nil {
+				res.Err = err
+				return nil
+			}
 			if err := sb.Delete([]byte(cmd.Source)); err != nil {
 				return err
 			}
-			if err := cb.Put([]byte(store.KeyInventoryYAML), cmd.InventoryYAML); err != nil {
+			if err := cb.Put([]byte(store.KeyInventoryYAML), mergedYAML); err != nil {
 				return err
 			}
 			newGen := curGen + 1
@@ -565,12 +669,48 @@ func (f *fsm) Apply(log *raft.Log) any {
 				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
 				return nil
 			}
-			if cmd.Source != "" && len(cmd.SourceYAML) > 0 {
-				if err := tx.Bucket(store.BucketInventorySources).Put([]byte(cmd.Source), cmd.SourceYAML); err != nil {
-					return err
+			srcName := cmd.Source
+			if srcName == "" {
+				srcName = "default"
+			}
+			sb := tx.Bucket(store.BucketInventorySources)
+			srcRaw := sb.Get([]byte(srcName))
+			if len(srcRaw) == 0 {
+				res.Err = fmt.Errorf("agent %q not in inventory source %q", cmd.AgentID, srcName)
+				return nil
+			}
+			srcInv, err := config.ParseInventory(srcRaw)
+			if err != nil {
+				res.Err = err
+				return nil
+			}
+			if _, ok := srcInv.Agents[cmd.AgentID]; !ok {
+				res.Err = fmt.Errorf("agent %q not in inventory source %q", cmd.AgentID, srcName)
+				return nil
+			}
+			delete(srcInv.Agents, cmd.AgentID)
+			newSrcYAML, err := yaml.Marshal(srcInv)
+			if err != nil {
+				res.Err = err
+				return nil
+			}
+			mergedInv, mergedYAML, err := mergeInventorySourcesTx(tx, srcName, srcInv, false)
+			if err != nil {
+				res.Err = err
+				return nil
+			}
+			if mYAML := cb.Get([]byte(store.KeyMeshYAML)); len(mYAML) > 0 {
+				if mesh, merr := config.ParseMeshConfig(mYAML); merr == nil {
+					if _, verr := config.ValidateMeshWithOptions(mesh, mergedInv, true); verr != nil {
+						res.Err = verr
+						return nil
+					}
 				}
 			}
-			if err := cb.Put([]byte(store.KeyInventoryYAML), cmd.InventoryYAML); err != nil {
+			if err := sb.Put([]byte(srcName), newSrcYAML); err != nil {
+				return err
+			}
+			if err := cb.Put([]byte(store.KeyInventoryYAML), mergedYAML); err != nil {
 				return err
 			}
 			newGen := curGen + 1
@@ -594,7 +734,8 @@ func (f *fsm) Apply(log *raft.Log) any {
 			}
 			newGen, err := store.ApplyRotatePSKTx(tx, *cmd.NewPSK)
 			if err != nil {
-				return err
+				res.Err = err
+				return nil
 			}
 			res.Generation = newGen
 			res.MutationSeq = bumpMutationSeq(mb)
@@ -608,7 +749,8 @@ func (f *fsm) Apply(log *raft.Log) any {
 			}
 			newGen, err := store.ApplyEmergencyRevokePSKTx(tx, cmd.RevokedKeyID, *cmd.NewPSK)
 			if err != nil {
-				return err
+				res.Err = err
+				return nil
 			}
 			res.Generation = newGen
 			res.MutationSeq = bumpMutationSeq(mb)
@@ -708,4 +850,65 @@ func bumpMutationSeq(mb *bolt.Bucket) uint64 {
 	seq := store.GetU64(mb, store.KeyMutationSeq) + 1
 	_ = store.PutU64(mb, store.KeyMutationSeq, seq)
 	return seq
+}
+
+func mergeInventorySourcesTx(tx *bolt.Tx, source string, override *config.Inventory, deleteSource bool) (*config.Inventory, []byte, error) {
+	sb := tx.Bucket(store.BucketInventorySources)
+	srcs := make(map[string][]byte)
+	if sb != nil {
+		if err := sb.ForEach(func(k, v []byte) error {
+			srcs[string(k)] = append([]byte(nil), v...)
+			return nil
+		}); err != nil {
+			return nil, nil, err
+		}
+	}
+	merged := &config.Inventory{
+		Kind:          config.KindInventory,
+		SchemaVersion: 1,
+		Agents:        make(map[string]config.AgentEntry),
+	}
+	owners := make(map[string]string)
+
+	names := make([]string, 0, len(srcs)+1)
+	for k := range srcs {
+		if k == source {
+			continue
+		}
+		names = append(names, k)
+	}
+	if !deleteSource && override != nil {
+		names = append(names, source)
+	}
+	slices.Sort(names)
+
+	for _, n := range names {
+		var inv *config.Inventory
+		if n == source && override != nil {
+			inv = override
+		} else {
+			parsed, err := config.ParseInventory(srcs[n])
+			if err != nil {
+				return nil, nil, err
+			}
+			inv = parsed
+		}
+		aids := make([]string, 0, len(inv.Agents))
+		for aid := range inv.Agents {
+			aids = append(aids, aid)
+		}
+		slices.Sort(aids)
+		for _, aid := range aids {
+			if prev, dup := owners[aid]; dup {
+				return nil, nil, fmt.Errorf("agent %q defined in multiple inventory sources (%q and %q)", aid, prev, n)
+			}
+			owners[aid] = n
+			merged.Agents[aid] = inv.Agents[aid]
+		}
+	}
+	mergedYAML, err := yaml.Marshal(merged)
+	if err != nil {
+		return nil, nil, err
+	}
+	return merged, mergedYAML, nil
 }

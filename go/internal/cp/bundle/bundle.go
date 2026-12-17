@@ -61,57 +61,105 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 		}
 	}
 
-	// Derive scoped HKDF pair keys for:
+	// Derive scoped HKDF directional pair keys (request + reply, separated by protocol)
+	// strictly for active scheduled and trigger-reachable pairs:
 	//   - Outbound HMAC probes targeting another registered agent (src=self, dst=peer)
-	//   - Inbound HMAC listeners accepting probes from all other registered agents (src=peer, dst=self)
+	//   - Inbound HMAC listeners receiving probes from peer agents in Validated.AgentPlans (src=peer, dst=self)
 	if in.KeyMgr != nil {
 		activeKeys, _, err := in.KeyMgr.ActiveKeys()
 		if err != nil {
 			return nil, fmt.Errorf("load active PSKs: %w", err)
 		}
-		hasHMACListener := false
-		for _, l := range b.Listeners {
-			if l.Auth == v1.AuthMode_AUTH_MODE_HMAC {
-				hasHMACListener = true
-				break
-			}
-		}
 
 		type pairNeed struct {
+			proto              crypto.Protocol
 			srcID, dstID       uint32
 			srcEpoch, dstEpoch uint32
 		}
 		needed := make(map[pairNeed]struct{})
 
-		for _, p := range b.Probes {
-			if p.Auth == v1.AuthMode_AUTH_MODE_HMAC && p.TargetAgentId != 0 {
-				if peerReg, ok := in.RegMap[p.TargetAgent]; ok {
-					needed[pairNeed{
-						srcID:    reg.SenderAgentID,
-						dstID:    peerReg.SenderAgentID,
-						srcEpoch: reg.KeyEpoch,
-						dstEpoch: peerReg.KeyEpoch,
-					}] = struct{}{}
+		addProbeSpecNeeds := func(p *v1.ProbeSpec, srcReg store.AgentRegRecord) {
+			var visit func(ps *v1.ProbeSpec)
+			visit = func(ps *v1.ProbeSpec) {
+				if ps == nil {
+					return
 				}
+				if ps.Auth == v1.AuthMode_AUTH_MODE_HMAC && ps.TargetAgentId != 0 {
+					if proto, ok := probeKeyProtocol(ps); ok {
+						if peerReg, ok := in.RegMap[ps.TargetAgent]; ok {
+							needed[pairNeed{
+								proto:    proto,
+								srcID:    srcReg.SenderAgentID,
+								dstID:    peerReg.SenderAgentID,
+								srcEpoch: srcReg.KeyEpoch,
+								dstEpoch: peerReg.KeyEpoch,
+							}] = struct{}{}
+						}
+					}
+				}
+				for _, tr := range ps.Triggers {
+					visit(tr.GetTargetProbeSpec())
+				}
+			}
+			visit(p)
+		}
+
+		// Outbound pairs initiated by this agent.
+		for _, p := range b.Probes {
+			addProbeSpecNeeds(p, reg)
+		}
+
+		// Inbound pairs targeting this agent's HMAC listeners, scoped strictly to
+		// peers that actually have scheduled or trigger-reachable HMAC probes targeting in.AgentID.
+		hmacListenerProtos := make(map[crypto.Protocol]bool)
+		for _, l := range b.Listeners {
+			if l.Auth != v1.AuthMode_AUTH_MODE_HMAC {
+				continue
+			}
+			switch l.Protocol {
+			case "udp":
+				hmacListenerProtos[crypto.ProtocolUDP] = true
+			case "tcp":
+				hmacListenerProtos[crypto.ProtocolTCPAppPing] = true
 			}
 		}
-		if hasHMACListener {
-			peerIDs := make([]string, 0, len(in.RegMap))
-			for aid := range in.RegMap {
-				peerIDs = append(peerIDs, aid)
+		if len(hmacListenerProtos) > 0 && in.Validated != nil {
+			peerIDs := make([]string, 0, len(in.Validated.AgentPlans))
+			for aid := range in.Validated.AgentPlans {
+				if aid != in.AgentID {
+					peerIDs = append(peerIDs, aid)
+				}
 			}
 			slices.Sort(peerIDs)
-			for _, aid := range peerIDs {
-				peerReg := in.RegMap[aid]
-				if peerReg.SenderAgentID == reg.SenderAgentID {
+			for _, peerID := range peerIDs {
+				peerReg, ok := in.RegMap[peerID]
+				if !ok || peerReg.SenderAgentID == reg.SenderAgentID {
 					continue
 				}
-				needed[pairNeed{
-					srcID:    peerReg.SenderAgentID,
-					dstID:    reg.SenderAgentID,
-					srcEpoch: peerReg.KeyEpoch,
-					dstEpoch: reg.KeyEpoch,
-				}] = struct{}{}
+				peerPlan := in.Validated.AgentPlans[peerID]
+				for _, inst := range peerPlan.Instances {
+					if inst.TargetAgent != in.AgentID {
+						continue
+					}
+					checkProbe := func(pd config.ProbeDef) {
+						if pd.Auth != config.AuthHMAC {
+							return
+						}
+						if proto, ok := probeDefKeyProtocol(pd); ok && hmacListenerProtos[proto] {
+							needed[pairNeed{
+								proto:    proto,
+								srcID:    peerReg.SenderAgentID,
+								dstID:    reg.SenderAgentID,
+								srcEpoch: peerReg.KeyEpoch,
+								dstEpoch: reg.KeyEpoch,
+							}] = struct{}{}
+						}
+					}
+					checkProbe(inst.Probe)
+					for _, tr := range inst.Triggers {
+						checkProbe(tr.TargetProbe)
+					}
+				}
 			}
 		}
 
@@ -121,6 +169,12 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 			needsList = append(needsList, n)
 		}
 		slices.SortFunc(needsList, func(a, b pairNeed) int {
+			if a.proto != b.proto {
+				if a.proto < b.proto {
+					return -1
+				}
+				return 1
+			}
 			if a.srcID != b.srcID {
 				return cmpU32(a.srcID, b.srcID)
 			}
@@ -129,27 +183,32 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 
 		for _, ak := range activeKeys {
 			for _, pn := range needsList {
-				var mat []byte
-				if !in.RedactKeys {
-					dk, err := in.KeyMgr.DerivePairKey(ak.KeyID, crypto.ProtocolUDP, crypto.DirectionRequest, pn.srcID, pn.dstID, uint64(pn.srcEpoch), uint64(pn.dstEpoch))
-					if err != nil {
-						return nil, err
-					}
-					mat = dk[:]
+				reqKey, err := in.KeyMgr.DerivePairKey(ak.KeyID, pn.proto, crypto.DirectionRequest, pn.srcID, pn.dstID, uint64(pn.srcEpoch), uint64(pn.dstEpoch))
+				if err != nil {
+					return nil, err
 				}
+				repKey, err := in.KeyMgr.DerivePairKey(ak.KeyID, pn.proto, crypto.DirectionReply, pn.srcID, pn.dstID, uint64(pn.srcEpoch), uint64(pn.dstEpoch))
+				if err != nil {
+					return nil, err
+				}
+				reqBytes := append([]byte(nil), reqKey[:]...)
+				repBytes := append([]byte(nil), repKey[:]...)
 				b.Keys = append(b.Keys, &v1.KeyEntry{
 					KeyId:         ak.KeyID,
 					KeyEpoch:      pn.srcEpoch,
 					SenderAgentId: pn.srcID,
 					PeerAgentId:   pn.dstID,
-					PairKey:       mat,
+					PairKey:       reqBytes,
+					ReplyPairKey:  repBytes,
+					Protocol:      protocolString(pn.proto),
 					Primary:       ak.Primary,
 				})
 			}
 		}
 	}
 
-	// Compute deterministic SHA-256 version token over serialized bundle (with empty VersionToken).
+	// Compute deterministic SHA-256 version token over the full (unredacted) bundle
+	// so operator `inspect bundle` matches the live agent's version_token.
 	b.VersionToken = ""
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(b)
 	if err != nil {
@@ -160,7 +219,55 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 	}
 	sum := sha256.Sum256(raw)
 	b.VersionToken = hex.EncodeToString(sum[:])
+
+	if in.RedactKeys {
+		for _, k := range b.Keys {
+			clear(k.PairKey)
+			clear(k.ReplyPairKey)
+			k.PairKey = nil
+			k.ReplyPairKey = nil
+		}
+	}
 	return b, nil
+}
+
+func protocolString(p crypto.Protocol) string {
+	switch p {
+	case crypto.ProtocolUDP:
+		return "udp"
+	case crypto.ProtocolTCPAppPing:
+		return "tcp-app-ping"
+	default:
+		return ""
+	}
+}
+
+func probeKeyProtocol(ps *v1.ProbeSpec) (crypto.Protocol, bool) {
+	switch ps.GetType() {
+	case v1.ProbeType_PROBE_TYPE_UDP_TWOWAY:
+		return crypto.ProtocolUDP, true
+	case v1.ProbeType_PROBE_TYPE_TCP:
+		if ps.GetAppPing() {
+			return crypto.ProtocolTCPAppPing, true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func probeDefKeyProtocol(pd config.ProbeDef) (crypto.Protocol, bool) {
+	switch pd.Type {
+	case config.ProbeUDPTwoWay:
+		return crypto.ProtocolUDP, true
+	case config.ProbeTCP:
+		if pd.AppPing != nil && bool(*pd.AppPing) {
+			return crypto.ProtocolTCPAppPing, true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
 }
 
 func snapshotEgress(m *config.MeshConfig) *v1.EgressPolicySnapshot {
@@ -229,13 +336,28 @@ func toProbeSpec(inst config.ResolvedInstance, regMap map[string]store.AgentRegR
 		}
 	}
 	for _, tr := range inst.Triggers {
+		targetSpec := probeDefToProto(tr.TargetProbe)
+		targetSpec.TestSetName = inst.TestSetName
+		targetSpec.ProbeName = tr.Def.TargetProbe
+		targetSpec.TargetName = inst.TargetName
+		targetSpec.TargetAddress = inst.TargetAddr
+		targetSpec.TargetAgent = inst.TargetAgent
+		targetSpec.TargetAgentId = targetAgentID
+		targetSpec.TargetPort = uint32(inst.TargetPort)
+		targetSpec.ListenerRef = inst.ListenerRef
+		if len(inst.Labels) > 0 {
+			targetSpec.Labels = make(map[string]string, len(inst.Labels))
+			for k, v := range inst.Labels {
+				targetSpec.Labels[k] = v
+			}
+		}
 		ts := &v1.TriggerSpec{
 			Name:            tr.Name,
 			SourceProbe:     tr.Def.SourceProbe,
 			TargetProbe:     tr.Def.TargetProbe,
 			Condition:       tr.Def.Condition,
 			CooldownMs:      uint64(tr.Def.Cooldown.Milliseconds()),
-			TargetProbeSpec: probeDefToProto(tr.TargetProbe),
+			TargetProbeSpec: targetSpec,
 		}
 		if tr.Def.MaxPerHour > 0 {
 			v := uint32(tr.Def.MaxPerHour)

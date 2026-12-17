@@ -119,7 +119,7 @@ agents:
 	// 3. Cross-source write by pop-west targeting pop-east MUST fail with SOURCE_NOT_OWNED (exit 65) and be audited.
 	_, err = srv.ApplyInventory(westCtx, &v1.ApplyInventoryRequest{Source: "pop-east", YamlBytes: []byte(westInv)})
 	code, reason := exitcode.FromError(err)
-	if code != exitcode.DataErr || reason != "SOURCE_NOT_OWNED" {
+	if code != exitcode.AuthzDenied || reason != "SOURCE_NOT_OWNED" {
 		t.Fatalf("expected SOURCE_NOT_OWNED (exit 65), got code=%d reason=%q err=%v", code, reason, err)
 	}
 	srcs, err := srv.ListInventorySources(adminCtx, &v1.ListInventorySourcesRequest{})
@@ -156,7 +156,7 @@ agents:
 `
 	_, err = srv.ApplyInventory(westCtx, &v1.ApplyInventoryRequest{Source: "pop-west", YamlBytes: []byte(bigWest)})
 	code, reason = exitcode.FromError(err)
-	if code != exitcode.CantCreat || reason != "CAPACITY_EXCEEDED" {
+	if code != exitcode.CapExceeded || reason != "CAPACITY_EXCEEDED" {
 		t.Fatalf("expected CAPACITY_EXCEEDED (exit 73), got code=%d reason=%q err=%v", code, reason, err)
 	}
 }

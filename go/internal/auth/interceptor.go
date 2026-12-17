@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -45,6 +46,10 @@ type PolicyProvider interface {
 	Matcher() *Matcher
 	VerifyChainLive(chain []*x509.Certificate, now time.Time) error
 }
+
+// DefaultWriterCertMaxLifetime is the mandatory default 24h lifetime cap for
+// writer roles (admin, inventory, host_admin) when HostPolicy omits it.
+const DefaultWriterCertMaxLifetime = 24 * time.Hour
 
 // DecisionHook is invoked for every authorization outcome (used by CP audit).
 type DecisionHook func(ctx context.Context, method string, p Principal, allowed bool, reason string)
@@ -108,27 +113,25 @@ func (i *Interceptor) UnknownServiceHandler() grpc.StreamHandler {
 
 func (i *Interceptor) authorize(ctx context.Context, fullMethod string) (Principal, error) {
 	base := Principal{Listener: i.cfg.ListenerName}
+	canonicalMethod := fullMethod
+	action, knownMethod := RPCActionMap[fullMethod]
+	if !knownMethod {
+		canonicalMethod = "<unknown>"
+	}
 	deny := func(code codes.Code, reason, msg string, p Principal) (Principal, error) {
 		if i.cfg.OnDecision != nil {
-			i.cfg.OnDecision(ctx, fullMethod, p, false, reason)
+			i.cfg.OnDecision(ctx, canonicalMethod, p, false, reason)
 		}
-		return Principal{}, NewStatusError(code, reason, msg, map[string]string{"method": fullMethod})
+		return Principal{}, NewStatusError(code, reason, msg, map[string]string{"method": canonicalMethod})
 	}
 
-	// 1. Check closed RPC action map.
-	action, ok := RPCActionMap[fullMethod]
-	if !ok {
-		return deny(codes.PermissionDenied, "UNKNOWN_METHOD", "unrecognized RPC method", base)
-	}
-
-	// 2. Enforce per-listener allowed_services.
-	svc := ServiceNameFromMethod(fullMethod)
-	if len(i.cfg.AllowedServices) > 0 && !slices.Contains(i.cfg.AllowedServices, svc) {
+	// 1. Fail closed if listener has no allowed_services configured.
+	if len(i.cfg.AllowedServices) == 0 {
 		return deny(codes.PermissionDenied, "SERVICE_NOT_ALLOWED_ON_LISTENER",
-			fmt.Sprintf("service %s is not enabled on listener %s", svc, i.cfg.ListenerName), base)
+			fmt.Sprintf("listener %s has no allowed_services configured", i.cfg.ListenerName), base)
 	}
 
-	// 3. Authenticate peer based on listener auth_mode.
+	// 2. Authenticate peer BEFORE action/service authorization so audit logs capture caller identity.
 	pr, ok := peer.FromContext(ctx)
 	if !ok || pr == nil || pr.AuthInfo == nil {
 		return deny(codes.Unauthenticated, "UNAUTHENTICATED", "missing peer authentication info", base)
@@ -147,63 +150,66 @@ func (i *Interceptor) authorize(ctx context.Context, fullMethod string) (Princip
 			Identity: fmt.Sprintf("uid:%d", uInfo.Creds.UID),
 			Listener: i.cfg.ListenerName,
 		}
-		if action == ActionAgentAdminRead {
-			principal.Role = RoleHostAdmin
-		} else {
-			hp := i.cfg.Policy.HostPolicy()
-			allowedUID := uInfo.Creds.UID == 0
-			if hp != nil && len(hp.HostAdminUIDs) > 0 {
+		euid := uint32(os.Geteuid())
+		allowedUID := uInfo.Creds.UID == 0 || uInfo.Creds.UID == euid
+		if i.cfg.Policy != nil {
+			if hp := i.cfg.Policy.HostPolicy(); hp != nil && len(hp.HostAdminUIDs) > 0 {
 				allowedUID = slices.Contains(hp.HostAdminUIDs, uInfo.Creds.UID)
 			}
-			if !allowedUID {
-				return deny(codes.PermissionDenied, "UID_NOT_AUTHORIZED",
-					fmt.Sprintf("local uid %d is not authorized for host_admin", uInfo.Creds.UID), principal)
-			}
-			principal.Role = RoleHostAdmin
 		}
+		if !allowedUID {
+			return deny(codes.PermissionDenied, "UID_NOT_AUTHORIZED",
+				fmt.Sprintf("local uid %d is not authorized on listener %s", uInfo.Creds.UID, i.cfg.ListenerName), principal)
+		}
+		principal.Role = RoleHostAdmin
 
 	case "mtls":
 		tlsInfo, ok := pr.AuthInfo.(credentials.TLSInfo)
 		if !ok || len(tlsInfo.State.VerifiedChains) == 0 || len(tlsInfo.State.VerifiedChains[0]) == 0 {
 			return deny(codes.Unauthenticated, "MTLS_REQUIRED", "verified mTLS client certificate chain required", base)
 		}
-		chain := tlsInfo.State.VerifiedChains[0]
-		leaf := chain[0]
+		leaf := tlsInfo.State.VerifiedChains[0][0]
 		now := i.cfg.Now()
-
-		// Live per-request expiry, CRL, and trust-anchor validation.
-		if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
-			return deny(codes.Unauthenticated, "CERT_EXPIRED", "client certificate is outside its validity window", base)
+		certBase := Principal{
+			AuthType:   "tls",
+			CertSerial: leaf.SerialNumber.Text(16),
+			Listener:   i.cfg.ListenerName,
 		}
-		if err := i.cfg.Policy.VerifyChainLive(chain, now); err != nil {
-			return deny(codes.Unauthenticated, "CERT_REVOKED_OR_UNTRUSTED", err.Error(), base)
+
+		// Live per-request expiry, CRL, and trust-anchor validation across all verified chains.
+		if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+			return deny(codes.Unauthenticated, "CERT_EXPIRED", "client certificate is outside its validity window", certBase)
+		}
+		if i.cfg.Policy == nil {
+			return deny(codes.PermissionDenied, "NO_POLICY", "host policy provider unavailable", certBase)
+		}
+		var verifyErr error
+		chainOK := false
+		for _, ch := range tlsInfo.State.VerifiedChains {
+			if len(ch) == 0 {
+				continue
+			}
+			if err := i.cfg.Policy.VerifyChainLive(ch, now); err == nil {
+				chainOK = true
+				break
+			} else {
+				verifyErr = err
+			}
+		}
+		if !chainOK {
+			if verifyErr == nil {
+				verifyErr = fmt.Errorf("no valid verified chain")
+			}
+			return deny(codes.Unauthenticated, "CERT_REVOKED_OR_UNTRUSTED", verifyErr.Error(), certBase)
 		}
 
 		matcher := i.cfg.Policy.Matcher()
 		if matcher == nil {
-			return deny(codes.PermissionDenied, "NO_POLICY", "host policy matcher unavailable", base)
+			return deny(codes.PermissionDenied, "NO_POLICY", "host policy matcher unavailable", certBase)
 		}
 		role, identity, san, err := matcher.ResolveCert(leaf)
 		if err != nil {
-			return deny(codes.PermissionDenied, "PRINCIPAL_DENIED", err.Error(), base)
-		}
-
-		// Enforce writer_cert_max_lifetime on all mutating RPCs.
-		hp := i.cfg.Policy.HostPolicy()
-		if !action.IsReadOnly() && hp != nil && hp.WriterCertMaxLifetime.Duration > 0 {
-			lifetime := leaf.NotAfter.Sub(leaf.NotBefore)
-			if lifetime > hp.WriterCertMaxLifetime.Duration {
-				return deny(codes.PermissionDenied, "WRITER_CERT_LIFETIME_EXCEEDED",
-					fmt.Sprintf("certificate lifetime %s exceeds writer_cert_max_lifetime %s",
-						lifetime, hp.WriterCertMaxLifetime.Duration), Principal{
-						Role:       role,
-						Identity:   identity,
-						SAN:        san,
-						AuthType:   "tls",
-						CertSerial: leaf.SerialNumber.Text(16),
-						Listener:   i.cfg.ListenerName,
-					})
-			}
+			return deny(codes.PermissionDenied, "PRINCIPAL_DENIED", err.Error(), certBase)
 		}
 
 		principal = Principal{
@@ -215,11 +221,36 @@ func (i *Interceptor) authorize(ctx context.Context, fullMethod string) (Princip
 			Listener:   i.cfg.ListenerName,
 		}
 
+		// Enforce writer_cert_max_lifetime (default 24h) on ALL RPCs for writer roles.
+		if role == RoleAdmin || role == RoleInventory || role == RoleHostAdmin {
+			maxLife := DefaultWriterCertMaxLifetime
+			if hp := i.cfg.Policy.HostPolicy(); hp != nil && hp.WriterCertMaxLifetime.Duration > 0 {
+				maxLife = hp.WriterCertMaxLifetime.Duration
+			}
+			lifetime := leaf.NotAfter.Sub(leaf.NotBefore)
+			if lifetime > maxLife {
+				return deny(codes.Unauthenticated, "WRITER_CERT_LIFETIME_EXCEEDED",
+					fmt.Sprintf("certificate lifetime %s exceeds writer_cert_max_lifetime %s", lifetime, maxLife), principal)
+			}
+		}
+
 	default:
 		return deny(codes.Internal, "INVALID_AUTH_MODE", "unsupported listener auth_mode", base)
 	}
 
-	// 4. Enforce RBAC role -> action.
+	// 3. Check closed RPC action map.
+	if !knownMethod {
+		return deny(codes.PermissionDenied, "UNKNOWN_METHOD", "unrecognized RPC method", principal)
+	}
+
+	// 4. Enforce per-listener allowed_services.
+	svc := ServiceNameFromMethod(fullMethod)
+	if !slices.Contains(i.cfg.AllowedServices, svc) {
+		return deny(codes.PermissionDenied, "SERVICE_NOT_ALLOWED_ON_LISTENER",
+			fmt.Sprintf("service %s is not enabled on listener %s", svc, i.cfg.ListenerName), principal)
+	}
+
+	// 5. Enforce RBAC role -> action.
 	if !RoleAllows(principal.Role, action) {
 		return deny(codes.PermissionDenied, "ACTION_FORBIDDEN",
 			fmt.Sprintf("role %s is not permitted to perform %s", principal.Role, action), principal)

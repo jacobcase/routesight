@@ -119,13 +119,18 @@ func (b *BoltRaftStore) StoreLogs(logs []*raft.Log) error {
 
 func (b *BoltRaftStore) DeleteRange(min, max uint64) error {
 	return b.db.Update(func(tx *bolt.Tx) error {
-		c := tx.Bucket(bucketRaftLogs).Cursor()
+		bk := tx.Bucket(bucketRaftLogs)
+		c := bk.Cursor()
 		minK := u64Key(min)
+		var toDelete [][]byte
 		for k, _ := c.Seek(minK); k != nil; k, _ = c.Next() {
 			if len(k) == 8 && binary.BigEndian.Uint64(k) > max {
 				break
 			}
-			if err := c.Delete(); err != nil {
+			toDelete = append(toDelete, append([]byte(nil), k...))
+		}
+		for _, k := range toDelete {
+			if err := bk.Delete(k); err != nil {
 				return err
 			}
 		}

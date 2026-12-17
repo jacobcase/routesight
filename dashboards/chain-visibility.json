@@ -9,6 +9,7 @@
       "id": 1,
       "type": "timeseries",
       "title": "Trigger Fires by Trigger ID",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
       "targets": [{"expr": "sum by (agent, trigger_id) (rate(routesight_trigger_fires_total[5m]))", "legendFormat": "{{agent}} / {{trigger_id}}"}]
     },
@@ -16,6 +17,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Trigger Budget Exhaustion",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
       "targets": [{"expr": "sum by (agent, trigger_id) (rate(routesight_trigger_budget_exhausted_total[5m]))", "legendFormat": "{{agent}} / {{trigger_id}}"}]
     }

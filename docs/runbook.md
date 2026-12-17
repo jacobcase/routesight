@@ -5,7 +5,7 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 ## Control Plane Consensus & Storage
 
 ### <a id="cp-no-leader"></a>CP No Leader (`RouteSightCPNoLeader`)
-1. Run `routesight cp cluster status` on each CP node via its local `host-admin.sock`.
+1. Run `routesight cp cluster status` on each CP node via its local `admin.sock`.
 2. Verify cluster mTLS connectivity on `cluster_bind` and check `host_policy.cluster_peers` SANs match each peer's leaf certificate.
 3. If a majority of voters are permanently lost, run `routesight cp cluster recover --confirm --reason "quorum loss"` on the survivor with the highest `applied_index`, verify state, then run `routesight cp recovery-complete`.
 
@@ -15,7 +15,7 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 3. Clear recovery safe mode via `routesight cp recovery-complete --reason "<ticket>"`.
 
 ### <a id="master-key-load"></a>Master Key Load Failure (`RouteSightMasterKeyLoadFailed`)
-1. Check permissions (`chmod 0600 /etc/routesight-cp/master.key`), ownership (`chown routesight-cp:routesight-cp`), and length (`wc -c` must be `32..1024`).
+1. Check permissions (`chmod 0600 /var/lib/routesight-cp/master.key`), ownership (`chown routesight-cp:routesight-cp`), and length (`wc -c` must be `32..1024`).
 2. Restart `routesight-cp.service` and confirm `routesight inspect status` shows `serving=true`.
 
 ### <a id="cp-rebuild"></a>CP Rebuild Required (`RouteSightCPRebuildRequired`)
@@ -93,18 +93,27 @@ Add this `relabel_configs` snippet to your Prometheus / vmagent `node_exporter` 
       replacement: '$1'
 ```
 
+### <a id="exit-78-auth-failed"></a>CLI Exit `78` vs. Exit `69` (Cert Revocation / Auth Failure vs. Network Glitch)
+- **Exit `78` (`AuthFailed`)**: The CP actively rejected your credentials (`Unauthenticated`, `CERT_REVOKED_OR_UNTRUSTED`, `CERT_EXPIRED`, `WRITER_CERT_LIFETIME_EXCEEDED`, or local socket `EACCES`). Do **not** blindly retry in automation. Inspect `routesight cp audit inspect --limit 20` on the CP host to determine whether the certificate expired, exceeded `writer_cert_max_lifetime` (24 h default for writer certs), was revoked, or lacks a matching principal template in `host-policy.yaml`.
+- **Exit `69` (`Unavailable`)**: Transport or cluster availability error (CP unreachable, `NOT_LEADER`, Raft apply failure, or missing/refusing local `admin.sock`). Safe for read retries or leader failover.
+
 ### GitOps CI Validation & Serialized Merge-Queue Apply
-Run offline config + trigger validation on every pull request, and serialize `apply` with optimistic concurrency in your merge queue:
+Run offline config + trigger validation on every pull request, and serialize `apply` with optimistic concurrency (`--expected-generation`) and `--detailed-exitcode` (`3` = diff found) in your merge queue:
 
 ```bash
 # PR check (no CP access required):
 routesight validate -f mesh.yaml --inventory inventory.yaml --json
 routesight trigger test --expr 'loss_rate("1m") > 0.05 && consecutive_failures() >= 3' --json
 
-# Serialized merge-queue apply:
-routesight diff -f mesh.yaml || {
+# Serialized merge-queue apply with optimistic concurrency:
+GEN=$(routesight inspect status --json | jq -r '.mesh_generation')
+routesight diff -f mesh.yaml --detailed-exitcode || {
   rc=$?
-  [ "$rc" -eq 2 ] && routesight apply -f mesh.yaml || exit "$rc"
+  if [ "$rc" -eq 3 ]; then
+    routesight apply -f mesh.yaml --expected-generation "$GEN"
+  else
+    exit "$rc"
+  fi
 }
 ```
 

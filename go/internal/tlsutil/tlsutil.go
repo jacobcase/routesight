@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"net/netip"
 	"strings"
 	"sync"
@@ -98,7 +100,26 @@ func CertHasSAN(cert *x509.Certificate, expectedSAN string) bool {
 				return true
 			}
 		}
+	case strings.HasPrefix(expectedSAN, "ip:"):
+		wantIP, err := netip.ParseAddr(strings.TrimPrefix(expectedSAN, "ip:"))
+		if err != nil {
+			return false
+		}
+		wantIP = wantIP.Unmap()
+		for _, ip := range cert.IPAddresses {
+			if a, ok := netip.AddrFromSlice(ip); ok && a.Unmap() == wantIP {
+				return true
+			}
+		}
 	default:
+		if wantIP, err := netip.ParseAddr(expectedSAN); err == nil {
+			wantIP = wantIP.Unmap()
+			for _, ip := range cert.IPAddresses {
+				if a, ok := netip.AddrFromSlice(ip); ok && a.Unmap() == wantIP {
+					return true
+				}
+			}
+		}
 		for _, d := range cert.DNSNames {
 			if strings.EqualFold(d, expectedSAN) {
 				return true
@@ -125,6 +146,7 @@ type ReloadingCert struct {
 	expectedSAN string
 	logger      *slog.Logger
 
+	reloadMu sync.Mutex
 	mu       sync.RWMutex
 	cert     *tls.Certificate
 	leaf     *x509.Certificate
@@ -149,6 +171,8 @@ func NewReloadingCert(certPath, keyPath, expectedSAN string, logger *slog.Logger
 
 // Reload re-reads certPath and keyPath, atomically swapping on valid content change.
 func (rc *ReloadingCert) Reload() error {
+	rc.reloadMu.Lock()
+	defer rc.reloadMu.Unlock()
 	certPEM, _, err := platform.ReadRegularFileLimited(rc.certPath, maxPEMBytes, false)
 	if err != nil {
 		return fmt.Errorf("read cert %s: %w", rc.certPath, err)
@@ -372,11 +396,12 @@ func Cluster(clusterCert *ReloadingCert, bundle *ReloadingTrustBundle, verifyIde
 	if clusterCert == nil || bundle == nil {
 		return nil, errors.New("cluster TLS requires cluster cert and cluster trust bundle")
 	}
-	return &tls.Config{
+	baseCfg := &tls.Config{
 		MinVersion:             tls.VersionTLS13,
 		SessionTicketsDisabled: true,
 		InsecureSkipVerify:     true, //nolint:gosec // G402: full chain verification runs unconditionally in VerifyConnection below (supports URI/SPIFFE SANs without hostname mismatch).
 		ClientAuth:             tls.RequireAndVerifyClientCert,
+		ClientCAs:              bundle.Pool(),
 		GetCertificate:         clusterCert.GetCertificate,
 		GetClientCertificate:   clusterCert.GetClientCertificate,
 		VerifyConnection: func(cs tls.ConnectionState) error {
@@ -396,7 +421,7 @@ func Cluster(clusterCert *ReloadingCert, bundle *ReloadingTrustBundle, verifyIde
 				Roots:         pool,
 				Intermediates: intermediates,
 				CurrentTime:   time.Now(),
-				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 			}
 			if _, err := leaf.Verify(opts); err != nil {
 				return fmt.Errorf("cluster peer cert verification failed: %w", err)
@@ -406,7 +431,17 @@ func Cluster(clusterCert *ReloadingCert, bundle *ReloadingTrustBundle, verifyIde
 			}
 			return nil
 		},
-	}, nil
+	}
+	baseCfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		pool := bundle.Pool()
+		if pool == nil {
+			return nil, errors.New("cluster trust bundle empty")
+		}
+		c := baseCfg.Clone()
+		c.ClientCAs = pool
+		return c, nil
+	}
+	return baseCfg, nil
 }
 
 // VerifyClusterIdentityHostname checks DNS/IP hostname match when identity is dns: or literal IP.
@@ -422,4 +457,49 @@ func VerifyClusterIdentityHostname(leaf *x509.Certificate, identity string) erro
 		return leaf.VerifyHostname(identity)
 	}
 	return nil
+}
+
+// HTTPClient builds a TLS 1.3 *http.Client honoring a reloading trust bundle
+// (fail-closed with no system CA fallback when trust == nil) and disabling HTTP redirects.
+func HTTPClient(trust *ReloadingTrustBundle, clientCert *ReloadingCert, timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	tr := &http.Transport{
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			var pool *x509.CertPool
+			if trust != nil {
+				pool = trust.Pool()
+			}
+			if pool == nil {
+				pool = x509.NewCertPool()
+			}
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				host = addr
+			}
+			cfg := &tls.Config{
+				MinVersion: tls.VersionTLS13,
+				RootCAs:    pool,
+				ServerName: host,
+			}
+			if clientCert != nil {
+				cfg.GetClientCertificate = clientCert.GetClientCertificate
+			}
+			td := tls.Dialer{NetDialer: dialer, Config: cfg}
+			return td.DialContext(ctx, network, addr)
+		},
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }

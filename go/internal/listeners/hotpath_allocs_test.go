@@ -19,19 +19,23 @@ import (
 func TestListenerHotPathZeroAllocs(t *testing.T) {
 	mk, _ := crypto.NewMasterKey(make([]byte, 32))
 	psk, _ := crypto.GenerateRandomBytes(crypto.PSKSize)
-	pairKey, err := crypto.DerivePairKey(mk, psk, crypto.ProtocolUDP, crypto.DirectionRequest, 1, 2, 1, 1)
+	reqKey, err := crypto.DerivePairKey(mk, psk, crypto.ProtocolUDP, crypto.DirectionRequest, 1, 2, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repKey, err := crypto.DerivePairKey(mk, psk, crypto.ProtocolUDP, crypto.DirectionReply, 1, 2, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	kr := listeners.NewKeyRing([]*v1.KeyEntry{
-		{KeyId: 1, SenderAgentId: 1, PeerAgentId: 2, PairKey: pairKey[:], Primary: true},
+		{KeyId: 1, SenderAgentId: 1, PeerAgentId: 2, Protocol: listeners.ProtoUDP, PairKey: reqKey[:], ReplyPairKey: repKey[:], Primary: true},
 	})
 	proc := listeners.NewUDPProcessor(&v1.ListenerSpec{
 		Name: "udp_hot",
 		Auth: v1.AuthMode_AUTH_MODE_HMAC,
 	}, 2, kr, nil)
 
-	_, signer, ok := kr.PrimaryFor(1, 2)
+	_, signer, _, ok := kr.PrimaryFor(listeners.ProtoUDP, 1, 2)
 	if !ok {
 		t.Fatal("missing primary signer")
 	}

@@ -7,6 +7,8 @@ package icmperr
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -55,7 +57,7 @@ type Demuxer struct {
 	queueDepth int
 
 	mu   sync.RWMutex
-	subs map[MatchKey]chan Event
+	subs map[MatchKey][]chan Event
 
 	RedirectsDropped atomic.Uint64
 	QueueDrops       atomic.Uint64
@@ -73,7 +75,7 @@ func NewDemuxer(emitter *events.Emitter, reg prometheus.Registerer, queueDepth i
 	d := &Demuxer{
 		emitter:    emitter,
 		queueDepth: queueDepth,
-		subs:       make(map[MatchKey]chan Event),
+		subs:       make(map[MatchKey][]chan Event),
 	}
 	if reg != nil {
 		d.redirectsCounter = prometheus.NewCounter(prometheus.CounterOpts{
@@ -89,16 +91,25 @@ func NewDemuxer(emitter *events.Emitter, reg prometheus.Registerer, queueDepth i
 	return d
 }
 
-// Subscribe registers a bounded channel for events matching key.
+// Subscribe registers a bounded channel for events matching key (supporting fan-out).
 func (d *Demuxer) Subscribe(key MatchKey) (<-chan Event, func()) {
 	ch := make(chan Event, d.queueDepth)
 	d.mu.Lock()
-	d.subs[key] = ch
+	d.subs[key] = append(d.subs[key], ch)
 	d.mu.Unlock()
 	return ch, func() {
 		d.mu.Lock()
-		if cur, ok := d.subs[key]; ok && cur == ch {
+		list := d.subs[key]
+		for i, c := range list {
+			if c == ch {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
 			delete(d.subs, key)
+		} else {
+			d.subs[key] = list
 		}
 		d.mu.Unlock()
 	}
@@ -123,7 +134,8 @@ func (d *Demuxer) HandleICMPv4(ctx context.Context, responder netip.Addr, pkt []
 		}
 		if d.emitter != nil {
 			d.emitter.Emit(ctx, events.ICMPErrAnomaly, map[string]any{
-				"path":      responder.String(),
+				"path":      "raw_icmpv4",
+				"responder": responder.String(),
 				"icmp_type": icmpType,
 				"icmp_code": icmpCode,
 				"reason":    "icmp_redirect_dropped",
@@ -132,10 +144,19 @@ func (d *Demuxer) HandleICMPv4(ctx context.Context, responder netip.Addr, pkt []
 		return
 	}
 
-	// Direct Echo Reply (Type 0).
+	// Direct Echo Reply (Type 0, Code 0).
 	if icmpType == 0 {
+		if icmpCode != 0 {
+			d.MalformedDrops.Add(1)
+			return
+		}
 		echoID := binary.BigEndian.Uint16(pkt[4:6])
 		seq := uint32(binary.BigEndian.Uint16(pkt[6:8]))
+		if len(pkt) >= 8+wire.ICMPBodyMinSize {
+			if body, err := wire.DecodeICMPBody(pkt[8:]); err == nil {
+				seq = body.Seq
+			}
+		}
 		ev := Event{
 			Responder:   responder.Unmap(),
 			OriginalDst: responder.Unmap(),
@@ -156,7 +177,7 @@ func (d *Demuxer) HandleICMPv4(ctx context.Context, responder netip.Addr, pkt []
 		return
 	}
 	quote := pkt[8:]
-	if len(quote) < minIPv4QuoteBytes {
+	if len(quote) < minIPv4QuoteBytes || (quote[0]>>4) != 4 {
 		d.MalformedDrops.Add(1)
 		return
 	}
@@ -225,7 +246,8 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 		}
 		if d.emitter != nil {
 			d.emitter.Emit(ctx, events.ICMPErrAnomaly, map[string]any{
-				"path":      responder.String(),
+				"path":      "raw_icmpv6",
+				"responder": responder.String(),
 				"icmp_type": icmpType,
 				"icmp_code": icmpCode,
 				"reason":    "icmpv6_redirect_dropped",
@@ -234,9 +256,18 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 		return
 	}
 
-	if icmpType == 129 { // Echo Reply
+	if icmpType == 129 { // Echo Reply (Code 0)
+		if icmpCode != 0 {
+			d.MalformedDrops.Add(1)
+			return
+		}
 		echoID := binary.BigEndian.Uint16(pkt[4:6])
 		seq := uint32(binary.BigEndian.Uint16(pkt[6:8]))
+		if len(pkt) >= 8+wire.ICMPBodyMinSize {
+			if body, err := wire.DecodeICMPBody(pkt[8:]); err == nil {
+				seq = body.Seq
+			}
+		}
 		ev := Event{
 			Responder:   responder,
 			OriginalDst: responder,
@@ -257,7 +288,7 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 		return
 	}
 	quote := pkt[8:]
-	if len(quote) < minIPv6QuoteBytes {
+	if len(quote) < minIPv6QuoteBytes || (quote[0]>>4) != 6 {
 		d.MalformedDrops.Add(1)
 		return
 	}
@@ -311,23 +342,92 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 
 func (d *Demuxer) dispatch(key MatchKey, ev Event) {
 	d.mu.RLock()
-	ch := d.subs[key]
-	if ch == nil && key.TargetAddr.IsValid() {
-		// Also support wildcard target subscriptions (e.g. path traceroutes keyed by EchoID/ports).
+	var targets []chan Event
+	if exact := d.subs[key]; len(exact) > 0 {
+		targets = append(targets, exact...)
+	}
+	if key.TargetAddr.IsValid() {
 		wc := key
 		wc.TargetAddr = netip.Addr{}
-		ch = d.subs[wc]
+		if wlist := d.subs[wc]; len(wlist) > 0 {
+			targets = append(targets, wlist...)
+		}
 	}
 	d.mu.RUnlock()
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- ev:
-	default:
-		d.QueueDrops.Add(1)
-		if d.queueDropCounter != nil {
-			d.queueDropCounter.Inc()
+	for _, ch := range targets {
+		select {
+		case ch <- ev:
+		default:
+			d.QueueDrops.Add(1)
+			if d.queueDropCounter != nil {
+				d.queueDropCounter.Inc()
+			}
 		}
+	}
+}
+
+// StartReaders opens best-effort raw ICMPv4 and ICMPv6 sockets, installs
+// kernel ICMP_FILTER/ICMP6_FILTER via platform.SetICMPFilter, and pumps
+// incoming ICMP errors/replies into HandleICMPv4/HandleICMPv6 until ctx cancels.
+// Returns a cleanup function that closes any opened sockets.
+func (d *Demuxer) StartReaders(ctx context.Context) func() {
+	var conns []*net.IPConn
+	var stopFns []func() bool
+	var wg sync.WaitGroup
+
+	startOne := func(network, laddr string, ipv6 bool) {
+		c, err := net.ListenIP(network, &net.IPAddr{IP: net.ParseIP(laddr)})
+		if err != nil {
+			return // best-effort when running unprivileged without CAP_NET_RAW
+		}
+		if raw, err := c.SyscallConn(); err == nil {
+			_ = platform.SetICMPFilter(raw, ipv6)
+		}
+		stopFns = append(stopFns, context.AfterFunc(ctx, func() { _ = c.Close() }))
+		conns = append(conns, c)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 65535)
+			for {
+				n, raddr, err := c.ReadFromIP(buf)
+				if err != nil {
+					if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+						return
+					}
+					continue
+				}
+				src, ok := netip.AddrFromSlice(raddr.IP)
+				if !ok {
+					continue
+				}
+				msg := buf[:n]
+				if ipv6 {
+					d.HandleICMPv6(ctx, src, msg)
+				} else {
+					// On raw ip4:icmp ListenIP, strip IPv4 header if kernel includes it.
+					if len(msg) >= 20 && (msg[0]>>4) == 4 {
+						ihl := int(msg[0]&0x0f) * 4
+						if ihl >= 20 && len(msg) >= ihl+8 {
+							msg = msg[ihl:]
+						}
+					}
+					d.HandleICMPv4(ctx, src.Unmap(), msg)
+				}
+			}
+		}()
+	}
+
+	startOne("ip4:icmp", "0.0.0.0", false)
+	startOne("ip6:ipv6-icmp", "::", true)
+
+	return func() {
+		for _, sf := range stopFns {
+			sf()
+		}
+		for _, c := range conns {
+			_ = c.Close()
+		}
+		wg.Wait()
 	}
 }

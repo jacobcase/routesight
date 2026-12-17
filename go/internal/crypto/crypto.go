@@ -21,6 +21,7 @@ import (
 	"syscall"
 
 	"github.com/jacobcase/routesight/go/internal/crypto/wirehmac"
+	"github.com/jacobcase/routesight/go/internal/render"
 )
 
 const (
@@ -122,13 +123,14 @@ func (e *MasterKeyLoadError) Error() string {
 	if e.Reason == ReasonKeyMismatch {
 		return "routesight-cp: master key load failed: key_mismatch (see docs/runbook.md#cp-rebuild)"
 	}
+	safePath := render.Untrusted(e.Path)
 	return fmt.Sprintf(
 		"routesight-cp: master key load failed: %s\n"+
 			"  (1) verify file grants no permission to other users: chmod o-rwx %s\n"+
 			"  (2) verify owner is the daemon UID or root: chown <daemon_uid> %s\n"+
 			"  (3) verify file is at least 32 bytes: wc -c %s\n"+
 			"see docs/runbook.md#master-key-load",
-		e.Reason, e.Path, e.Path, e.Path,
+		e.Reason, safePath, safePath, safePath,
 	)
 }
 
@@ -193,18 +195,21 @@ func GenerateMasterKey(path string, ownerUID, ownerGID int) error {
 		_ = os.Remove(path)
 		return err
 	}
+	if ownerUID >= 0 || ownerGID >= 0 {
+		if err := f.Chown(ownerUID, ownerGID); err != nil {
+			_ = f.Close()
+			_ = os.Remove(path)
+			return err
+		}
+	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return err
 	}
 	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
 		return err
-	}
-	if ownerUID >= 0 || ownerGID >= 0 {
-		if err := os.Chown(path, ownerUID, ownerGID); err != nil {
-			return err
-		}
 	}
 	return nil
 }

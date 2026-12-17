@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"hash"
+	"log/slog"
 	"sync"
 )
 
@@ -20,6 +21,9 @@ func (Key) String() string { return "[REDACTED]" }
 
 // MarshalText redacts key bytes.
 func (Key) MarshalText() ([]byte, error) { return []byte("[REDACTED]"), nil }
+
+// LogValue redacts key bytes in slog records.
+func (Key) LogValue() slog.Value { return slog.StringValue("[REDACTED]") }
 
 // Signer computes and verifies 16-byte truncated HMAC-SHA256 tags with zero
 // heap allocations on the steady-state hot path.

@@ -31,6 +31,7 @@ type Manager struct {
 	store *store.Store
 
 	mu           sync.RWMutex
+	cacheLoaded  bool
 	cachedGen    uint64
 	plainByID    map[uint32]crypto.SecretBytes
 	pairKeyCache map[pairCacheKey]wirehmac.Key
@@ -78,12 +79,18 @@ type ActiveKey struct {
 	Primary bool
 }
 
+// VerifyMasterKey eagerly attempts to decrypt all stored active PSKs so a
+// mismatched master.key is detected immediately on CP startup.
+func (m *Manager) VerifyMasterKey() error {
+	return m.ensureCache()
+}
+
 // ActiveKeys returns currently active (primary + optional secondary) key metadata and psk_generation.
 func (m *Manager) ActiveKeys() ([]ActiveKey, uint64, error) {
 	if err := m.ensureCache(); err != nil {
 		return nil, 0, err
 	}
-	recs, gen, err := m.store.ListPSKs()
+	recs, gen, _, err := m.store.ActivePSKsSnapshot()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -102,6 +109,9 @@ func (m *Manager) DerivePairKey(keyID uint32, proto crypto.Protocol, dir crypto.
 	if err := m.ensureCache(); err != nil {
 		return wirehmac.Key{}, err
 	}
+	var pskCopy [crypto.PSKSize]byte
+	defer clear(pskCopy[:])
+
 	m.mu.RLock()
 	gen := m.cachedGen
 	ck := pairCacheKey{
@@ -119,12 +129,17 @@ func (m *Manager) DerivePairKey(keyID uint32, proto crypto.Protocol, dir crypto.
 		return cached, nil
 	}
 	rawPSK, ok := m.plainByID[keyID]
+	if ok && len(rawPSK) == crypto.PSKSize {
+		copy(pskCopy[:], rawPSK)
+	} else {
+		ok = false
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return wirehmac.Key{}, fmt.Errorf("psk key_id %d not active", keyID)
 	}
 
-	derived, err := crypto.DerivePairKey(m.mk, rawPSK, proto, dir, srcID, dstID, srcEpoch, dstEpoch)
+	derived, err := crypto.DerivePairKey(m.mk, pskCopy[:], proto, dir, srcID, dstID, srcEpoch, dstEpoch)
 	if err != nil {
 		return wirehmac.Key{}, err
 	}
@@ -146,13 +161,13 @@ func (m *Manager) ensureCache() error {
 		return err
 	}
 	m.mu.RLock()
-	if m.cachedGen == meta.PSKGen && len(m.plainByID) > 0 {
+	if m.cacheLoaded && m.cachedGen == meta.PSKGen {
 		m.mu.RUnlock()
 		return nil
 	}
 	m.mu.RUnlock()
 
-	recs, gen, err := m.store.ListPSKs()
+	recs, gen, clusterEpoch, err := m.store.ActivePSKsSnapshot()
 	if err != nil {
 		return err
 	}
@@ -161,18 +176,29 @@ func (m *Manager) ensureCache() error {
 		if r.State != "primary" && r.State != "secondary" {
 			continue
 		}
-		pt, err := crypto.DecryptAtRest(m.mk, store.BucketPSKs, pskAADKey(r.KeyID, meta.ClusterEpoch), r.Ciphertext)
+		pt, err := crypto.DecryptAtRest(m.mk, store.BucketPSKs, pskAADKey(r.KeyID, clusterEpoch), r.Ciphertext)
 		if err != nil {
+			for _, v := range plain {
+				clear(v)
+			}
 			return fmt.Errorf("decrypt psk key_id=%d: %w", r.KeyID, err)
 		}
 		plain[r.KeyID] = pt
 	}
 
 	m.mu.Lock()
+	if m.cacheLoaded && m.cachedGen >= gen {
+		m.mu.Unlock()
+		for _, v := range plain {
+			clear(v)
+		}
+		return nil
+	}
 	for k, v := range m.plainByID {
 		clear(v)
 		delete(m.plainByID, k)
 	}
+	m.cacheLoaded = true
 	m.cachedGen = gen
 	m.plainByID = plain
 	m.pairKeyCache = make(map[pairCacheKey]wirehmac.Key)

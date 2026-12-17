@@ -4,31 +4,34 @@ package exitcode
 
 import (
 	"errors"
+	"os"
+	"syscall"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// Closed v1 exit code constants (sysexits + standard POSIX signal codes).
+// Closed v1 exit code constants matching docs/design.md §CLI contract.
 const (
-	OK              = 0
-	GeneralError    = 1
-	DiffFound       = 2   // diff / validate semantic findings
-	PartialFailure  = 3   // partial multi-target failure
-	AmbiguousRetry  = 4   // write RPC timed out / transport dropped (mutation outcome unknown)
-	Usage           = 64  // EX_USAGE
-	DataErr         = 65  // EX_DATAERR (invalid YAML / validation error)
-	NoInput         = 66  // EX_NOINPUT (missing file / not found)
-	NoUser          = 67  // EX_NOUSER (auth / principal unknown)
-	Unavailable     = 69  // EX_UNAVAILABLE (CP unreachable / safe mode / not leader)
-	Software        = 70  // EX_SOFTWARE (internal server error)
-	CantCreat       = 73  // EX_CANTCREAT (cannot write file / state dir)
-	Protocol        = 76  // EX_PROTOCOL (schema/version mismatch)
-	Config          = 78  // EX_CONFIG (misconfigured CLI/host policy)
-	SigInt          = 130
-	SigPipe         = 141
-	SigTerm         = 143
+	OK                 = 0
+	GeneralError       = 1
+	Usage              = 2   // usage or argument-parse error
+	DiffFound          = 3   // --detailed-exitcode: pending changes detected
+	SerialNotRaised    = 4   // --detailed-exitcode: host-policy serial not raised / ambiguous write retry
+	AmbiguousRetry     = 4   // mutating RPC timed out / transport dropped (outcome unknown)
+	ValidationErr      = 64  // file or request validation failure (InvalidArgument)
+	AuthzDenied        = 65  // PermissionDenied / SOURCE_NOT_OWNED
+	PreconditionFailed = 66  // FailedPrecondition (non-cap, non-gen) / NotFound / SAFE_MODE / existing master.key
+	GenerationConflict = 67  // optimistic-concurrency generation conflict
+	Unavailable        = 69  // CP unreachable / NOT_LEADER / audit sink failed / missing socket
+	Internal           = 70  // internal server error / unmapped
+	CapExceeded        = 73  // capacity ceiling violation (CAPACITY_EXCEEDED)
+	RolloutNotClean    = 76  // committed, rollout not clean
+	AuthFailed         = 78  // Unauthenticated / EACCES / cert lifetime or revocation error
+	SigInt             = 130 // SIGINT
+	SigPipe            = 141 // SIGPIPE
+	SigTerm            = 143 // SIGTERM
 )
 
 // Error wraps an error with an explicit closed exit code and structured reason.
@@ -52,8 +55,19 @@ func Wrap(code int, reason string, err error) error {
 	return &Error{Code: code, Reason: reason, Err: err}
 }
 
+// FromMutationError maps a mutating RPC error, treating DeadlineExceeded as AmbiguousRetry (4).
+func FromMutationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if st, ok := status.FromError(err); ok && st.Code() == codes.DeadlineExceeded {
+		return Wrap(AmbiguousRetry, "AMBIGUOUS_RETRY", err)
+	}
+	return err
+}
+
 // FromError maps any Go or gRPC status error (inspecting google.rpc.ErrorInfo)
-// to one of the closed exit codes.
+// to one of the closed exit codes from docs/design.md.
 func FromError(err error) (int, string) {
 	if err == nil {
 		return OK, ""
@@ -61,6 +75,12 @@ func FromError(err error) (int, string) {
 	var ce *Error
 	if errors.As(err, &ce) {
 		return ce.Code, ce.Reason
+	}
+	if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EACCES) {
+		return AuthFailed, "EACCES"
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return Unavailable, "ECONNREFUSED"
 	}
 	st, ok := status.FromError(err)
 	if !ok {
@@ -76,37 +96,40 @@ func FromError(err error) (int, string) {
 	}
 
 	switch reason {
-	case "INVALID_CONFIG", "INVALID_INVENTORY", "INVALID_HOST_POLICY", "MESH_VALIDATION_FAILED", "SOURCE_NOT_OWNED":
-		return DataErr, reason
+	case "INVALID_CONFIG", "INVALID_INVENTORY", "INVALID_HOST_POLICY", "MESH_VALIDATION_FAILED",
+		"INVALID_ARGUMENT", "INVALID_SERIAL", "UNSUPPORTED_FEATURE_LEVEL":
+		return ValidationErr, reason
+	case "SOURCE_NOT_OWNED", "ACTION_FORBIDDEN", "AGENT_IDENTITY_MISMATCH", "SERVICE_NOT_ALLOWED", "POLICY_CHANGED":
+		return AuthzDenied, reason
+	case "GENERATION_CONFLICT", "generation_conflict":
+		return GenerationConflict, reason
 	case "CAPACITY_EXCEEDED":
-		return CantCreat, reason
-	case "SAFE_MODE", "NOT_LEADER", "RAFT_APPLY_FAILED":
+		return CapExceeded, reason
+	case "SAFE_MODE", "CONFIRM_REQUIRED", "REFERENCED_BY_MESH", "AGENT_NOT_REGISTERED",
+		"AGENT_NOT_FOUND", "SOURCE_NOT_FOUND", "BUNDLE_ERROR", "BOOTSTRAP_FAILED",
+		"JOIN_FAILED", "REMOVE_FAILED", "TRANSFER_FAILED", "UPGRADE_FAILED", "REVOKE_FAILED":
+		return PreconditionFailed, reason
+	case "NOT_LEADER", "RAFT_APPLY_FAILED", "SERVER_STOPPING", "AUDIT_WRITE_FAILED":
 		return Unavailable, reason
-	case "GENERATION_CONFLICT", "CONFIRM_REQUIRED", "REFERENCED_BY_MESH":
-		return DataErr, reason
-	case "UNAUTHENTICATED", "MTLS_REQUIRED", "CERT_EXPIRED", "CERT_REVOKED_OR_UNTRUSTED",
-		"PRINCIPAL_DENIED", "ACTION_FORBIDDEN", "UID_NOT_AUTHORIZED", "WRITER_CERT_LIFETIME_EXCEEDED":
-		return NoUser, reason
+	case "UNAUTHENTICATED", "MTLS_REQUIRED", "CERT_EXPIRED", "CERT_REVOKED", "CERT_REVOKED_OR_UNTRUSTED",
+		"PRINCIPAL_DENIED", "UID_NOT_AUTHORIZED", "WRITER_CERT_LIFETIME_EXCEEDED":
+		return AuthFailed, reason
 	}
 
 	switch st.Code() {
 	case codes.InvalidArgument:
-		return DataErr, st.Code().String()
-	case codes.NotFound:
-		return NoInput, st.Code().String()
-	case codes.Unauthenticated, codes.PermissionDenied:
-		return NoUser, st.Code().String()
-	case codes.Unavailable:
-		return Unavailable, st.Code().String()
-	case codes.DeadlineExceeded:
-		return AmbiguousRetry, st.Code().String()
-	case codes.FailedPrecondition:
-		return DataErr, st.Code().String()
+		return ValidationErr, st.Code().String()
+	case codes.PermissionDenied:
+		return AuthzDenied, st.Code().String()
+	case codes.FailedPrecondition, codes.NotFound:
+		return PreconditionFailed, st.Code().String()
 	case codes.ResourceExhausted:
-		return CantCreat, st.Code().String()
-	case codes.Unimplemented:
-		return Protocol, st.Code().String()
+		return CapExceeded, st.Code().String()
+	case codes.Unauthenticated:
+		return AuthFailed, st.Code().String()
+	case codes.Unavailable, codes.DeadlineExceeded:
+		return Unavailable, st.Code().String()
 	default:
-		return Software, st.Code().String()
+		return Internal, st.Code().String()
 	}
 }

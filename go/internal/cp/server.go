@@ -28,9 +28,10 @@ import (
 	"github.com/jacobcase/routesight/go/internal/cp/cluster"
 	"github.com/jacobcase/routesight/go/internal/cp/hostpolicy"
 	"github.com/jacobcase/routesight/go/internal/cp/keys"
-	"github.com/jacobcase/routesight/go/internal/cp/registry"
 	"github.com/jacobcase/routesight/go/internal/cp/store"
 	"github.com/jacobcase/routesight/go/internal/crypto"
+	"github.com/jacobcase/routesight/go/internal/eventlog"
+	"github.com/jacobcase/routesight/go/internal/events"
 	"github.com/jacobcase/routesight/go/internal/health"
 	"github.com/jacobcase/routesight/go/internal/metrics"
 	"github.com/jacobcase/routesight/go/internal/platform"
@@ -40,6 +41,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
 )
@@ -74,30 +76,45 @@ type Server struct {
 	v1.UnimplementedHostAdminServer
 	v1.UnimplementedClusterServiceServer
 
-	cfg       *config.CPConfig
-	logger    *slog.Logger
-	store     *store.Store
-	hpMgr     *hostpolicy.Manager
-	keyMgr    *keys.Manager
-	cluster   *cluster.Node
-	auditLog  *audit.Logger
-	health    *health.State
-	registry  *prometheus.Registry
+	cfg          *config.CPConfig
+	skipWatchdog bool
+	logger       *slog.Logger
+	store        *store.Store
+	hpMgr        *hostpolicy.Manager
+	keyMgr       *keys.Manager
+	cluster      *cluster.Node
+	auditLog     *audit.Logger
+	auditFwd     *eventlog.Forwarder
+	eventWriter  *eventlog.RotatingWriter
+	eventFwd     *eventlog.Forwarder
+	emitter      *events.Emitter
+	pusher       *metrics.Pusher
+	health       *health.State
+	registry     *prometheus.Registry
 
 	// Prometheus alert metrics matching dashboards/alerts/routesight.yaml.
-	cpIsLeaderGauge     prometheus.Gauge
-	cpSafeModeGauge     *prometheus.GaugeVec
-	auditWriteErrTotal  prometheus.Counter
-	authzDeniedTotal    *prometheus.CounterVec
-	tlsCertNotAfter     prometheus.Gauge
+	cpIsLeaderGauge        prometheus.Gauge
+	cpSafeModeGauge        *prometheus.GaugeVec
+	auditWriteErrTotal     prometheus.Counter
+	authzDeniedTotal       *prometheus.CounterVec
+	tlsCertNotAfter        prometheus.Gauge
+	masterKeyLoadFailTotal prometheus.Counter
 
-	certReload  *tlsutil.ReloadingCert
-	trustReload *tlsutil.ReloadingTrustBundle
+	certReload         *tlsutil.ReloadingCert
+	trustReload        *tlsutil.ReloadingTrustBundle
+	clusterCertReload  *tlsutil.ReloadingCert
+	clusterTrustReload *tlsutil.ReloadingTrustBundle
 
-	// Long-poll version change broadcaster and 64-worker release semaphore.
+	// Long-poll version change broadcaster, shutdown signal, and 64-worker release semaphore.
 	notifyMu   sync.Mutex
 	notifyCh   chan struct{}
+	stopCh     chan struct{}
+	stopOnce   sync.Once
 	releaseSem chan struct{}
+
+	// Host-local ephemeral agent poll observations kept in memory (never blocking FetchConfig on bbolt).
+	rtMu         sync.RWMutex
+	agentRuntime map[string]store.AgentRuntimeRecord
 
 	// Cached validated mesh for fast bundle rendering & ExplainEgress.
 	cacheMu    sync.RWMutex
@@ -228,59 +245,115 @@ func New(opts Options) (*Server, error) {
 		Name: "routesight_tls_cert_not_after_seconds",
 		Help: "Unix timestamp when the active CP TLS leaf certificate expires.",
 	})
-	reg.MustRegister(cpIsLeaderGauge, cpSafeModeGauge, auditWriteErrTotal, authzDeniedTotal, tlsCertNotAfter)
+	masterKeyLoadFailTotal := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "routesight_master_key_load_failures_total",
+		Help: "Total CP master key load or decryption verification failures.",
+	})
+	reg.MustRegister(cpIsLeaderGauge, cpSafeModeGauge, auditWriteErrTotal, authzDeniedTotal, tlsCertNotAfter, masterKeyLoadFailTotal)
 	if certRel != nil && certRel.Leaf() != nil {
 		tlsCertNotAfter.Set(float64(certRel.Leaf().NotAfter.Unix()))
 	}
 
-	s := &Server{
-		cfg:                cfg,
-		logger:             logger,
-		store:              st,
-		hpMgr:              hpMgr,
-		keyMgr:             keys.NewManager(mk, st),
-		auditLog:           auditLog,
-		health:             hState,
-		registry:           reg,
-		cpIsLeaderGauge:    cpIsLeaderGauge,
-		cpSafeModeGauge:    cpSafeModeGauge,
-		auditWriteErrTotal: auditWriteErrTotal,
-		authzDeniedTotal:   authzDeniedTotal,
-		tlsCertNotAfter:    tlsCertNotAfter,
-		certReload:         certRel,
-		trustReload:        trustRel,
-		notifyCh:           make(chan struct{}),
-		releaseSem:         make(chan struct{}, 64),
+	keyMgr := keys.NewManager(mk, st)
+	if err := keyMgr.VerifyMasterKey(); err != nil {
+		masterKeyLoadFailTotal.Inc()
+		_ = auditLog.Close()
+		_ = st.Close()
+		return nil, fmt.Errorf("verify master key against stored PSKs: %w", err)
 	}
 
-	// Optional cluster mTLS config.
+	var eventWriter *eventlog.RotatingWriter
+	var emitter *events.Emitter
+	if cfg.EventLog.Path != "" {
+		ew, err := eventlog.NewRotatingWriter(eventlog.RotatingOptions{
+			Path:       cfg.EventLog.Path,
+			MaxSizeMB:  cfg.EventLog.MaxSizeMB,
+			MaxBackups: cfg.EventLog.MaxBackups,
+		})
+		if err != nil {
+			_ = auditLog.Close()
+			_ = st.Close()
+			return nil, fmt.Errorf("cp eventlog writer: %w", err)
+		}
+		eventWriter = ew
+		emitter = events.NewEmitter("node", cfg.NodeID, ew, events.Hooks{})
+	}
+
+	var pusher *metrics.Pusher
+	if cfg.MetricsPush.Endpoint != "" {
+		allowInsec := cfg.MetricsPush.AllowInsecureLoopback != nil && bool(*cfg.MetricsPush.AllowInsecureLoopback)
+		if err := metrics.ValidateEndpoint(cfg.MetricsPush.Endpoint, allowInsec); err != nil {
+			_ = auditLog.Close()
+			_ = st.Close()
+			return nil, err
+		}
+		pusher = metrics.NewPusher(reg, metrics.PushConfig{
+			Endpoint:      cfg.MetricsPush.Endpoint,
+			ExtLabelName:  "node",
+			ExtLabelValue: cfg.NodeID,
+			FlushInterval: cfg.MetricsPush.FlushInterval.Duration,
+			BufferCap:     cfg.MetricsPush.BufferCapacity,
+			Client:        tlsutil.HTTPClient(trustRel, certRel, 30*time.Second),
+			AuthHeader:    platform.BearerAuthHeaderFunc(cfg.MetricsPush.BearerTokenPath),
+			Logger:        logger,
+		})
+	}
+
+	s := &Server{
+		cfg:                    cfg,
+		skipWatchdog:           opts.SkipWatchdog,
+		logger:                 logger,
+		store:                  st,
+		hpMgr:                  hpMgr,
+		keyMgr:                 keyMgr,
+		auditLog:               auditLog,
+		eventWriter:            eventWriter,
+		emitter:                emitter,
+		pusher:                 pusher,
+		health:                 hState,
+		registry:               reg,
+		cpIsLeaderGauge:        cpIsLeaderGauge,
+		cpSafeModeGauge:        cpSafeModeGauge,
+		auditWriteErrTotal:     auditWriteErrTotal,
+		authzDeniedTotal:       authzDeniedTotal,
+		tlsCertNotAfter:        tlsCertNotAfter,
+		masterKeyLoadFailTotal: masterKeyLoadFailTotal,
+		certReload:             certRel,
+		trustReload:            trustRel,
+		notifyCh:               make(chan struct{}),
+		stopCh:                 make(chan struct{}),
+		releaseSem:             make(chan struct{}, 64),
+		agentRuntime:           make(map[string]store.AgentRuntimeRecord),
+	}
+
+	// Dedicated cluster mTLS config is REQUIRED when cluster_bind is configured
+	// (never silently fall back to the inbound API CA/certificate).
 	var clusterTLS *tls.Config
 	if cfg.ClusterBind != "" {
-		cCert := certRel
-		cTrust := trustRel
-		if cfg.ClusterCertPath != "" && cfg.ClusterKeyPath != "" {
-			cCert, err = tlsutil.NewReloadingCert(cfg.ClusterCertPath, cfg.ClusterKeyPath, "", logger, nil)
-			if err != nil {
-				_ = auditLog.Close()
-				_ = st.Close()
-				return nil, err
-			}
+		if cfg.ClusterCertPath == "" || cfg.ClusterKeyPath == "" || cfg.ClusterTrustPath == "" {
+			_ = auditLog.Close()
+			_ = st.Close()
+			return nil, errors.New("cluster_bind requires dedicated cluster_cert_path, cluster_key_path, and cluster_trust_path")
 		}
-		if cfg.ClusterTrustPath != "" {
-			cTrust, err = tlsutil.NewReloadingTrustBundle(cfg.ClusterTrustPath, logger, nil)
-			if err != nil {
-				_ = auditLog.Close()
-				_ = st.Close()
-				return nil, err
-			}
+		cCert, err := tlsutil.NewReloadingCert(cfg.ClusterCertPath, cfg.ClusterKeyPath, "", logger, nil)
+		if err != nil {
+			_ = auditLog.Close()
+			_ = st.Close()
+			return nil, fmt.Errorf("load cluster TLS cert: %w", err)
 		}
-		if cCert != nil && cTrust != nil {
-			clusterTLS, err = tlsutil.Cluster(cCert, cTrust, hpMgr.IsAuthorizedClusterPeer)
-			if err != nil {
-				_ = auditLog.Close()
-				_ = st.Close()
-				return nil, err
-			}
+		cTrust, err := tlsutil.NewReloadingTrustBundle(cfg.ClusterTrustPath, logger, nil)
+		if err != nil {
+			_ = auditLog.Close()
+			_ = st.Close()
+			return nil, fmt.Errorf("load cluster trust bundle: %w", err)
+		}
+		s.clusterCertReload = cCert
+		s.clusterTrustReload = cTrust
+		clusterTLS, err = tlsutil.Cluster(cCert, cTrust, hpMgr.IsAuthorizedClusterPeer)
+		if err != nil {
+			_ = auditLog.Close()
+			_ = st.Close()
+			return nil, err
 		}
 	}
 
@@ -325,6 +398,12 @@ func (s *Server) Start(ctx context.Context) error {
 	if s.trustReload != nil {
 		s.trustReload.StartPoll(runCtx)
 	}
+	if s.clusterCertReload != nil {
+		s.clusterCertReload.StartPoll(runCtx)
+	}
+	if s.clusterTrustReload != nil {
+		s.clusterTrustReload.StartPoll(runCtx)
+	}
 
 	if s.cfg.BootstrapSingleNode != nil && bool(*s.cfg.BootstrapSingleNode) {
 		if _, err := s.cluster.Bootstrap(runCtx); err != nil {
@@ -337,12 +416,12 @@ func (s *Server) Start(ctx context.Context) error {
 
 	apiListeners := s.cfg.APIListeners
 	if len(apiListeners) == 0 {
-		// Default secure configuration: local Unix socket for HostAdmin only.
+		// Default secure configuration: local Unix admin socket only.
 		apiListeners = []config.APIListenerConfig{
 			{
 				Name:            "host-admin-unix",
 				Network:         "unix",
-				Address:         filepath.Join(s.cfg.RuntimeDir, "host-admin.sock"),
+				Address:         filepath.Join(s.cfg.RuntimeDir, "admin.sock"),
 				AuthMode:        "local_uid",
 				AllowedServices: []string{"routesight.v1.HostAdmin", "routesight.v1.ControlPlane", "routesight.v1.PSKService"},
 				SocketMode:      "0600",
@@ -358,8 +437,104 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	s.health.SetServing(true)
+	s.syncStatusMetrics()
+
+	// Periodic CP status gauge sync (leader & safe mode) + systemd watchdog.
+	go func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-t.C:
+				s.syncStatusMetrics()
+			}
+		}
+	}()
+	if !s.skipWatchdog {
+		s.health.StartWatchdog(runCtx, 15*time.Second)
+	}
+
+	// Start CP Prometheus remote-write metrics pusher when configured.
+	if s.pusher != nil {
+		flushInt := s.cfg.MetricsPush.FlushInterval.Duration
+		if flushInt <= 0 {
+			flushInt = 15 * time.Second
+		}
+		go func() {
+			t := time.NewTicker(flushInt)
+			defer t.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-t.C:
+					s.syncStatusMetrics()
+					_ = s.pusher.PushOnce(runCtx)
+				}
+			}
+		}()
+	}
+
+	// Start CP audit log VictoriaLogs forwarder when configured.
+	if s.cfg.AuditLog.ForwardEndpoint != "" {
+		allowInsec := s.cfg.AuditLog.AllowInsecure != nil && bool(*s.cfg.AuditLog.AllowInsecure)
+		fwd, err := audit.StartForwarder(runCtx, eventlog.ForwarderConfig{
+			LogPath:               s.auditLog.ActivePath(),
+			Endpoint:              s.cfg.AuditLog.ForwardEndpoint,
+			StreamFields:          "service,node,stream",
+			AllowInsecureLoopback: allowInsec,
+			Client:                tlsutil.HTTPClient(s.trustReload, s.certReload, 15*time.Second),
+			Logger:                s.logger,
+		})
+		if err != nil {
+			s.logger.Warn("cp audit forwarder start failed", "err", err)
+		} else {
+			s.auditFwd = fwd
+		}
+	}
+
+	// Start CP event log VictoriaLogs forwarder when configured.
+	if s.cfg.EventLog.Path != "" && s.cfg.EventLog.ForwardEndpoint != "" {
+		allowInsec := s.cfg.EventLog.AllowInsecure != nil && bool(*s.cfg.EventLog.AllowInsecure)
+		fwd, err := eventlog.StartForwarder(runCtx, eventlog.ForwarderConfig{
+			LogPath:               s.cfg.EventLog.Path,
+			Endpoint:              s.cfg.EventLog.ForwardEndpoint,
+			StreamFields:          "service,node",
+			AllowInsecureLoopback: allowInsec,
+			AuthHeader:            platform.BearerAuthHeaderFunc(s.cfg.EventLog.BearerTokenPath),
+			Client:                tlsutil.HTTPClient(s.trustReload, s.certReload, 15*time.Second),
+			Logger:                s.logger,
+		})
+		if err != nil {
+			s.logger.Warn("cp eventlog forwarder start failed", "err", err)
+		} else {
+			s.eventFwd = fwd
+		}
+	}
+
 	_ = platform.NotifySystemd("READY=1")
 	return nil
+}
+
+func (s *Server) syncStatusMetrics() {
+	if s.cluster != nil && s.cluster.IsLeader() {
+		s.cpIsLeaderGauge.Set(1)
+	} else {
+		s.cpIsLeaderGauge.Set(0)
+	}
+	if s.certReload != nil && s.certReload.Leaf() != nil {
+		s.tlsCertNotAfter.Set(float64(s.certReload.Leaf().NotAfter.Unix()))
+	}
+	reasons := s.health.SafeModeReasons()
+	for _, r := range []string{"hwm_violation", "recovery_pending"} {
+		if _, active := reasons[r]; active {
+			s.cpSafeModeGauge.WithLabelValues(r).Set(1)
+		} else {
+			s.cpSafeModeGauge.WithLabelValues(r).Set(0)
+		}
+	}
 }
 
 func (s *Server) startListener(lc config.APIListenerConfig) error {
@@ -504,15 +679,42 @@ func (s *Server) Stop() error {
 	if cancel != nil {
 		cancel()
 	}
-	// Wake all long-pollers.
+	// Signal shutdown and wake all long-pollers so GracefulStop never stalls.
+	s.stopOnce.Do(func() { close(s.stopCh) })
 	s.broadcastStateChange()
 
 	for _, h := range listeners {
-		h.grpcSrv.GracefulStop()
+		done := make(chan struct{})
+		go func(gs *grpc.Server) {
+			gs.GracefulStop()
+			close(done)
+		}(h.grpcSrv)
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			h.grpcSrv.Stop()
+		}
 		_ = h.listener.Close()
 		if h.network == "unix" {
 			_ = os.Remove(h.addr)
 		}
+	}
+	if s.pusher != nil {
+		sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+		s.pusher.PushFinalShutdown(sctx)
+		scancel()
+	}
+	if s.auditFwd != nil {
+		_ = s.auditFwd.CloseWithFlush(2 * time.Second)
+	}
+	if s.emitter != nil {
+		s.emitter.Close()
+	}
+	if s.eventFwd != nil {
+		_ = s.eventFwd.CloseWithFlush(2 * time.Second)
+	}
+	if s.eventWriter != nil {
+		_ = s.eventWriter.Close()
 	}
 	if s.cluster != nil {
 		_ = s.cluster.Shutdown()
@@ -610,10 +812,36 @@ func (s *Server) loadValidatedMesh() (*config.ValidatedMesh, store.MetaSnapshot,
 	return vm, meta, nil
 }
 
+func (s *Server) recordAgentPoll(agentID, versionToken string) {
+	s.rtMu.Lock()
+	s.agentRuntime[agentID] = store.AgentRuntimeRecord{
+		AgentID:              agentID,
+		LastSeenVersionToken: versionToken,
+		LastSeenUnix:         time.Now().Unix(),
+	}
+	s.rtMu.Unlock()
+}
+
+func (s *Server) snapshotAgentRuntime() map[string]store.AgentRuntimeRecord {
+	s.rtMu.RLock()
+	defer s.rtMu.RUnlock()
+	out := make(map[string]store.AgentRuntimeRecord, len(s.agentRuntime))
+	for k, v := range s.agentRuntime {
+		out[k] = v
+	}
+	return out
+}
+
 func (s *Server) checkMutable(ctx context.Context) error {
 	if s.health.InSafeMode() {
-		return auth.NewStatusError(codes.FailedPrecondition, "SAFE_MODE",
-			"control plane is in safe mode; mutations are blocked until recovery completes", s.health.SafeModeReasons())
+		reasons := s.health.SafeModeReasons()
+		// During recovery_pending (and ONLY recovery_pending), permit local host_admin
+		// recovery mutations so operators can remediate state before CompleteRecovery.
+		allowRecovery := len(reasons) == 1 && reasons["recovery_pending"] != ""
+		if p, ok := auth.PrincipalFromContext(ctx); !ok || p.Role != auth.RoleHostAdmin || !allowRecovery {
+			return auth.NewStatusError(codes.FailedPrecondition, "SAFE_MODE",
+				"control plane is in safe mode; mutations are blocked until recovery completes", reasons)
+		}
 	}
 	if !s.cluster.IsLeader() {
 		lid, laddr := s.cluster.LeaderAddress()
@@ -624,7 +852,7 @@ func (s *Server) checkMutable(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) recordMutationAudit(ctx context.Context, method string, req proto.Message, seq uint64, outcome string, diff map[string]any) string {
+func (s *Server) recordMutationAudit(ctx context.Context, method string, req proto.Message, seq uint64, outcome string, diff map[string]any) (string, error) {
 	hashHex, _ := canonical.RequestHashHex(req)
 	p, _ := auth.PrincipalFromContext(ctx)
 	if err := s.auditLog.LogMutation(ctx, audit.Record{
@@ -642,8 +870,41 @@ func (s *Server) recordMutationAudit(ctx context.Context, method string, req pro
 		s.auditWriteErrTotal.Inc()
 		s.logger.Error("audit write failed; handing off leadership", "err", err)
 		go func() { _ = s.cluster.HandoverOnAuditFailure() }()
+		return hashHex, auth.NewStatusError(codes.Internal, "AUDIT_WRITE_FAILED",
+			fmt.Sprintf("durable audit log write failed: %v", err), nil)
 	}
-	return hashHex
+	return hashHex, nil
+}
+
+func (s *Server) reverifyLongPollAuth(ctx context.Context, agentID string) error {
+	pr, ok := peer.FromContext(ctx)
+	if !ok || pr == nil {
+		return nil
+	}
+	tlsInfo, ok := pr.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(tlsInfo.State.VerifiedChains) == 0 {
+		return nil
+	}
+	now := time.Now()
+	var validChain []*x509.Certificate
+	for _, ch := range tlsInfo.State.VerifiedChains {
+		if s.hpMgr.VerifyChainLive(ch, now) == nil {
+			validChain = ch
+			break
+		}
+	}
+	if validChain == nil {
+		return auth.NewStatusError(codes.Unauthenticated, "CERT_REVOKED",
+			"client certificate revoked or expired during long poll", nil)
+	}
+	if m := s.hpMgr.Matcher(); m != nil {
+		role, id, _, err := m.ResolveCert(validChain[0])
+		if err != nil || (role == auth.RoleAgent && id != agentID) {
+			return auth.NewStatusError(codes.PermissionDenied, "POLICY_CHANGED",
+				"client certificate is no longer authorized for this agent", nil)
+		}
+	}
+	return nil
 }
 
 // =============================================================================
@@ -651,6 +912,17 @@ func (s *Server) recordMutationAudit(ctx context.Context, method string, req pro
 // =============================================================================
 
 func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*v1.FetchConfigResponse, error) {
+	if s.health.InSafeMode() {
+		return nil, auth.NewStatusError(codes.FailedPrecondition, "SAFE_MODE",
+			"control plane is in safe mode; config distribution paused until recovery completes", s.health.SafeModeReasons())
+	}
+	if !s.cluster.IsLeader() {
+		lid, laddr := s.cluster.LeaderAddress()
+		return nil, auth.NewStatusError(codes.FailedPrecondition, "NOT_LEADER",
+			fmt.Sprintf("this node is not leader (leader=%s addr=%s)", lid, laddr),
+			map[string]string{"leader_id": lid, "leader_address": laddr})
+	}
+
 	agentID := req.GetAgentId()
 	if p, ok := auth.PrincipalFromContext(ctx); ok && p.Role == auth.RoleAgent {
 		// Agent mTLS identity binds the requested agent_id.
@@ -665,12 +937,17 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_ARGUMENT", "agent_id is required", nil)
 	}
 
-	// Ensure agent is registered (leader auto-registers on first poll if needed).
-	if _, ok, err := registry.Lookup(s.store, agentID); err == nil && !ok && s.cluster.IsLeader() {
-		_, _ = s.cluster.Apply(ctx, cluster.Command{Type: cluster.CmdEnsureAgent, AgentID: agentID})
-	}
-
 	renderOnce := func() (*v1.AgentBundle, error) {
+		if s.health.InSafeMode() {
+			return nil, auth.NewStatusError(codes.FailedPrecondition, "SAFE_MODE",
+				"control plane entered safe mode", s.health.SafeModeReasons())
+		}
+		if !s.cluster.IsLeader() {
+			lid, laddr := s.cluster.LeaderAddress()
+			return nil, auth.NewStatusError(codes.FailedPrecondition, "NOT_LEADER",
+				fmt.Sprintf("this node is no longer leader (leader=%s addr=%s)", lid, laddr),
+				map[string]string{"leader_id": lid, "leader_address": laddr})
+		}
 		vm, meta, err := s.loadValidatedMesh()
 		if err != nil {
 			return nil, err
@@ -683,6 +960,19 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 			return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_REGISTERED",
 				fmt.Sprintf("agent %q not yet registered in inventory", agentID), nil)
 		}
+		// Ensure agent is currently present in active inventory (not deleted).
+		_, _, iYAML, _, err := s.store.GetConfigs()
+		if err != nil {
+			return nil, err
+		}
+		if len(iYAML) > 0 {
+			if inv, ierr := config.ParseInventory(iYAML); ierr == nil {
+				if _, active := inv.Agents[agentID]; !active {
+					return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_REGISTERED",
+						fmt.Sprintf("agent %q is no longer active in inventory", agentID), nil)
+				}
+			}
+		}
 		return bundle.Render(bundle.RenderInput{
 			AgentID:   agentID,
 			Validated: vm,
@@ -692,11 +982,14 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 		})
 	}
 
+	// Capture wait channel BEFORE rendering so no concurrent state change between
+	// renderOnce() and the long-poll select can be missed.
+	ch := s.waitChannel()
 	b, err := renderOnce()
 	if err != nil {
 		return nil, err
 	}
-	_ = registry.RecordPoll(s.store, agentID, req.GetKnownVersionToken())
+	s.recordAgentPoll(agentID, req.GetKnownVersionToken())
 
 	if req.GetKnownVersionToken() != "" && req.GetKnownVersionToken() == b.GetVersionToken() && req.GetWaitSeconds() > 0 {
 		waitDur := time.Duration(req.GetWaitSeconds()) * time.Second
@@ -707,13 +1000,18 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 		defer timer.Stop()
 
 		for {
-			ch := s.waitChannel()
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
+			case <-s.stopCh:
+				return nil, auth.NewStatusError(codes.Unavailable, "SERVER_STOPPING", "control plane shutting down", nil)
 			case <-timer.C:
 				return &v1.FetchConfigResponse{Unchanged: true, VersionToken: b.GetVersionToken()}, nil
 			case <-ch:
+				ch = s.waitChannel()
+				if err := s.reverifyLongPollAuth(ctx, agentID); err != nil {
+					return nil, err
+				}
 				// Throttle bundle re-render releases via 64-worker semaphore.
 				select {
 				case s.releaseSem <- struct{}{}:
@@ -723,13 +1021,17 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 						return nil, rerr
 					}
 					if nb.GetVersionToken() != req.GetKnownVersionToken() {
-						_ = registry.RecordPoll(s.store, agentID, nb.GetVersionToken())
+						s.recordAgentPoll(agentID, nb.GetVersionToken())
 						return &v1.FetchConfigResponse{
 							Unchanged:    false,
 							VersionToken: nb.GetVersionToken(),
 							Bundle:       nb,
 						}, nil
 					}
+				case <-timer.C:
+					return &v1.FetchConfigResponse{Unchanged: true, VersionToken: b.GetVersionToken()}, nil
+				case <-s.stopCh:
+					return nil, auth.NewStatusError(codes.Unavailable, "SERVER_STOPPING", "control plane shutting down", nil)
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -740,7 +1042,7 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 	if req.GetKnownVersionToken() != "" && req.GetKnownVersionToken() == b.GetVersionToken() {
 		return &v1.FetchConfigResponse{Unchanged: true, VersionToken: b.GetVersionToken()}, nil
 	}
-	_ = registry.RecordPoll(s.store, agentID, b.GetVersionToken())
+	s.recordAgentPoll(agentID, b.GetVersionToken())
 	return &v1.FetchConfigResponse{
 		Unchanged:    false,
 		VersionToken: b.GetVersionToken(),
@@ -844,10 +1146,13 @@ func (s *Server) ApplyMeshConfig(ctx context.Context, req *v1.ApplyMeshConfigReq
 
 	if req.GetDryRun() {
 		meta, _ := s.store.Meta()
-		hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyMeshConfig", req, meta.MutationSeq, "DRY_RUN", map[string]any{
+		hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyMeshConfig", req, meta.MutationSeq, "DRY_RUN", map[string]any{
 			"dry_run":     true,
 			"agent_count": len(vm.AgentPlans),
 		})
+		if aerr != nil {
+			return nil, aerr
+		}
 		return &v1.ApplyMeshConfigResponse{
 			Receipt: &v1.MutationReceipt{
 				MutationSeq:      meta.MutationSeq,
@@ -871,12 +1176,15 @@ func (s *Server) ApplyMeshConfig(ctx context.Context, req *v1.ApplyMeshConfigReq
 	if res.Err != nil {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
 	}
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyMeshConfig", req, res.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyMeshConfig", req, res.MutationSeq, "OK", map[string]any{
 		"generation":     res.Generation,
 		"probe_count":    len(mesh.Probes),
 		"listener_count": len(mesh.Listeners),
 		"test_set_count": len(mesh.TestSets),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.ApplyMeshConfigResponse{
 		Receipt: &v1.MutationReceipt{
 			MutationSeq:      res.MutationSeq,
@@ -1084,10 +1392,13 @@ func (s *Server) ApplyInventory(ctx context.Context, req *v1.ApplyInventoryReque
 
 	if req.GetDryRun() {
 		meta, _ := s.store.Meta()
-		hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyInventory", req, meta.MutationSeq, "DRY_RUN", map[string]any{
+		hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyInventory", req, meta.MutationSeq, "DRY_RUN", map[string]any{
 			"dry_run":     true,
 			"agent_count": len(mergedInv.Agents),
 		})
+		if aerr != nil {
+			return nil, aerr
+		}
 		return &v1.ApplyInventoryResponse{
 			Receipt:    &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash, Generation: meta.InventoryGen},
 			Changed:    true,
@@ -1107,12 +1418,22 @@ func (s *Server) ApplyInventory(ctx context.Context, req *v1.ApplyInventoryReque
 		return nil, auth.NewStatusError(codes.Unavailable, "RAFT_APPLY_FAILED", err.Error(), nil)
 	}
 	if res.Err != nil {
-		return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
+		var capErr *config.CapacityError
+		if errors.As(res.Err, &capErr) {
+			return nil, auth.NewStatusError(codes.ResourceExhausted, "CAPACITY_EXCEEDED", res.Err.Error(), nil)
+		}
+		if strings.Contains(res.Err.Error(), "generation conflict") {
+			return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
+		}
+		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_INVENTORY", res.Err.Error(), nil)
 	}
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyInventory", req, res.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyInventory", req, res.MutationSeq, "OK", map[string]any{
 		"generation":  res.Generation,
 		"agent_count": len(mergedInv.Agents),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.ApplyInventoryResponse{
 		Receipt:    &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
 		Changed:    res.Changed,
@@ -1167,10 +1488,13 @@ func (s *Server) DeleteInventorySource(ctx context.Context, req *v1.DeleteInvent
 	if res.Err != nil {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
 	}
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/DeleteInventorySource", req, res.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/DeleteInventorySource", req, res.MutationSeq, "OK", map[string]any{
 		"generation": res.Generation,
 		"reason":     source,
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.DeleteInventorySourceResponse{
 		Receipt:  &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
 		Deleted:  res.Changed,
@@ -1205,14 +1529,7 @@ func (s *Server) DeleteInventoryAgent(ctx context.Context, req *v1.DeleteInvento
 		return nil, err
 	}
 	if len(srcYAML) == 0 {
-		// Backward-compat fallback when inventory was written without source bucket.
-		_, _, srcYAML, _, err = s.store.GetConfigs()
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(srcYAML) == 0 {
-		return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_FOUND", "inventory is empty", nil)
+		return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_FOUND", fmt.Sprintf("inventory source %q not found", source), nil)
 	}
 	srcInv, err := config.ParseInventory(srcYAML)
 	if err != nil {
@@ -1259,12 +1576,22 @@ func (s *Server) DeleteInventoryAgent(ctx context.Context, req *v1.DeleteInvento
 		return nil, auth.NewStatusError(codes.Unavailable, "RAFT_APPLY_FAILED", err.Error(), nil)
 	}
 	if res.Err != nil {
-		return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
+		var capErr *config.CapacityError
+		if errors.As(res.Err, &capErr) {
+			return nil, auth.NewStatusError(codes.ResourceExhausted, "CAPACITY_EXCEEDED", res.Err.Error(), nil)
+		}
+		if strings.Contains(res.Err.Error(), "generation conflict") {
+			return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
+		}
+		return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_FOUND", res.Err.Error(), nil)
 	}
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/DeleteInventoryAgent", req, res.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/DeleteInventoryAgent", req, res.MutationSeq, "OK", map[string]any{
 		"agent_id":   req.GetAgentId(),
 		"generation": res.Generation,
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.DeleteInventoryAgentResponse{
 		Receipt:  &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
 		Deleted:  true,
@@ -1284,7 +1611,7 @@ func (s *Server) ListAgents(_ context.Context, req *v1.ListAgentsRequest) (*v1.L
 	if err != nil {
 		return nil, err
 	}
-	rtMap, _ := s.store.GetAgentRuntimeMap()
+	rtMap := s.snapshotAgentRuntime()
 	_, _, iYAML, _, _ := s.store.GetConfigs()
 	var inv *config.Inventory
 	if len(iYAML) > 0 {
@@ -1486,12 +1813,15 @@ func (s *Server) RotatePSK(ctx context.Context, req *v1.RotatePSKRequest) (*v1.R
 	if res.Err != nil {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
 	}
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.PSKService/RotatePSK", req, res.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.PSKService/RotatePSK", req, res.MutationSeq, "OK", map[string]any{
 		"key_id":          enc.KeyID,
 		"psk_fingerprint": enc.Fingerprint,
 		"generation":      res.Generation,
 		"reason":          req.GetReason(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.RotatePSKResponse{
 		Receipt: &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
 		NewPrimary: &v1.PSKMetadata{
@@ -1526,12 +1856,15 @@ func (s *Server) EmergencyRevokePSK(ctx context.Context, req *v1.EmergencyRevoke
 	if res.Err != nil {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "REVOKE_FAILED", res.Err.Error(), nil)
 	}
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.PSKService/EmergencyRevokePSK", req, res.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.PSKService/EmergencyRevokePSK", req, res.MutationSeq, "OK", map[string]any{
 		"key_id":          enc.KeyID,
 		"psk_fingerprint": enc.Fingerprint,
 		"generation":      res.Generation,
 		"reason":          req.GetReason(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.EmergencyRevokePSKResponse{
 		Receipt: &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
 		ReplacementPrimary: &v1.PSKMetadata{
@@ -1557,11 +1890,17 @@ func (s *Server) ApplyHostPolicy(ctx context.Context, req *v1.ApplyHostPolicyReq
 	if err != nil {
 		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_HOST_POLICY", err.Error(), nil)
 	}
+	if changed && !req.GetDryRun() {
+		s.broadcastStateChange()
+	}
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/ApplyHostPolicy", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/ApplyHostPolicy", req, meta.MutationSeq, "OK", map[string]any{
 		"serial":  serial,
 		"dry_run": req.GetDryRun(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.ApplyHostPolicyResponse{
 		Receipt: &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash, Generation: serial},
 		Serial:  serial,
@@ -1574,11 +1913,15 @@ func (s *Server) RevokeCert(ctx context.Context, req *v1.RevokeCertRequest) (*v1
 	if err := s.hpMgr.RevokeCert(req.GetCertSerialHex(), req.GetReason()); err != nil {
 		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_SERIAL", err.Error(), nil)
 	}
+	s.broadcastStateChange()
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/RevokeCert", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/RevokeCert", req, meta.MutationSeq, "OK", map[string]any{
 		"cert_serial": req.GetCertSerialHex(),
 		"reason":      req.GetReason(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.RevokeCertResponse{
 		Receipt:       &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash},
 		CertSerialHex: req.GetCertSerialHex(),
@@ -1594,11 +1937,17 @@ func (s *Server) ResetHWM(ctx context.Context, req *v1.ResetHWMRequest) (*v1.Res
 		return nil, err
 	}
 	s.health.ClearSafeMode("hwm_violation")
+	// Transition into recovery_pending so operator verifies state before resuming normal traffic.
+	_ = s.store.SetLocalFlag(store.LocalKeyRecoveryPending, true)
+	s.health.SetSafeMode("recovery_pending", "HWM reset; verify state and run cp recovery-complete")
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/ResetHWM", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/ResetHWM", req, meta.MutationSeq, "OK", map[string]any{
 		"generation": cur,
 		"reason":     req.GetReason(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.ResetHWMResponse{
 		Receipt:           &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash, Generation: cur},
 		ResetToGeneration: cur,
@@ -1609,9 +1958,12 @@ func (s *Server) CompleteRecovery(ctx context.Context, req *v1.CompleteRecoveryR
 	_ = s.store.SetLocalFlag(store.LocalKeyRecoveryPending, false)
 	s.health.ClearSafeMode("recovery_pending")
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/CompleteRecovery", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/CompleteRecovery", req, meta.MutationSeq, "OK", map[string]any{
 		"reason": req.GetReason(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.CompleteRecoveryResponse{
 		Receipt:         &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash},
 		SafeModeCleared: !s.health.InSafeMode(),
@@ -1659,9 +2011,12 @@ func (s *Server) BootstrapCluster(ctx context.Context, req *v1.BootstrapClusterR
 		return nil, err
 	}
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/BootstrapCluster", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/BootstrapCluster", req, meta.MutationSeq, "OK", map[string]any{
 		"node_id": s.cfg.NodeID,
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.BootstrapClusterResponse{
 		Receipt:      &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash},
 		ClusterEpoch: epoch,
@@ -1678,9 +2033,12 @@ func (s *Server) RecoverCluster(ctx context.Context, req *v1.RecoverClusterReque
 		return nil, err
 	}
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/RecoverCluster", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/RecoverCluster", req, meta.MutationSeq, "OK", map[string]any{
 		"reason": req.GetReason(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.RecoverClusterResponse{
 		Receipt:      &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash},
 		ClusterEpoch: epoch,
@@ -1717,9 +2075,12 @@ func (s *Server) JoinVoter(ctx context.Context, req *v1.JoinVoterRequest) (*v1.J
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "JOIN_FAILED", err.Error(), nil)
 	}
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/JoinVoter", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/JoinVoter", req, meta.MutationSeq, "OK", map[string]any{
 		"node_id": req.GetNodeId(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.JoinVoterResponse{Receipt: &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash}}, nil
 }
 
@@ -1728,9 +2089,12 @@ func (s *Server) RemoveServer(ctx context.Context, req *v1.RemoveServerRequest) 
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "REMOVE_FAILED", err.Error(), nil)
 	}
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/RemoveServer", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/RemoveServer", req, meta.MutationSeq, "OK", map[string]any{
 		"node_id": req.GetNodeId(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.RemoveServerResponse{Receipt: &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash}}, nil
 }
 
@@ -1740,9 +2104,12 @@ func (s *Server) TransferLeadership(ctx context.Context, req *v1.TransferLeaders
 	}
 	lid, _ := s.cluster.LeaderAddress()
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/TransferLeadership", req, meta.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/TransferLeadership", req, meta.MutationSeq, "OK", map[string]any{
 		"node_id": req.GetTargetNodeId(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.TransferLeadershipResponse{
 		Receipt:     &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash},
 		NewLeaderId: lid,
@@ -1764,9 +2131,12 @@ func (s *Server) UpgradeFeatureLevel(ctx context.Context, req *v1.UpgradeFeature
 	if res.Err != nil {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "UPGRADE_FAILED", res.Err.Error(), nil)
 	}
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/UpgradeFeatureLevel", req, res.MutationSeq, "OK", map[string]any{
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/UpgradeFeatureLevel", req, res.MutationSeq, "OK", map[string]any{
 		"feature_level": req.GetTargetFeatureLevel(),
 	})
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.UpgradeFeatureLevelResponse{
 		Receipt:      &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash},
 		FeatureLevel: req.GetTargetFeatureLevel(),
@@ -1779,7 +2149,10 @@ func (s *Server) TakeSnapshot(ctx context.Context, req *v1.TakeSnapshotRequest) 
 		return nil, auth.NewStatusError(codes.Internal, "SNAPSHOT_FAILED", err.Error(), nil)
 	}
 	meta, _ := s.store.Meta()
-	hash := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/TakeSnapshot", req, meta.MutationSeq, "OK", nil)
+	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/TakeSnapshot", req, meta.MutationSeq, "OK", nil)
+	if aerr != nil {
+		return nil, aerr
+	}
 	return &v1.TakeSnapshotResponse{
 		Receipt:       &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash},
 		SnapshotIndex: idx,

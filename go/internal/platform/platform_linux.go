@@ -50,8 +50,9 @@ func CheckLinuxAgentPrivilegeDrop() error {
 
 	const allowedMask uint64 = (1 << 10) | (1 << 13) // CAP_NET_BIND_SERVICE | CAP_NET_RAW
 	var noNewPrivs int
-	seenNNP := false
+	var seenNNP, seenCapEff, seenCapPrm, seenCapBnd bool
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 512*1024)
 	for sc.Scan() {
 		line := sc.Text()
 		fields := strings.SplitN(line, ":", 2)
@@ -69,6 +70,14 @@ func CheckLinuxAgentPrivilegeDrop() error {
 			if mask&^allowedMask != 0 {
 				return fmt.Errorf("%s holds disallowed capabilities: 0x%x (allowed subset 0x%x)", k, mask, allowedMask)
 			}
+			switch k {
+			case "CapEff":
+				seenCapEff = true
+			case "CapPrm":
+				seenCapPrm = true
+			case "CapBnd":
+				seenCapBnd = true
+			}
 		case "NoNewPrivs":
 			n, err := strconv.Atoi(v)
 			if err != nil {
@@ -77,6 +86,12 @@ func CheckLinuxAgentPrivilegeDrop() error {
 			noNewPrivs = n
 			seenNNP = true
 		}
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("scan /proc/self/status: %w", err)
+	}
+	if !seenCapEff || !seenCapPrm || !seenCapBnd {
+		return errors.New("incomplete capability fields in /proc/self/status")
 	}
 	if !seenNNP || noNewPrivs != 1 {
 		return errors.New("linux agent requires NoNewPrivs == 1")
@@ -211,7 +226,8 @@ func ApplySocketOpts(raw syscall.RawConn, opts SocketOpts) (clampedBuf bool, err
 
 // SetICMPFilter installs ICMP_FILTER (IPv4 Types 0,3,5,11,12) or ICMP6_FILTER (Types 1,2,3,4,129,137).
 func SetICMPFilter(raw syscall.RawConn, ipv6 bool) error {
-	return raw.Control(func(fd uintptr) {
+	var ctrlErr error
+	if err := raw.Control(func(fd uintptr) {
 		if ipv6 {
 			var f unix.ICMPv6Filter
 			for i := range f.Data {
@@ -220,11 +236,11 @@ func SetICMPFilter(raw syscall.RawConn, ipv6 bool) error {
 			for _, typ := range []uint8{1, 2, 3, 4, 129, 137} {
 				f.Data[typ>>5] &^= 1 << (typ & 31)
 			}
-			_ = unix.SetsockoptICMPv6Filter(int(fd), unix.IPPROTO_ICMPV6, unix.ICMPV6_FILTER, &f)
+			ctrlErr = unix.SetsockoptICMPv6Filter(int(fd), unix.IPPROTO_ICMPV6, unix.ICMPV6_FILTER, &f)
 			return
 		}
 		var mask uint32 = ^uint32((1 << 0) | (1 << 3) | (1 << 5) | (1 << 11) | (1 << 12))
-		_, _, _ = syscall.Syscall6(
+		_, _, errno := syscall.Syscall6(
 			syscall.SYS_SETSOCKOPT,
 			fd,
 			unix.SOL_RAW,
@@ -233,7 +249,13 @@ func SetICMPFilter(raw syscall.RawConn, ipv6 bool) error {
 			unsafe.Sizeof(mask),
 			0,
 		)
-	})
+		if errno != 0 {
+			ctrlErr = errno
+		}
+	}); err != nil {
+		return err
+	}
+	return ctrlErr
 }
 
 // SetTCPUserTimeout sets Linux TCP_USER_TIMEOUT on a TCP connection.

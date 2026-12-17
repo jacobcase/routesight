@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -120,11 +121,15 @@ func runICMP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 		_ = conn.SetDeadline(dl)
 	}
 	if _, err := conn.Write(pkt); err != nil {
+		if errors.Is(err, syscall.EMSGSIZE) {
+			out.ErrorReason = "emsgsize"
+			return out
+		}
 		out.ErrorReason = "send_failed"
 		return out
 	}
 
-	buf := make([]byte, 2048)
+	buf := make([]byte, 65535)
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
@@ -140,10 +145,10 @@ func runICMP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 				msg = msg[ihl:]
 			}
 		}
-		if len(msg) < 8+wire.ICMPBodyMinSize || msg[0] != replyType {
+		if len(msg) < 8+wire.ICMPBodyMinSize || msg[0] != replyType || msg[1] != 0 {
 			continue
 		}
-		if binary.BigEndian.Uint16(msg[4:6]) != instID.EchoID() {
+		if binary.BigEndian.Uint16(msg[4:6]) != instID.EchoID() || binary.BigEndian.Uint16(msg[6:8]) != uint16(seq) {
 			continue
 		}
 		body, err := wire.DecodeICMPBody(msg[8:])
@@ -166,18 +171,18 @@ func runUDPTwoWay(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip
 		return out
 	}
 	requireHMAC := spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC
-	var signer *wirehmac.Signer
+	var reqSigner *wirehmac.Signer
 	if requireHMAC {
 		if env.KeyRing == nil {
 			out.ErrorReason = "missing_keyring"
 			return out
 		}
-		_, s, ok := env.KeyRing.PrimaryFor(env.SelfAgentID, spec.GetTargetAgentId())
+		_, s, _, ok := env.KeyRing.PrimaryFor(listeners.ProtoUDP, env.SelfAgentID, spec.GetTargetAgentId())
 		if !ok || s == nil {
 			out.ErrorReason = "no_pair_key"
 			return out
 		}
-		signer = s
+		reqSigner = s
 	}
 
 	raddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(dst, uint16(port)))
@@ -218,24 +223,28 @@ func runUDPTwoWay(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip
 	var totalRTT int64
 	var successes int
 
+burstLoop:
 	for i := 0; i < burst; i++ {
 		if i > 0 && spacing > 0 {
+			timer := time.NewTimer(spacing)
 			select {
 			case <-ctx.Done():
-				break
-			case <-time.After(spacing):
+				timer.Stop()
+				break burstLoop
+			case <-timer.C:
 			}
 		}
 		seq := env.SenderState.NextSeq()
-		t0 := platform.BootTimeNow().Nanoseconds()
+		t0Mono := platform.BootTimeNow().Nanoseconds()
+		t1Wall := time.Now().UnixNano()
 		n, err := wire.EncodeProbe2(txBuf, wire.Probe2Frame{
 			Version:       wire.Probe2VersionV1,
 			InstanceID:    instID,
 			Seq:           seq,
-			TimestampNS:   t0,
+			TimestampNS:   t1Wall,
 			SenderAgentID: env.SelfAgentID,
 			TargetAgentID: spec.GetTargetAgentId(),
-		}, pktSize, signer)
+		}, pktSize, reqSigner)
 		if err != nil {
 			out.ErrorReason = "encode_error"
 			return out
@@ -247,23 +256,42 @@ func runUDPTwoWay(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip
 			out.ErrorReason = "send_failed"
 			continue
 		}
-		rn, err := conn.Read(rxBuf)
-		if err != nil {
-			out.ErrorReason = "timeout"
-			continue
+
+		// Loop reads until we receive the reply matching (instID, seq) or hit deadline.
+		var reply wire.Probe2Frame
+		var rn int
+		matched := false
+		for {
+			var rerr error
+			rn, rerr = conn.Read(rxBuf)
+			if rerr != nil {
+				out.ErrorReason = "timeout"
+				break
+			}
+			rep, derr := wire.DecodeProbe2(rxBuf[:rn], requireHMAC)
+			if derr != nil || rep.InstanceID != instID || rep.Seq != seq {
+				continue
+			}
+			if spec.GetTargetAgentId() != 0 && rep.SenderAgentID != spec.GetTargetAgentId() {
+				out.ErrorReason = "reply_sender_mismatch"
+				continue
+			}
+			if requireHMAC && !env.KeyRing.VerifyReply(listeners.ProtoUDP, env.SelfAgentID, spec.GetTargetAgentId(), wire.Probe2MACInput(rxBuf[:rn]), rep.HMACTag) {
+				out.ErrorReason = "reply_hmac_fail"
+				continue
+			}
+			reply = rep
+			matched = true
+			break
 		}
-		t1 := platform.BootTimeNow().Nanoseconds()
-		reply, err := wire.DecodeProbe2(rxBuf[:rn], requireHMAC)
-		if err != nil || reply.InstanceID != instID || reply.Seq != seq {
-			out.ErrorReason = "reply_mismatch"
-			continue
-		}
-		if requireHMAC && !signer.Verify16(wire.Probe2MACInput(rxBuf[:rn]), reply.HMACTag) {
-			out.ErrorReason = "reply_hmac_fail"
+		if !matched {
 			continue
 		}
 
-		rawRTT := t1 - t0
+		t1Mono := platform.BootTimeNow().Nanoseconds()
+		t4Wall := time.Now().UnixNano()
+
+		rawRTT := t1Mono - t0Mono
 		if rawRTT < 0 {
 			rawRTT = 0
 		}
@@ -277,8 +305,15 @@ func runUDPTwoWay(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip
 		successes++
 
 		if owd != nil {
-			halfRTT := netRTT / 2
-			qf, qr, ipdv, rebased := owd.Observe(netRTT, halfRTT, halfRTT)
+			// Compute real 32-bit 100ns signed OWD legs from wall-clock timestamps:
+			//   fwd = t2 - t1,  rev = t4 - t3  where t3 = t2 + reflect_delay_100ns
+			t1_100 := uint32((t1Wall / 100) & 0xffffffff)
+			t2_100 := reply.RecvTimestamp100
+			t3_100 := t2_100 + reply.ReflectDelay100
+			t4_100 := uint32((t4Wall / 100) & 0xffffffff)
+			rawFwdNs := int64(int32(t2_100-t1_100)) * 100
+			rawRevNs := int64(int32(t4_100-t3_100)) * 100
+			qf, qr, ipdv, rebased := owd.Observe(netRTT, rawFwdNs, rawRevNs)
 			out.OWDForward = qf
 			out.OWDReverse = qr
 			out.Jitter = ipdv
@@ -342,14 +377,18 @@ func runTCP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr,
 
 	ioConn := rawConn
 	if spec.GetTls() {
+		serverName := spec.GetTlsServerName()
+		if serverName == "" {
+			serverName = spec.GetTargetAddress()
+		}
 		tlsCfg := &tls.Config{
 			MinVersion: tls.VersionTLS13,
-			ServerName: spec.GetTlsServerName(),
+			ServerName: serverName,
 		}
 		if env.TLSClient != nil {
 			tlsCfg = env.TLSClient.Clone()
-			if spec.GetTlsServerName() != "" {
-				tlsCfg.ServerName = spec.GetTlsServerName()
+			if serverName != "" {
+				tlsCfg.ServerName = serverName
 			}
 		}
 		tTLS0 := platform.BootTimeNow().Nanoseconds()
@@ -367,23 +406,30 @@ func runTCP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr,
 
 	if spec.GetAppPing() {
 		requireHMAC := spec.GetAuth() == v1.AuthMode_AUTH_MODE_HMAC
-		var signer *wirehmac.Signer
+		var reqSigner *wirehmac.Signer
 		if requireHMAC {
 			if env.KeyRing == nil {
 				out.ErrorReason = "missing_keyring"
 				return out
 			}
-			_, s, ok := env.KeyRing.PrimaryFor(env.SelfAgentID, spec.GetTargetAgentId())
+			_, s, _, ok := env.KeyRing.PrimaryFor(listeners.ProtoTCPAppPing, env.SelfAgentID, spec.GetTargetAgentId())
 			if !ok || s == nil {
 				out.ErrorReason = "no_pair_key"
 				return out
 			}
-			signer = s
+			reqSigner = s
 		}
-		pktSize := 2 + wire.Probe3MinLenNoHMAC
+		bodySize := wire.Probe3MinLenNoHMAC
 		if requireHMAC {
-			pktSize = 2 + wire.Probe3MinLenHMAC
+			bodySize = wire.Probe3MinLenHMAC
 		}
+		if int(spec.GetPayloadBytes()) > bodySize {
+			bodySize = int(spec.GetPayloadBytes())
+			if bodySize > wire.Probe3MaxLen {
+				bodySize = wire.Probe3MaxLen
+			}
+		}
+		pktSize := 2 + bodySize
 		buf := make([]byte, pktSize)
 		seq := env.SenderState.NextSeq()
 		tPing0 := platform.BootTimeNow().Nanoseconds()
@@ -392,8 +438,8 @@ func runTCP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr,
 			TargetAgentID:   spec.GetTargetAgentId(),
 			InstanceID:      instID,
 			Seq:             seq,
-			SendTimestampNS: tPing0,
-		}, pktSize, signer)
+			SendTimestampNS: time.Now().UnixNano(),
+		}, pktSize, reqSigner)
 		if err != nil {
 			out.ErrorReason = "encode_error"
 			return out
@@ -405,18 +451,32 @@ func runTCP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr,
 			out.ErrorReason = "app_ping_write_failed"
 			return out
 		}
-		if _, err := io.ReadFull(ioConn, buf); err != nil {
+		var rxHdr [2]byte
+		if _, err := io.ReadFull(ioConn, rxHdr[:]); err != nil {
+			out.ErrorReason = "app_ping_read_failed"
+			return out
+		}
+		repLen := binary.BigEndian.Uint16(rxHdr[:])
+		if err := wire.ValidateProbe3Len(repLen, requireHMAC); err != nil {
+			out.ErrorReason = "app_ping_bad_length"
+			return out
+		}
+		rxBody := make([]byte, repLen)
+		if _, err := io.ReadFull(ioConn, rxBody); err != nil {
 			out.ErrorReason = "app_ping_read_failed"
 			return out
 		}
 		tPing1 := platform.BootTimeNow().Nanoseconds()
-		body := buf[2:]
-		reply, err := wire.DecodeProbe3Body(body, requireHMAC)
+		reply, err := wire.DecodeProbe3Body(rxBody, requireHMAC)
 		if err != nil || reply.InstanceID != instID || reply.Seq != seq {
 			out.ErrorReason = "app_ping_mismatch"
 			return out
 		}
-		if requireHMAC && !signer.Verify16(wire.Probe3MACInput(body), reply.HMACTag) {
+		if spec.GetTargetAgentId() != 0 && reply.SenderAgentID != spec.GetTargetAgentId() {
+			out.ErrorReason = "app_ping_sender_mismatch"
+			return out
+		}
+		if requireHMAC && !env.KeyRing.VerifyReply(listeners.ProtoTCPAppPing, env.SelfAgentID, spec.GetTargetAgentId(), wire.Probe3MACInput(rxBody), reply.HMACTag) {
 			out.ErrorReason = "app_ping_hmac_fail"
 			return out
 		}
@@ -435,6 +495,10 @@ func runPath(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 	if maxHops <= 0 || maxHops > 64 {
 		maxHops = 30
 	}
+	if spec.GetPathProtocol() == "icmp" {
+		return runPathICMP(ctx, env, spec, dst, instID, maxHops, out)
+	}
+
 	port := spec.GetTargetPort()
 	if port == 0 {
 		port = 33434
@@ -469,6 +533,7 @@ func runPath(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 	binary.BigEndian.PutUint32(payload[4:8], instID.Lo32())
 
 	reached := false
+ttlLoop:
 	for ttl := 1; ttl <= maxHops; ttl++ {
 		if ctx.Err() != nil {
 			break
@@ -486,8 +551,10 @@ func runPath(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 		var hopAddr string
 		var hopRTT time.Duration
 		if errCh != nil {
+			hopTimer := time.NewTimer(150 * time.Millisecond)
 			select {
 			case ev := <-errCh:
+				hopTimer.Stop()
 				hopAddr = ev.Responder.String()
 				if ev.BootTimeNs > hopT0 {
 					hopRTT = time.Duration(ev.BootTimeNs - hopT0)
@@ -495,10 +562,11 @@ func runPath(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 				if ev.Responder == dst || (ev.ICMPType == 3 && !dst.Is6()) || (ev.ICMPType == 1 && dst.Is6()) {
 					reached = true
 				}
-			case <-time.After(150 * time.Millisecond):
+			case <-hopTimer.C:
 				hopAddr = "*"
 			case <-ctx.Done():
-				break
+				hopTimer.Stop()
+				break ttlLoop
 			}
 		} else {
 			hopAddr = "*"
@@ -519,7 +587,123 @@ func runPath(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 
 	out.HopCount = len(hops)
 	out.RTT = time.Duration(platform.BootTimeNow().Nanoseconds() - tStart)
-	out.Success = reached || len(hops) > 0
+	out.Success = reached
+	if !reached && out.ErrorReason == "" {
+		out.ErrorReason = "target_not_reached"
+	}
+	if env.Emitter != nil {
+		env.Emitter.Emit(ctx, events.ProbePathTrace, map[string]any{
+			"probe_instance": FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
+			"dst":            dst.String(),
+			"hops":           hops,
+			"reached":        reached,
+		})
+	}
+	return out
+}
+
+func runPathICMP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr, instID wire.InstanceID, maxHops int, out Outcome) Outcome {
+	network := "ip4:icmp"
+	var echoType byte = 8
+	var proto uint8 = 1
+	if dst.Is6() {
+		network = "ip6:ipv6-icmp"
+		echoType = 128
+		proto = 58
+	}
+	conn, err := net.Dial(network, dst.String())
+	if err != nil {
+		out.ErrorReason = "path_socket_error"
+		return out
+	}
+	defer func() { _ = conn.Close() }()
+
+	var errCh <-chan icmperr.Event
+	var unsub func()
+	if env.Demuxer != nil {
+		errCh, unsub = env.Demuxer.Subscribe(icmperr.MatchKey{
+			Proto:      proto,
+			EchoID:     instID.EchoID(),
+			TargetAddr: dst,
+		})
+		defer unsub()
+	}
+
+	var hops []string
+	tStart := platform.BootTimeNow().Nanoseconds()
+	reached := false
+icmpLoop:
+	for ttl := 1; ttl <= maxHops; ttl++ {
+		if ctx.Err() != nil {
+			break
+		}
+		if ipConn, ok := conn.(*net.IPConn); ok {
+			if raw, err := ipConn.SyscallConn(); err == nil {
+				_, _ = platform.ApplySocketOpts(raw, platform.SocketOpts{
+					IPv6: dst.Is6(),
+					TTL:  ttl,
+					DSCP: uint8(spec.GetDscp()),
+				})
+			}
+		}
+		seq := uint32(env.SenderState.NextSeq())
+		pkt := make([]byte, 8+wire.ICMPBodyMinSize)
+		pkt[0] = echoType
+		binary.BigEndian.PutUint16(pkt[4:6], instID.EchoID())
+		binary.BigEndian.PutUint16(pkt[6:8], uint16(seq))
+		hopT0 := platform.BootTimeNow().Nanoseconds()
+		_, _ = wire.EncodeICMPBody(pkt[8:], wire.ICMPBody{
+			InstanceIDLo: instID.Lo32(),
+			Seq:          seq,
+			TimestampNS:  hopT0,
+		}, wire.ICMPBodyMinSize)
+		if !dst.Is6() {
+			binary.BigEndian.PutUint16(pkt[2:4], icmpChecksum(pkt))
+		}
+		_, _ = conn.Write(pkt)
+
+		var hopAddr string
+		var hopRTT time.Duration
+		if errCh != nil {
+			hopTimer := time.NewTimer(150 * time.Millisecond)
+			select {
+			case ev := <-errCh:
+				hopTimer.Stop()
+				hopAddr = ev.Responder.String()
+				if ev.BootTimeNs > hopT0 {
+					hopRTT = time.Duration(ev.BootTimeNs - hopT0)
+				}
+				if ev.IsEchoReply || ev.Responder == dst {
+					reached = true
+				}
+			case <-hopTimer.C:
+				hopAddr = "*"
+			case <-ctx.Done():
+				hopTimer.Stop()
+				break icmpLoop
+			}
+		} else {
+			hopAddr = "*"
+		}
+		hops = append(hops, hopAddr)
+		if env.Emitter != nil {
+			env.Emitter.Emit(ctx, events.ProbePathHop, map[string]any{
+				"probe_instance": FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
+				"ttl":            ttl,
+				"hop":            hopAddr,
+				"rtt_ms":         hopRTT.Seconds() * 1000,
+			})
+		}
+		if reached {
+			break
+		}
+	}
+	out.HopCount = len(hops)
+	out.RTT = time.Duration(platform.BootTimeNow().Nanoseconds() - tStart)
+	out.Success = reached
+	if !reached && out.ErrorReason == "" {
+		out.ErrorReason = "target_not_reached"
+	}
 	if env.Emitter != nil {
 		env.Emitter.Emit(ctx, events.ProbePathTrace, map[string]any{
 			"probe_instance": FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
@@ -544,12 +728,27 @@ func runPMTUD(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Add
 	if lo > hi {
 		lo, hi = hi, lo
 	}
+	minRequired := lo
 	ipHdr := 20
+	var proto uint8 = 1
 	if dst.Is6() {
 		ipHdr = 40
+		proto = 58
 	}
 
-	best := lo
+	var errCh <-chan icmperr.Event
+	var unsub func()
+	if env.Demuxer != nil {
+		errCh, unsub = env.Demuxer.Subscribe(icmperr.MatchKey{
+			Proto:      proto,
+			EchoID:     instID.EchoID(),
+			TargetAddr: dst,
+		})
+		defer unsub()
+	}
+
+	anySuccess := false
+	best := 0
 	for lo <= hi && ctx.Err() == nil {
 		mid := (lo + hi) / 2
 		payloadBytes := mid - ipHdr - 8
@@ -566,18 +765,39 @@ func runPMTUD(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Add
 			DontFragment: ptrBool(true),
 			Dscp:         spec.Dscp,
 		}
-		res := runICMP(ctx, env, subSpec, dst, instID, out)
+		stepCtx, stepCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		res := runICMP(stepCtx, env, subSpec, dst, instID, out)
+		stepCancel()
+
 		if res.Success {
+			anySuccess = true
 			best = mid
 			out.RTT = res.RTT
 			lo = mid + 1
 		} else {
-			hi = mid - 1
+			nextHi := mid - 1
+			// Drain any Packet Too Big / Frag Needed hint from the ICMP demuxer to tighten hi.
+			if errCh != nil {
+				for drained := true; drained; {
+					select {
+					case ev := <-errCh:
+						if ev.NextHopMTU > 0 && int(ev.NextHopMTU) < nextHi {
+							nextHi = int(ev.NextHopMTU)
+						}
+					default:
+						drained = false
+					}
+				}
+			}
+			hi = nextHi
 		}
 	}
 
 	out.PathMTU = best
-	out.Success = best >= int(spec.GetMinMtu())
+	out.Success = anySuccess && best >= minRequired
+	if !out.Success && out.ErrorReason == "" {
+		out.ErrorReason = "pmtud_failed"
+	}
 	if env.Emitter != nil {
 		env.Emitter.Emit(ctx, events.ProbePMTUDSweep, map[string]any{
 			"probe_instance": FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),

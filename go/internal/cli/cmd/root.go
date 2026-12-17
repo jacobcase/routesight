@@ -12,9 +12,12 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,6 +31,7 @@ import (
 	"github.com/jacobcase/routesight/go/internal/cp"
 	"github.com/jacobcase/routesight/go/internal/cp/store"
 	"github.com/jacobcase/routesight/go/internal/crypto"
+	"github.com/jacobcase/routesight/go/internal/icmperr"
 	"github.com/jacobcase/routesight/go/internal/listeners"
 	"github.com/jacobcase/routesight/go/internal/platform"
 	"github.com/jacobcase/routesight/go/internal/probes"
@@ -36,6 +40,19 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/protobuf/proto"
 )
+
+const maxCLIConfigBytes = 16 * 1024 * 1024
+
+func signalExitErr(sig os.Signal) error {
+	switch sig {
+	case syscall.SIGINT:
+		return exitcode.Wrap(exitcode.SigInt, "SIGINT", nil)
+	case syscall.SIGTERM:
+		return exitcode.Wrap(exitcode.SigTerm, "SIGTERM", nil)
+	default:
+		return nil
+	}
+}
 
 // RootOptions holds global CLI flags shared by subcommands.
 type RootOptions struct {
@@ -125,25 +142,29 @@ func newServeCmd(out *output.Streams) *cobra.Command {
 			}
 			raw, _, err := platform.ReadRegularFileLimited(cfgPath, 2*1024*1024, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "CONFIG_READ", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "CONFIG_READ", err)
 			}
 			cfg, err := config.ParseCPConfig(raw)
 			if err != nil {
-				return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+				return exitcode.Wrap(exitcode.ValidationErr, "INVALID_CONFIG", err)
 			}
 			logger := slog.New(slog.NewJSONHandler(out.Err, nil))
 			srv, err := cp.New(cp.Options{Config: cfg, Logger: logger})
 			if err != nil {
-				return exitcode.Wrap(exitcode.Config, "CP_INIT", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "CP_INIT", err)
 			}
-			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+			defer signal.Stop(sigCh)
 			if err := srv.Start(ctx); err != nil {
-				return exitcode.Wrap(exitcode.Software, "CP_START", err)
+				return exitcode.Wrap(exitcode.Internal, "CP_START", err)
 			}
-			<-ctx.Done()
+			sig := <-sigCh
+			cancel()
 			_ = srv.Stop()
-			return nil
+			return signalExitErr(sig)
 		},
 	}
 	cmd.Flags().StringVarP(&cfgPath, "config", "c", "", "Path to CPConfig YAML")
@@ -161,25 +182,29 @@ func newAgentCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			}
 			raw, _, err := platform.ReadRegularFileLimited(cfgPath, 2*1024*1024, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "CONFIG_READ", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "CONFIG_READ", err)
 			}
 			cfg, err := config.ParseAgentConfig(raw)
 			if err != nil {
-				return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+				return exitcode.Wrap(exitcode.ValidationErr, "INVALID_CONFIG", err)
 			}
 			logger := slog.New(slog.NewJSONHandler(out.Err, nil))
 			rt, err := agent.New(agent.Options{Config: cfg, Logger: logger})
 			if err != nil {
-				return exitcode.Wrap(exitcode.Config, "AGENT_INIT", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "AGENT_INIT", err)
 			}
-			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+			defer signal.Stop(sigCh)
 			if err := rt.Start(ctx); err != nil {
-				return exitcode.Wrap(exitcode.Software, "AGENT_START", err)
+				return exitcode.Wrap(exitcode.Internal, "AGENT_START", err)
 			}
-			<-ctx.Done()
+			sig := <-sigCh
+			cancel()
 			_ = rt.Stop()
-			return nil
+			return signalExitErr(sig)
 		},
 	}
 	cmd.Flags().StringVarP(&cfgPath, "config", "c", "", "Path to AgentConfig YAML")
@@ -213,6 +238,7 @@ func newAgentCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				{"active_listeners", strconv.FormatUint(uint64(resp.GetActiveListeners()), 10)},
 				{"cp_connected", strconv.FormatBool(resp.GetCpConnected())},
 				{"using_cached_bundle", strconv.FormatBool(resp.GetUsingCachedBundle())},
+				{"last_cp_error", resp.GetLastCpError()},
 				{"total_probes_sent", strconv.FormatUint(resp.GetTotalProbesSent(), 10)},
 				{"total_triggers_fired", strconv.FormatUint(resp.GetTotalTriggersFired(), 10)},
 			})
@@ -229,10 +255,13 @@ func newAgentCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				_, initStateDir, _ = platform.DefaultDirs(platform.RoleAgent)
 			}
 			if err := os.MkdirAll(initStateDir, 0o700); err != nil {
-				return exitcode.Wrap(exitcode.CantCreat, "MKDIR", err)
+				return exitcode.Wrap(exitcode.CapExceeded, "MKDIR", err)
 			}
 			if _, _, err := probes.LoadOrInitSenderState(initStateDir); err != nil {
-				return exitcode.Wrap(exitcode.CantCreat, "SENDER_STATE", err)
+				return exitcode.Wrap(exitcode.CapExceeded, "SENDER_STATE", err)
+			}
+			if out.JSON {
+				return out.WriteJSON(map[string]any{"state_dir": initStateDir, "initialized": true})
 			}
 			out.Printf("initialized agent state dir: %s\n", initStateDir)
 			return nil
@@ -252,14 +281,15 @@ func newAgentCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			}
 			raw, _, err := platform.ReadRegularFileLimited(bundlePath, 32*1024*1024, true)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "BUNDLE_READ", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "BUNDLE_READ", err)
 			}
 			var b v1.AgentBundle
 			if err := proto.Unmarshal(raw, &b); err != nil {
-				return exitcode.Wrap(exitcode.DataErr, "BUNDLE_DECODE", err)
+				return exitcode.Wrap(exitcode.ValidationErr, "BUNDLE_DECODE", err)
 			}
 			for _, k := range b.Keys {
 				k.PairKey = nil
+				k.ReplyPairKey = nil
 			}
 			return out.WriteJSON(&b)
 		},
@@ -275,9 +305,9 @@ func newAgentCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				_, sd, _ := platform.DefaultDirs(platform.RoleAgent)
 				eventsPath = filepath.Join(sd, "events.jsonl")
 			}
-			raw, err := os.ReadFile(eventsPath)
+			raw, _, err := platform.ReadRegularFileLimited(eventsPath, 64*1024*1024, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "EVENTS_READ", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "EVENTS_READ", err)
 			}
 			out.WriteRaw(raw)
 			return nil
@@ -299,28 +329,32 @@ func newValidateCmd(out *output.Streams) *cobra.Command {
 			if meshFile == "" {
 				return exitcode.Wrap(exitcode.Usage, "USAGE", errors.New("-f/--file is required"))
 			}
-			mBytes, err := os.ReadFile(meshFile)
+			mBytes, _, err := platform.ReadRegularFileLimited(meshFile, maxCLIConfigBytes, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "READ_MESH", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "READ_MESH", err)
 			}
 			mesh, err := config.ParseMeshConfig(mBytes)
 			if err != nil {
-				return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+				return exitcode.Wrap(exitcode.ValidationErr, "INVALID_CONFIG", err)
 			}
 			var inv *config.Inventory
 			if invFile != "" {
-				iBytes, err := os.ReadFile(invFile)
+				iBytes, _, err := platform.ReadRegularFileLimited(invFile, maxCLIConfigBytes, false)
 				if err != nil {
-					return exitcode.Wrap(exitcode.NoInput, "READ_INVENTORY", err)
+					return exitcode.Wrap(exitcode.PreconditionFailed, "READ_INVENTORY", err)
 				}
 				inv, err = config.ParseInventory(iBytes)
 				if err != nil {
-					return exitcode.Wrap(exitcode.DataErr, "INVALID_INVENTORY", err)
+					return exitcode.Wrap(exitcode.ValidationErr, "INVALID_INVENTORY", err)
 				}
 			}
 			vm, err := config.ValidateMesh(mesh, inv)
 			if err != nil {
-				return exitcode.Wrap(exitcode.DataErr, "VALIDATION_FAILED", err)
+				var capErr *config.CapacityError
+				if errors.As(err, &capErr) {
+					return exitcode.Wrap(exitcode.CapExceeded, "CAPACITY_EXCEEDED", err)
+				}
+				return exitcode.Wrap(exitcode.ValidationErr, "VALIDATION_FAILED", err)
 			}
 			totalInst := 0
 			for _, p := range vm.AgentPlans {
@@ -348,13 +382,14 @@ func newValidateCmd(out *output.Streams) *cobra.Command {
 
 func newDiffCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 	var file string
+	var detailedExit bool
 	cmd := &cobra.Command{
 		Use:   "diff",
 		Short: "Diff proposed MeshConfig YAML against live Control Plane state",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			raw, err := os.ReadFile(file)
+			raw, _, err := platform.ReadRegularFileLimited(file, maxCLIConfigBytes, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "READ_FILE", err)
 			}
 			c, done, err := client.NewControlPlaneClient(opts.Dial)
 			if err != nil {
@@ -374,13 +409,14 @@ func newDiffCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			} else {
 				out.Println("no changes")
 			}
-			if resp.GetHasChanges() {
+			if detailedExit && resp.GetHasChanges() {
 				return exitcode.Wrap(exitcode.DiffFound, "DIFF_FOUND", nil)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "MeshConfig YAML file")
+	cmd.Flags().BoolVar(&detailedExit, "detailed-exitcode", false, "Exit 3 when changes are detected")
 	_ = cmd.MarkFlagRequired("file")
 	return cmd
 }
@@ -394,9 +430,9 @@ func newApplyCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 		Use:   "apply",
 		Short: "Apply MeshConfig YAML to the Control Plane",
 		RunE: func(c *cobra.Command, _ []string) error {
-			raw, err := os.ReadFile(file)
+			raw, _, err := platform.ReadRegularFileLimited(file, maxCLIConfigBytes, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "READ_FILE", err)
 			}
 			hasExpected = c.Flags().Changed("expected-generation")
 			cl, done, err := client.NewControlPlaneClient(opts.Dial)
@@ -412,7 +448,7 @@ func newApplyCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			}
 			resp, err := cl.ApplyMeshConfig(ctx, req)
 			if err != nil {
-				return err
+				return exitcode.FromMutationError(err)
 			}
 			if out.JSON {
 				return out.WriteJSON(resp)
@@ -433,14 +469,15 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 	invCmd := &cobra.Command{Use: "inventory", Short: "Manage fleet agent Inventory"}
 
 	var applyFile, applySource string
+	var applyExpectedGen uint64
 	var dryRun bool
 	applyCmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply Inventory YAML to the Control Plane (optionally scoped to a named --source)",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			raw, err := os.ReadFile(applyFile)
+		RunE: func(c *cobra.Command, _ []string) error {
+			raw, _, err := platform.ReadRegularFileLimited(applyFile, maxCLIConfigBytes, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "READ_FILE", err)
 			}
 			cl, done, err := client.NewControlPlaneClient(opts.Dial)
 			if err != nil {
@@ -449,9 +486,13 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer done()
 			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
 			defer cancel()
-			resp, err := cl.ApplyInventory(ctx, &v1.ApplyInventoryRequest{Source: applySource, YamlBytes: raw, DryRun: dryRun})
+			req := &v1.ApplyInventoryRequest{Source: applySource, YamlBytes: raw, DryRun: dryRun}
+			if c.Flags().Changed("expected-generation") {
+				req.ExpectedGeneration = &applyExpectedGen
+			}
+			resp, err := cl.ApplyInventory(ctx, req)
 			if err != nil {
-				return err
+				return exitcode.FromMutationError(err)
 			}
 			if out.JSON {
 				return out.WriteJSON(resp)
@@ -466,17 +507,19 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 	}
 	applyCmd.Flags().StringVarP(&applyFile, "file", "f", "", "Inventory YAML file")
 	applyCmd.Flags().StringVar(&applySource, "source", "", "Named inventory source (defaults to \"default\")")
+	applyCmd.Flags().Uint64Var(&applyExpectedGen, "expected-generation", 0, "Optimistic concurrency check")
 	applyCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate without committing")
 	_ = applyCmd.MarkFlagRequired("file")
 
 	var diffFile, diffSource string
+	var invDetailedExit bool
 	diffCmd := &cobra.Command{
 		Use:   "diff",
 		Short: "Diff Inventory YAML against live Control Plane state",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			raw, err := os.ReadFile(diffFile)
+			raw, _, err := platform.ReadRegularFileLimited(diffFile, maxCLIConfigBytes, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "READ_FILE", err)
 			}
 			cl, done, err := client.NewControlPlaneClient(opts.Dial)
 			if err != nil {
@@ -496,7 +539,7 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			} else {
 				out.Println("no changes")
 			}
-			if resp.GetHasChanges() {
+			if invDetailedExit && resp.GetHasChanges() {
 				return exitcode.Wrap(exitcode.DiffFound, "DIFF_FOUND", nil)
 			}
 			return nil
@@ -504,6 +547,7 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 	}
 	diffCmd.Flags().StringVarP(&diffFile, "file", "f", "", "Inventory YAML file")
 	diffCmd.Flags().StringVar(&diffSource, "source", "", "Named inventory source")
+	diffCmd.Flags().BoolVar(&invDetailedExit, "detailed-exitcode", false, "Exit 3 when changes are detected")
 	_ = diffCmd.MarkFlagRequired("file")
 
 	var delSource string
@@ -521,7 +565,7 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer cancel()
 			resp, err := cl.DeleteInventoryAgent(ctx, &v1.DeleteInventoryAgentRequest{Source: delSource, AgentId: args[0]})
 			if err != nil {
-				return err
+				return exitcode.FromMutationError(err)
 			}
 			if out.JSON {
 				return out.WriteJSON(resp)
@@ -549,7 +593,7 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer cancel()
 			resp, err := cl.DeleteInventorySource(ctx, &v1.DeleteInventorySourceRequest{Source: args[0]})
 			if err != nil {
-				return err
+				return exitcode.FromMutationError(err)
 			}
 			if out.JSON {
 				return out.WriteJSON(resp)
@@ -572,17 +616,17 @@ func newEgressCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			if meshFile != "" {
-				raw, err := os.ReadFile(meshFile)
+				raw, _, err := platform.ReadRegularFileLimited(meshFile, maxCLIConfigBytes, false)
 				if err != nil {
-					return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+					return exitcode.Wrap(exitcode.PreconditionFailed, "READ_FILE", err)
 				}
 				mesh, err := config.ParseMeshConfig(raw)
 				if err != nil {
-					return exitcode.Wrap(exitcode.DataErr, "INVALID_CONFIG", err)
+					return exitcode.Wrap(exitcode.ValidationErr, "INVALID_CONFIG", err)
 				}
 				ev, err := config.NewEgressEvaluator(mesh.EgressPolicy, mesh.AddressSets)
 				if err != nil {
-					return exitcode.Wrap(exitcode.DataErr, "INVALID_EGRESS", err)
+					return exitcode.Wrap(exitcode.ValidationErr, "INVALID_EGRESS", err)
 				}
 				ip, err := config.ParseStrictIP(args[0])
 				var dec config.EgressDecision
@@ -634,7 +678,7 @@ func newTriggerCmd(out *output.Streams) *cobra.Command {
 		RunE: func(_ *cobra.Command, _ []string) error {
 			ct, err := config.CompileTriggerExpr(exprStr, maxWin)
 			if err != nil {
-				return exitcode.Wrap(exitcode.DataErr, "INVALID_TRIGGER_EXPR", err)
+				return exitcode.Wrap(exitcode.ValidationErr, "INVALID_TRIGGER_EXPR", err)
 			}
 			ring := triggers.NewRingBuffer(256)
 			now := time.Now()
@@ -645,7 +689,7 @@ func newTriggerCmd(out *output.Streams) *cobra.Command {
 					AgeSec  float64 `json:"age_sec"`
 				}
 				if err := json.Unmarshal([]byte(samplesJSON), &items); err != nil {
-					return exitcode.Wrap(exitcode.DataErr, "INVALID_SAMPLES", err)
+					return exitcode.Wrap(exitcode.ValidationErr, "INVALID_SAMPLES", err)
 				}
 				for _, it := range items {
 					ring.Record(probes.Outcome{
@@ -656,7 +700,7 @@ func newTriggerCmd(out *output.Streams) *cobra.Command {
 			}
 			res, err := expr.Run(ct.Program, ring.Env(now))
 			if err != nil {
-				return exitcode.Wrap(exitcode.Software, "EVAL_ERROR", err)
+				return exitcode.Wrap(exitcode.Internal, "EVAL_ERROR", err)
 			}
 			matched, _ := res.(bool)
 			if out.JSON {
@@ -686,12 +730,12 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 		Use:   "probe <icmp|udp|tcp|path|pmtud> <target>",
 		Short: "Run a one-shot ad-hoc probe directly from the CLI",
 		Args:  cobra.ExactArgs(2),
-		RunE: func(_ *cobra.Command, args []string) error {
+		RunE: func(c *cobra.Command, args []string) error {
 			var pType v1.ProbeType
 			switch args[0] {
-			case "icmp":
+			case "icmp", "icmp_echo":
 				pType = v1.ProbeType_PROBE_TYPE_ICMP
-			case "udp":
+			case "udp", "udp-twoway", "udp_twoway":
 				pType = v1.ProbeType_PROBE_TYPE_UDP_TWOWAY
 			case "tcp":
 				pType = v1.ProbeType_PROBE_TYPE_TCP
@@ -706,6 +750,10 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 			if err != nil {
 				return exitcode.Wrap(exitcode.Usage, "INVALID_TARGET", err)
 			}
+			targetPort := port
+			if pType == v1.ProbeType_PROBE_TYPE_PATH && !c.Flags().Changed("port") {
+				targetPort = 33434
+			}
 			tmpDir, err := os.MkdirTemp("", "rs-probe-*")
 			if err != nil {
 				return err
@@ -715,12 +763,21 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			runCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var demux *icmperr.Demuxer
+			if pType == v1.ProbeType_PROBE_TYPE_PATH || pType == v1.ProbeType_PROBE_TYPE_PMTUD {
+				demux = icmperr.NewDemuxer(nil, nil, icmperr.DefaultQueueDepth)
+				stopReaders := demux.StartReaders(runCtx)
+				defer stopReaders()
+			}
 			spec := &v1.ProbeSpec{
 				TestSetName:   "adhoc",
 				ProbeName:     args[0],
 				TargetName:    args[1],
 				TargetAddress: args[1],
-				TargetPort:    uint32(port),
+				TargetPort:    uint32(targetPort),
 				Type:          pType,
 				TimeoutMs:     uint64(timeout.Milliseconds()),
 				Auth:          v1.AuthMode_AUTH_MODE_NONE,
@@ -730,9 +787,10 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 			}
 			var results []probes.Outcome
 			for i := 0; i < count; i++ {
-				res := probes.RunOnce(context.Background(), probes.RunEnv{
-					SelfAgentID: 1,
+				res := probes.RunOnce(runCtx, probes.RunEnv{
+					SelfAgentID: 0, // unauthenticated ad-hoc probe never masquerades as registered agent_id=1
 					SenderState: ss,
+					Demuxer:     demux,
 				}, spec, dst, nil)
 				results = append(results, res)
 			}
@@ -745,7 +803,7 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 			return nil
 		},
 	}
-	pCmd.Flags().Uint16Var(&port, "port", 9400, "Target port for udp/tcp/path")
+	pCmd.Flags().Uint16Var(&port, "port", 9400, "Target port for udp/tcp/path (path defaults to 33434)")
 	pCmd.Flags().IntVar(&count, "count", 1, "Number of probe iterations")
 	pCmd.Flags().DurationVar(&timeout, "timeout", 2*time.Second, "Per-probe timeout")
 	pCmd.Flags().BoolVar(&appPing, "app-ping", false, "Enable Probe 3 TCP app-ping framing")
@@ -754,11 +812,31 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 
 	var bindAddr string
 	var listenPort uint16
+	var aclList string
+	var noACL bool
+	var duration time.Duration
 	listenCmd := &cobra.Command{
 		Use:   "listen <udp|tcp>",
 		Short: "Run a foreground unauthenticated reflector listener for ad-hoc testing",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if aclList != "" && noACL {
+				return exitcode.Wrap(exitcode.Usage, "USAGE", errors.New("--acl and --no-acl are mutually exclusive"))
+			}
+			isLoopback := bindAddr == "127.0.0.1" || bindAddr == "::1"
+			if aclList == "" && !noACL {
+				if isLoopback {
+					aclList = "@loopback"
+				} else {
+					return exitcode.Wrap(exitcode.Usage, "USAGE", errors.New("non-loopback ad-hoc listener requires explicit --acl <cidr,...> or --no-acl"))
+				}
+			}
+			if noACL {
+				out.Errf("warning: running unauthenticated ad-hoc listener on %s:%d with --no-acl\n", bindAddr, listenPort)
+			}
+			if duration <= 0 {
+				duration = time.Hour
+			}
 			spec := &v1.ListenerSpec{
 				Name:     "adhoc",
 				Protocol: args[0],
@@ -766,32 +844,68 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 				Port:     uint32(listenPort),
 				Auth:     v1.AuthMode_AUTH_MODE_NONE,
 			}
-			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
+			ctx, cancel := context.WithTimeout(context.Background(), duration)
+			defer cancel()
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+			defer signal.Stop(sigCh)
 			switch args[0] {
 			case "udp":
-				l, err := listeners.StartUDPListener(ctx, spec, 1, nil, nil)
+				l, err := listeners.StartUDPListener(ctx, spec, 0, nil, nil)
 				if err != nil {
 					return err
 				}
-				out.Printf("listening udp on %s (auth=none)\n", l.Addr())
-				<-ctx.Done()
-				return l.Close()
+				if !out.JSON {
+					out.Printf("listening udp on %s (auth=none acl=%s duration=%s)\n", l.Addr(), aclList, duration)
+				}
+				var gotSig os.Signal
+				select {
+				case gotSig = <-sigCh:
+					cancel()
+				case <-ctx.Done():
+				}
+				_ = l.Close()
+				if out.JSON {
+					_ = out.WriteJSON(map[string]any{
+						"protocol": "udp", "addr": l.Addr().String(),
+						"packets_received": l.Stats.PacketsReceived.Load(),
+						"packets_reflected": l.Stats.PacketsReflected.Load(),
+					})
+				}
+				return signalExitErr(gotSig)
 			case "tcp":
-				l, err := listeners.StartTCPListener(ctx, spec, 1, nil, nil)
+				l, err := listeners.StartTCPListener(ctx, spec, 0, nil, nil)
 				if err != nil {
 					return err
 				}
-				out.Printf("listening tcp on %s (auth=none)\n", l.Addr())
-				<-ctx.Done()
-				return l.Close()
+				if !out.JSON {
+					out.Printf("listening tcp on %s (auth=none acl=%s duration=%s)\n", l.Addr(), aclList, duration)
+				}
+				var gotSig os.Signal
+				select {
+				case gotSig = <-sigCh:
+					cancel()
+				case <-ctx.Done():
+				}
+				_ = l.Close()
+				if out.JSON {
+					_ = out.WriteJSON(map[string]any{
+						"protocol": "tcp", "addr": l.Addr().String(),
+						"packets_received": l.Stats.PacketsReceived.Load(),
+						"packets_reflected": l.Stats.PacketsReflected.Load(),
+					})
+				}
+				return signalExitErr(gotSig)
 			default:
 				return exitcode.Wrap(exitcode.Usage, "USAGE", fmt.Errorf("protocol must be udp or tcp"))
 			}
 		},
 	}
-	listenCmd.Flags().StringVar(&bindAddr, "bind", "0.0.0.0", "Bind IP address")
+	listenCmd.Flags().StringVar(&bindAddr, "bind", "127.0.0.1", "Bind IP address")
 	listenCmd.Flags().Uint16Var(&listenPort, "port", 9400, "Bind port")
+	listenCmd.Flags().StringVar(&aclList, "acl", "", "Allowed source CIDRs or sets (default @loopback on loopback bind)")
+	listenCmd.Flags().BoolVar(&noACL, "no-acl", false, "Explicitly permit any source IP on an unauthenticated listener")
+	listenCmd.Flags().DurationVar(&duration, "duration", time.Hour, "Maximum listener lifetime")
 	pCmd.AddCommand(listenCmd)
 	return pCmd
 }
@@ -817,12 +931,26 @@ func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			if out.JSON {
 				return out.WriteJSON(resp)
 			}
+			var reasonsStr string
+			if len(resp.GetSafeModeReasons()) > 0 {
+				keys := make([]string, 0, len(resp.GetSafeModeReasons()))
+				for k := range resp.GetSafeModeReasons() {
+					keys = append(keys, k)
+				}
+				slices.Sort(keys)
+				parts := make([]string, 0, len(keys))
+				for _, k := range keys {
+					parts = append(parts, fmt.Sprintf("%s=%s", k, resp.GetSafeModeReasons()[k]))
+				}
+				reasonsStr = strings.Join(parts, "; ")
+			}
 			out.Table([]string{"FIELD", "VALUE"}, [][]string{
 				{"node_id", resp.GetNodeId()},
 				{"raft_state", resp.GetRaftState()},
 				{"leader_id", resp.GetLeaderId()},
 				{"serving", strconv.FormatBool(resp.GetServing())},
 				{"safe_mode", strconv.FormatBool(resp.GetSafeMode())},
+				{"safe_mode_reasons", reasonsStr},
 				{"mesh_gen", strconv.FormatUint(resp.GetMeshGeneration(), 10)},
 				{"inventory_gen", strconv.FormatUint(resp.GetInventoryGeneration(), 10)},
 				{"psk_gen", strconv.FormatUint(resp.GetPskGeneration(), 10)},
@@ -977,6 +1105,13 @@ func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if len(mResp.GetYamlBytes()) == 0 {
+				if out.JSON {
+					return out.WriteJSON(map[string]any{})
+				}
+				out.Table([]string{"LISTENER", "PROTO", "BIND", "PORT", "AUTH"}, nil)
+				return nil
+			}
 			mesh, err := config.ParseMeshConfig(mResp.GetYamlBytes())
 			if err != nil {
 				return err
@@ -1007,6 +1142,13 @@ func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			mResp, err := cl.GetMeshConfig(ctx, &v1.GetMeshConfigRequest{})
 			if err != nil {
 				return err
+			}
+			if len(mResp.GetYamlBytes()) == 0 {
+				if out.JSON {
+					return out.WriteJSON(map[string]any{})
+				}
+				out.Table([]string{"TRIGGER", "SOURCE", "TARGET", "COOLDOWN", "CONDITION"}, nil)
+				return nil
 			}
 			mesh, err := config.ParseMeshConfig(mResp.GetYamlBytes())
 			if err != nil {
@@ -1043,13 +1185,23 @@ func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if len(mResp.GetYamlBytes()) == 0 {
+				if out.JSON {
+					return out.WriteJSON(map[string]any{"agents": 0, "dangling_references": []string{}, "plans": map[string]any{}})
+				}
+				out.Table([]string{"AGENT", "INSTANCES", "LISTENERS", "EST_PPS"}, nil)
+				return nil
+			}
 			mesh, err := config.ParseMeshConfig(mResp.GetYamlBytes())
 			if err != nil {
 				return err
 			}
-			inv, err := config.ParseInventory(iResp.GetYamlBytes())
-			if err != nil {
-				return err
+			var inv *config.Inventory
+			if len(iResp.GetYamlBytes()) > 0 {
+				inv, err = config.ParseInventory(iResp.GetYamlBytes())
+				if err != nil {
+					return err
+				}
 			}
 			vm, err := config.ValidateMeshWithOptions(mesh, inv, true)
 			if err != nil {
@@ -1124,7 +1276,7 @@ func newPSKCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer cancel()
 			resp, err := cl.RotatePSK(ctx, &v1.RotatePSKRequest{Reason: rotReason})
 			if err != nil {
-				return err
+				return exitcode.FromMutationError(err)
 			}
 			if out.JSON {
 				return out.WriteJSON(resp)
@@ -1155,7 +1307,7 @@ func newPSKCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer cancel()
 			resp, err := cl.EmergencyRevokePSK(ctx, &v1.EmergencyRevokePSKRequest{KeyId: uint32(kid), Reason: revReason})
 			if err != nil {
-				return err
+				return exitcode.FromMutationError(err)
 			}
 			if out.JSON {
 				return out.WriteJSON(resp)
@@ -1204,9 +1356,9 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 		Use:   "apply",
 		Short: "Apply host-policy.yaml via HostAdmin",
 		RunE: func(_ *cobra.Command, _ []string) error {
-			raw, err := os.ReadFile(hpFile)
+			raw, _, err := platform.ReadRegularFileLimited(hpFile, 2*1024*1024, false)
 			if err != nil {
-				return exitcode.Wrap(exitcode.NoInput, "READ_FILE", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "READ_FILE", err)
 			}
 			cl, done, err := client.NewHostAdminClient(opts.Dial)
 			if err != nil {
@@ -1217,7 +1369,7 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer cancel()
 			resp, err := cl.ApplyHostPolicy(ctx, &v1.ApplyHostPolicyRequest{YamlBytes: raw, DryRun: hpDryRun})
 			if err != nil {
-				return err
+				return exitcode.FromMutationError(err)
 			}
 			if out.JSON {
 				return out.WriteJSON(resp)
@@ -1336,34 +1488,47 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				return nil
 			},
 		},
-		&cobra.Command{
-			Use:   "status",
-			Short: "Show Raft cluster membership and replication status",
-			RunE: func(_ *cobra.Command, _ []string) error {
-				cl, done, err := client.NewHostAdminClient(opts.Dial)
-				if err != nil {
-					return err
-				}
-				defer done()
-				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
-				defer cancel()
-				resp, err := cl.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
-				if err != nil {
-					return err
-				}
-				if out.JSON {
-					return out.WriteJSON(resp)
-				}
-				rows := make([][]string, 0, len(resp.GetMembers()))
-				for _, m := range resp.GetMembers() {
-					rows = append(rows, []string{m.GetNodeId(), m.GetAddress(), m.GetSuffrage(), strconv.FormatBool(m.GetIsLeader())})
-				}
-				out.Printf("node=%s state=%s epoch=%s applied=%d feature_level=%d\n",
-					resp.GetNodeId(), resp.GetRaftState(), resp.GetClusterEpoch(), resp.GetAppliedIndex(), resp.GetFeatureLevel())
-				out.Table([]string{"NODE_ID", "ADDRESS", "SUFFRAGE", "LEADER"}, rows)
-				return nil
-			},
-		},
+		func() *cobra.Command {
+			var wantReady, wantLeader bool
+			sc := &cobra.Command{
+				Use:   "status",
+				Short: "Show Raft cluster membership and replication status",
+				RunE: func(_ *cobra.Command, _ []string) error {
+					cl, done, err := client.NewHostAdminClient(opts.Dial)
+					if err != nil {
+						return err
+					}
+					defer done()
+					ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+					defer cancel()
+					resp, err := cl.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+					if err != nil {
+						return err
+					}
+					if out.JSON {
+						_ = out.WriteJSON(resp)
+					} else {
+						rows := make([][]string, 0, len(resp.GetMembers()))
+						for _, m := range resp.GetMembers() {
+							rows = append(rows, []string{m.GetNodeId(), m.GetAddress(), m.GetSuffrage(), strconv.FormatBool(m.GetIsLeader())})
+						}
+						out.Printf("node=%s state=%s term=%d epoch=%s applied=%d feature_level=%d\n",
+							resp.GetNodeId(), resp.GetRaftState(), resp.GetTerm(), resp.GetClusterEpoch(), resp.GetAppliedIndex(), resp.GetFeatureLevel())
+						out.Table([]string{"NODE_ID", "ADDRESS", "SUFFRAGE", "LEADER"}, rows)
+					}
+					if wantLeader && resp.GetRaftState() != "Leader" {
+						return exitcode.Wrap(exitcode.Unavailable, "NOT_LEADER", fmt.Errorf("node %s is %s (leader=%s)", resp.GetNodeId(), resp.GetRaftState(), resp.GetLeaderId()))
+					}
+					if wantReady && resp.GetLeaderId() == "" {
+						return exitcode.Wrap(exitcode.Unavailable, "NO_LEADER", errors.New("cluster has no elected leader"))
+					}
+					return nil
+				},
+			}
+			sc.Flags().BoolVar(&wantReady, "ready", false, "Exit 0 only if cluster has an elected leader (else 69)")
+			sc.Flags().BoolVar(&wantLeader, "leader", false, "Exit 0 only if this node is the Raft leader (else 69)")
+			return sc
+		}(),
 		&cobra.Command{
 			Use:   "join <node_id> <cluster_address>",
 			Short: "Join a voting peer to the Raft cluster",
@@ -1376,11 +1541,15 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				defer done()
 				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
 				defer cancel()
-				_, err = cl.JoinVoter(ctx, &v1.JoinVoterRequest{NodeId: args[0], Address: args[1]})
-				if err == nil {
-					out.Printf("joined voter %s at %s\n", args[0], args[1])
+				resp, err := cl.JoinVoter(ctx, &v1.JoinVoterRequest{NodeId: args[0], Address: args[1]})
+				if err != nil {
+					return exitcode.FromMutationError(err)
 				}
-				return err
+				if out.JSON {
+					return out.WriteJSON(resp)
+				}
+				out.Printf("joined voter %s at %s\n", args[0], args[1])
+				return nil
 			},
 		},
 		&cobra.Command{
@@ -1395,11 +1564,15 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				defer done()
 				ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
 				defer cancel()
-				_, err = cl.RemoveServer(ctx, &v1.RemoveServerRequest{NodeId: args[0]})
-				if err == nil {
-					out.Printf("removed server %s\n", args[0])
+				resp, err := cl.RemoveServer(ctx, &v1.RemoveServerRequest{NodeId: args[0]})
+				if err != nil {
+					return exitcode.FromMutationError(err)
 				}
-				return err
+				if out.JSON {
+					return out.WriteJSON(resp)
+				}
+				out.Printf("removed server %s\n", args[0])
+				return nil
 			},
 		},
 		&cobra.Command{
@@ -1420,7 +1593,10 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				defer cancel()
 				resp, err := cl.TransferLeadership(ctx, &v1.TransferLeadershipRequest{TargetNodeId: target})
 				if err != nil {
-					return err
+					return exitcode.FromMutationError(err)
+				}
+				if out.JSON {
+					return out.WriteJSON(resp)
 				}
 				out.Printf("leadership transferred (new_leader=%s)\n", resp.GetNewLeaderId())
 				return nil
@@ -1444,7 +1620,10 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				defer cancel()
 				resp, err := cl.UpgradeFeatureLevel(ctx, &v1.UpgradeFeatureLevelRequest{TargetFeatureLevel: uint32(lvl)})
 				if err != nil {
-					return err
+					return exitcode.FromMutationError(err)
+				}
+				if out.JSON {
+					return out.WriteJSON(resp)
 				}
 				out.Printf("feature_level=%d\n", resp.GetFeatureLevel())
 				return nil
@@ -1463,7 +1642,10 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				defer cancel()
 				resp, err := cl.TakeSnapshot(ctx, &v1.TakeSnapshotRequest{})
 				if err != nil {
-					return err
+					return exitcode.FromMutationError(err)
+				}
+				if out.JSON {
+					return out.WriteJSON(resp)
 				}
 				out.Printf("snapshot taken at index=%d\n", resp.GetSnapshotIndex())
 				return nil
@@ -1485,7 +1667,10 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 					defer cancel()
 					resp, err := cl.RecoverCluster(ctx, &v1.RecoverClusterRequest{Confirm: confirm, Reason: reason})
 					if err != nil {
-						return err
+						return exitcode.FromMutationError(err)
+					}
+					if out.JSON {
+						return out.WriteJSON(resp)
 					}
 					out.Printf("cluster entered recovery safe mode (epoch=%s)\n", resp.GetClusterEpoch())
 					return nil
@@ -1509,7 +1694,7 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			}
 			moved, err := store.MoveAside(storeStateDir)
 			if err != nil {
-				return exitcode.Wrap(exitcode.CantCreat, "MOVE_ASIDE", err)
+				return exitcode.Wrap(exitcode.Internal, "MOVE_ASIDE", err)
 			}
 			if out.JSON {
 				return out.WriteJSON(map[string]any{"moved": moved})
@@ -1532,7 +1717,10 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				_, restoreStateDir, _ = platform.DefaultDirs(platform.RoleCP)
 			}
 			if err := store.RestoreFile(args[0], restoreStateDir); err != nil {
-				return exitcode.Wrap(exitcode.CantCreat, "RESTORE", err)
+				return exitcode.Wrap(exitcode.PreconditionFailed, "RESTORE", err)
+			}
+			if out.JSON {
+				return out.WriteJSON(map[string]any{"state_dir": restoreStateDir, "restored": true})
 			}
 			out.Printf("restored state.db into %s\n", restoreStateDir)
 			return nil
@@ -1561,7 +1749,7 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				return err
 			}
 			if out.JSON {
-				return out.WriteJSON(resp.GetRecords())
+				return out.WriteJSON(resp)
 			}
 			rows := make([][]string, 0, len(resp.GetRecords()))
 			for _, r := range resp.GetRecords() {
@@ -1592,7 +1780,10 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			}
 			n, err := audit.Archive(audSrcDir, args[0])
 			if err != nil {
-				return exitcode.Wrap(exitcode.CantCreat, "ARCHIVE", err)
+				return exitcode.Wrap(exitcode.Internal, "ARCHIVE", err)
+			}
+			if out.JSON {
+				return out.WriteJSON(map[string]any{"dest_dir": args[0], "files_copied": n})
 			}
 			out.Printf("archived %d audit file(s) to %s\n", n, args[0])
 			return nil
@@ -1603,18 +1794,43 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 
 	// cp master-key generate
 	mkCmd := &cobra.Command{Use: "master-key", Short: "Manage CP master key"}
+	var mkOwner string
 	mkGen := &cobra.Command{
 		Use:   "generate <path>",
 		Short: "Generate a fresh 32-byte raw master key with O_EXCL mode 0600",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			if err := crypto.GenerateMasterKey(args[0], -1, -1); err != nil {
-				return exitcode.Wrap(exitcode.CantCreat, "MASTER_KEY_GEN", err)
+			uid, gid := -1, -1
+			if mkOwner != "" {
+				uName, gName, hasGrp := strings.Cut(mkOwner, ":")
+				u, err := user.Lookup(uName)
+				if err != nil {
+					return exitcode.Wrap(exitcode.Usage, "INVALID_OWNER", fmt.Errorf("lookup user %q: %w", uName, err))
+				}
+				uid, _ = strconv.Atoi(u.Uid)
+				gid, _ = strconv.Atoi(u.Gid)
+				if hasGrp && gName != "" {
+					g, err := user.LookupGroup(gName)
+					if err != nil {
+						return exitcode.Wrap(exitcode.Usage, "INVALID_OWNER", fmt.Errorf("lookup group %q: %w", gName, err))
+					}
+					gid, _ = strconv.Atoi(g.Gid)
+				}
+			}
+			if err := crypto.GenerateMasterKey(args[0], uid, gid); err != nil {
+				if errors.Is(err, os.ErrExist) {
+					return exitcode.Wrap(exitcode.PreconditionFailed, "MASTER_KEY_EXISTS", err)
+				}
+				return exitcode.Wrap(exitcode.Internal, "MASTER_KEY_GEN", err)
+			}
+			if out.JSON {
+				return out.WriteJSON(map[string]any{"path": args[0], "generated": true})
 			}
 			out.Printf("generated 32-byte master key at %s (mode 0600)\n", args[0])
 			return nil
 		},
 	}
+	mkGen.Flags().StringVar(&mkOwner, "owner", "", "Optional user[:group] owner for the generated master key (root only)")
 	mkCmd.AddCommand(mkGen)
 
 	cpCmd.AddCommand(hostCmd, revokeCmd, hwmCmd, recCompleteCmd, clCmd, storeCmd, audCmd, mkCmd)

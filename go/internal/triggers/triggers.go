@@ -40,6 +40,25 @@ type RingBuffer struct {
 	consecF int
 }
 
+// RingCapacityFor computes a dynamic bounded ring buffer capacity matching
+// ceil((maxWindow / interval) * 1.25), clamped to [64, 65536].
+func RingCapacityFor(maxWindow, interval time.Duration) int {
+	if maxWindow <= 0 {
+		maxWindow = 5 * time.Minute
+	}
+	if interval <= 0 {
+		interval = time.Second
+	}
+	n := int((float64(maxWindow)/float64(interval))*1.25) + 1
+	if n < 64 {
+		n = 64
+	}
+	if n > 65536 {
+		n = 65536
+	}
+	return n
+}
+
 // NewRingBuffer allocates a fixed-capacity ring buffer.
 func NewRingBuffer(capacity int) *RingBuffer {
 	if capacity <= 0 {
@@ -198,10 +217,9 @@ func (r *RingBuffer) Env(now time.Time) config.TriggerEnv {
 type FireFunc func(ctx context.Context, tr *v1.TriggerSpec, pinnedDst netip.Addr, depth int)
 
 type triggerLedger struct {
-	mu           sync.Mutex
-	lastFired    time.Time
-	hourStart    time.Time
-	firesInHour  int
+	mu        sync.Mutex
+	lastFired time.Time
+	fireTimes []time.Time // rolling 1-hour fire timestamp deque
 }
 
 // CompiledRule pairs a TriggerSpec with its validated expr program and fire ledger.
@@ -213,11 +231,12 @@ type CompiledRule struct {
 
 // Dispatcher evaluates compiled triggers on probe outcomes in strict 5-step order.
 type Dispatcher struct {
-	maxChainDepth int
-	maxWindow     time.Duration
-	emitter       *events.Emitter
-	fireFn        FireFunc
-	Now           func() time.Time
+	maxChainDepth     int
+	maxWindow         time.Duration
+	emitter           *events.Emitter
+	fireFn            FireFunc
+	OnBudgetExhausted func(triggerID string)
+	Now               func() time.Time
 
 	TotalFired atomic.Uint64
 }
@@ -268,6 +287,18 @@ func (d *Dispatcher) Evaluate(ctx context.Context, ring *RingBuffer, rules []*Co
 
 	fired := 0
 	for _, rule := range rules {
+		// Enforce chain depth guard and cooldown BEFORE evaluating expr AST.
+		if depth >= d.maxChainDepth {
+			continue
+		}
+		cooldown := time.Duration(rule.Spec.GetCooldownMs()) * time.Millisecond
+		rule.ledger.mu.Lock()
+		inCooldown := !rule.ledger.lastFired.IsZero() && now.Sub(rule.ledger.lastFired) < cooldown
+		rule.ledger.mu.Unlock()
+		if inCooldown {
+			continue
+		}
+
 		// Step 1: Evaluate AST condition.
 		res, err := expr.Run(rule.Compiled.Program, env)
 		if err != nil {
@@ -278,13 +309,7 @@ func (d *Dispatcher) Evaluate(ctx context.Context, ring *RingBuffer, rules []*Co
 			continue
 		}
 
-		// Step 2: Chain depth guard.
-		if depth >= d.maxChainDepth {
-			continue
-		}
-
-		// Step 3: Cooldown & hourly fire headroom budget.
-		cooldown := time.Duration(rule.Spec.GetCooldownMs()) * time.Millisecond
+		// Step 2: Re-check cooldown & rolling 1-hour fire headroom budget atomically.
 		maxPerHr := int(rule.Spec.GetMaxPerHour())
 		if maxPerHr <= 0 {
 			maxPerHr = defaultMaxPerHour
@@ -294,12 +319,19 @@ func (d *Dispatcher) Evaluate(ctx context.Context, ring *RingBuffer, rules []*Co
 			rule.ledger.mu.Unlock()
 			continue
 		}
-		if rule.ledger.hourStart.IsZero() || now.Sub(rule.ledger.hourStart) >= time.Hour {
-			rule.ledger.hourStart = now
-			rule.ledger.firesInHour = 0
+		cutoff := now.Add(-time.Hour)
+		keep := rule.ledger.fireTimes[:0]
+		for _, ts := range rule.ledger.fireTimes {
+			if ts.After(cutoff) {
+				keep = append(keep, ts)
+			}
 		}
-		if rule.ledger.firesInHour >= maxPerHr {
+		rule.ledger.fireTimes = keep
+		if len(rule.ledger.fireTimes) >= maxPerHr {
 			rule.ledger.mu.Unlock()
+			if d.OnBudgetExhausted != nil {
+				d.OnBudgetExhausted(rule.Spec.GetName())
+			}
 			if d.emitter != nil {
 				d.emitter.Emit(ctx, events.TriggerBudgetExhausted, map[string]any{
 					"probe":      outcome.ProbeName,
@@ -309,7 +341,7 @@ func (d *Dispatcher) Evaluate(ctx context.Context, ring *RingBuffer, rules []*Co
 			continue
 		}
 		rule.ledger.lastFired = now
-		rule.ledger.firesInHour++
+		rule.ledger.fireTimes = append(rule.ledger.fireTimes, now)
 		rule.ledger.mu.Unlock()
 
 		// Step 4: Pin $dst_addr if configured.
@@ -331,7 +363,7 @@ func (d *Dispatcher) Evaluate(ctx context.Context, ring *RingBuffer, rules []*Co
 			})
 		}
 		if d.fireFn != nil {
-			go d.fireFn(ctx, rule.Spec, pinned, depth+1)
+			d.fireFn(ctx, rule.Spec, pinned, depth+1)
 		}
 	}
 	return fired

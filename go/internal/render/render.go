@@ -17,31 +17,35 @@ func Untrusted(s string) string {
 	for i < len(s) {
 		if s[i] == 0x1b && i+1 < len(s) {
 			switch s[i+1] {
-			case '[': // CSI: ESC [ ... final byte 0x40..0x7E
+			case '[': // ECMA-48 CSI: ESC [ (0x20..0x3F)* (0x40..0x7E)
 				j := i + 2
-				for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
+				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x3f {
 					j++
 				}
-				if j < len(s) {
-					j++
+				if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+					i = j + 1
+					continue
 				}
-				i = j
-				continue
-			case ']': // OSC: ESC ] ... BEL or ST (ESC \)
+			case ']': // OSC: ESC ] ... BEL or ST (ESC \), bounded to single line
 				j := i + 2
-				for j < len(s) {
+				terminated := false
+				for j < len(s) && s[j] != '\n' && s[j] != '\r' {
 					if s[j] == 0x07 {
 						j++
+						terminated = true
 						break
 					}
 					if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
 						j += 2
+						terminated = true
 						break
 					}
 					j++
 				}
-				i = j
-				continue
+				if terminated {
+					i = j
+					continue
+				}
 			}
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])

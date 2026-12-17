@@ -44,6 +44,9 @@ func ValidateForwardEndpoint(endpoint string, allowInsecureLoopback bool) error 
 	}
 	switch u.Scheme {
 	case "https":
+		if u.Hostname() == "" {
+			return errors.New("https log forward endpoint requires a hostname")
+		}
 		return nil
 	case "http":
 		h := u.Hostname()
@@ -97,7 +100,12 @@ func StartForwarder(parent context.Context, cfg ForwarderConfig) (*Forwarder, er
 		cfg.MaxBatchAge = 2 * time.Second
 	}
 	if cfg.Client == nil {
-		cfg.Client = &http.Client{Timeout: 15 * time.Second}
+		cfg.Client = &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 
 	cur, err := tail.NewFileCursor(cfg.CursorPath,
@@ -161,8 +169,9 @@ func StartForwarder(parent context.Context, cfg ForwarderConfig) (*Forwarder, er
 	return f, nil
 }
 
-// CloseWithFlush waits up to timeout for in-flight batches to flush, then closes
-// the tailer and persists/releases the cursor lock.
+// CloseWithFlush closes the tailer while the forwarder context is live so
+// pending batches flush to VictoriaLogs, waits up to timeout, then cancels and
+// closes the cursor lock.
 func (f *Forwarder) CloseWithFlush(timeout time.Duration) error {
 	f.closeMu.Lock()
 	if f.closed {
@@ -172,15 +181,19 @@ func (f *Forwarder) CloseWithFlush(timeout time.Duration) error {
 	f.closed = true
 	f.closeMu.Unlock()
 
-	f.cancel()
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
+	// Close the tailer first while fwd.Run's context is still active so gotail
+	// drains and flushes any buffered partial batch cleanly.
+	_ = f.tailer.Close()
 	select {
 	case <-f.done:
 	case <-time.After(timeout):
+		f.cancel()
+		<-f.done
 	}
-	_ = f.tailer.Close()
+	f.cancel()
 	return f.cursor.Close()
 }
 
@@ -233,7 +246,11 @@ func postJSONLines(ctx context.Context, client *http.Client, targetURL string, a
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 &&
+		resp.StatusCode != http.StatusUnauthorized &&
+		resp.StatusCode != http.StatusForbidden &&
+		resp.StatusCode != http.StatusRequestTimeout &&
+		resp.StatusCode != http.StatusTooManyRequests {
 		return fmt.Errorf("%w: HTTP %d", forward.ErrPermanent, resp.StatusCode)
 	}
 	return fmt.Errorf("victoria logs HTTP %d", resp.StatusCode)

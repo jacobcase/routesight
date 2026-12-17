@@ -71,12 +71,13 @@ func LoadOrInitSenderState(stateDir string) (*SenderState, bool, error) {
 		if jerr := json.Unmarshal(raw, &disk); jerr == nil {
 			if b, herr := hex.DecodeString(disk.InstanceSaltHex); herr == nil && len(b) == 32 {
 				copy(ss.salt[:], b)
-				nextFloor := disk.SeqFloor + seqFloorStride
-				ss.seqFloor.Store(nextFloor)
-				ss.seqCur.Store(nextFloor)
+				startSeq := disk.SeqFloor
+				nextFloor := startSeq + seqFloorStride
 				if err := ss.persistLocked(nextFloor); err != nil {
 					return nil, false, err
 				}
+				ss.seqCur.Store(startSeq)
+				ss.seqFloor.Store(nextFloor)
 				return ss, false, nil
 			}
 		}
@@ -88,11 +89,11 @@ func LoadOrInitSenderState(stateDir string) (*SenderState, bool, error) {
 	if _, err := rand.Read(ss.salt[:]); err != nil {
 		return nil, reset, err
 	}
-	ss.seqFloor.Store(seqFloorStride)
-	ss.seqCur.Store(seqFloorStride)
 	if err := ss.persistLocked(seqFloorStride); err != nil {
 		return nil, reset, err
 	}
+	ss.seqCur.Store(0)
+	ss.seqFloor.Store(seqFloorStride)
 	return ss, reset, nil
 }
 
@@ -100,15 +101,16 @@ func LoadOrInitSenderState(stateDir string) (*SenderState, bool, error) {
 func (s *SenderState) Salt() [32]byte { return s.salt }
 
 // NextSeq returns a strictly monotonic sequence number, periodically advancing
-// the persisted floor on disk.
+// the persisted floor on disk before advancing the in-memory floor.
 func (s *SenderState) NextSeq() uint64 {
 	v := s.seqCur.Add(1)
 	if v >= s.seqFloor.Load() {
 		s.mu.Lock()
 		if v >= s.seqFloor.Load() {
 			newFloor := v + seqFloorStride
-			s.seqFloor.Store(newFloor)
-			_ = s.persistLocked(newFloor)
+			if err := s.persistLocked(newFloor); err == nil {
+				s.seqFloor.Store(newFloor)
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -124,7 +126,11 @@ func (s *SenderState) persistLocked(floor uint64) error {
 	if err != nil {
 		return err
 	}
-	return platform.WriteFileAtomic(s.path, b, 0o600)
+	if err := platform.WriteFileAtomic(s.path, b, 0o600); err != nil {
+		return err
+	}
+	_, err = platform.HardenStateFile(s.path)
+	return err
 }
 
 // OWDTracker computes relative one-way delay (queueing delay above sliding min

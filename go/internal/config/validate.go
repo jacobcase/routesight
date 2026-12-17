@@ -3,9 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
-	"net/netip"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -117,11 +115,14 @@ func ValidateMeshWithOptions(mesh *MeshConfig, inv *Inventory, allowDanglingAgen
 			if err := ValidateIdentifier("advertised_endpoint", lname); err != nil {
 				return nil, err
 			}
-			if ep.Address == "" {
-				return nil, fmt.Errorf("agent %s advertised_endpoint %s missing address", agentID, lname)
+			ip, isIP, err := ValidateTargetAddress(ep.Address)
+			if err != nil {
+				return nil, fmt.Errorf("agent %s advertised_endpoint %s: %w", agentID, lname, err)
 			}
-			if strings.ContainsRune(ep.Address, '%') {
-				return nil, fmt.Errorf("agent %s advertised_endpoint %s contains zoned IPv6", agentID, lname)
+			if isIP {
+				if dec := egressEval.Explain(ip); !dec.Allowed {
+					return nil, fmt.Errorf("agent %s advertised_endpoint %s (%s) denied by egress policy: %s", agentID, lname, ep.Address, dec.Reason)
+				}
 			}
 		}
 	}
@@ -144,14 +145,17 @@ func ValidateMeshWithOptions(mesh *MeshConfig, inv *Inventory, allowDanglingAgen
 				return nil, fmt.Errorf("listener %s: invalid bind %q: %w", name, l.Bind, err)
 			}
 		}
-		if l.ReplayStateTotal > limits.MaxReplayStatesTotal {
-			return nil, fmt.Errorf("listener %s: replay_state_total %d exceeds limit %d", name, l.ReplayStateTotal, limits.MaxReplayStatesTotal)
+		if l.ReplayStateTotal < 0 || l.ReplayStateTotal > limits.MaxReplayStatesTotal {
+			return nil, fmt.Errorf("listener %s: replay_state_total %d out of range [0, %d]", name, l.ReplayStateTotal, limits.MaxReplayStatesTotal)
 		}
-		if l.ReplayStatePerSource > limits.MaxReplayStatesPerSrc {
-			return nil, fmt.Errorf("listener %s: replay_state_per_source %d exceeds limit %d", name, l.ReplayStatePerSource, limits.MaxReplayStatesPerSrc)
+		if l.ReplayStatePerSource < 0 || l.ReplayStatePerSource > limits.MaxReplayStatesPerSrc {
+			return nil, fmt.Errorf("listener %s: replay_state_per_source %d out of range [0, %d]", name, l.ReplayStatePerSource, limits.MaxReplayStatesPerSrc)
 		}
-		if l.MaxConns > limits.MaxListenerConns {
-			return nil, fmt.Errorf("listener %s: max_conns %d exceeds limit %d", name, l.MaxConns, limits.MaxListenerConns)
+		if l.MaxConns < 0 || l.MaxConns > limits.MaxListenerConns {
+			return nil, fmt.Errorf("listener %s: max_conns %d out of range [0, %d]", name, l.MaxConns, limits.MaxListenerConns)
+		}
+		if l.IdleTimeout.Duration < 0 {
+			return nil, fmt.Errorf("listener %s: idle_timeout must be non-negative", name)
 		}
 	}
 
@@ -197,10 +201,11 @@ func ValidateMeshWithOptions(mesh *MeshConfig, inv *Inventory, allowDanglingAgen
 				}
 			}
 			if t.Address != "" {
-				if strings.ContainsRune(t.Address, '%') {
-					return nil, fmt.Errorf("target_group %s target %s contains zoned IPv6", name, t.Name)
+				ip, isIP, err := ValidateTargetAddress(t.Address)
+				if err != nil {
+					return nil, fmt.Errorf("target_group %s target %s: %w", name, t.Name, err)
 				}
-				if ip, err := netip.ParseAddr(t.Address); err == nil {
+				if isIP {
 					if dec := egressEval.Explain(ip); !dec.Allowed {
 						return nil, fmt.Errorf("target_group %s target %s (%s) denied by egress policy: %s", name, t.Name, t.Address, dec.Reason)
 					}
@@ -231,6 +236,9 @@ func ValidateMeshWithOptions(mesh *MeshConfig, inv *Inventory, allowDanglingAgen
 		}
 		if tr.SourceProbe == tr.TargetProbe {
 			return nil, fmt.Errorf("trigger %s cannot target its own source_probe %q", name, tr.SourceProbe)
+		}
+		if tr.MaxPerHour < 0 {
+			return nil, fmt.Errorf("trigger %s max_per_hour must be non-negative", name)
 		}
 		if tr.Cooldown.Duration < time.Second {
 			return nil, fmt.Errorf("trigger %s cooldown must be >= 1s (got %s)", name, tr.Cooldown.Duration)
@@ -291,12 +299,18 @@ func ValidateMeshWithOptions(mesh *MeshConfig, inv *Inventory, allowDanglingAgen
 		}
 
 		for _, srcName := range ts.Sources {
-			if _, ok := inv.Agents[srcName]; !ok && allowDanglingAgents {
+			if _, ok := inv.Agents[srcName]; !ok {
+				if !allowDanglingAgents && len(inv.Agents) > 0 {
+					return nil, fmt.Errorf("test_set %s references unknown source agent %q", tsName, srcName)
+				}
 				addDangling(fmt.Sprintf("unknown_agent:%s (referenced by test_set.%s.sources)", srcName, tsName))
 			}
 		}
 		for _, tgtName := range ts.TargetAgents {
-			if _, ok := inv.Agents[tgtName]; !ok && allowDanglingAgents {
+			if _, ok := inv.Agents[tgtName]; !ok {
+				if !allowDanglingAgents && len(inv.Agents) > 0 {
+					return nil, fmt.Errorf("test_set %s references unknown target agent %q", tsName, tgtName)
+				}
 				addDangling(fmt.Sprintf("unknown_agent:%s (referenced by test_set.%s.target_agents)", tgtName, tsName))
 			}
 		}
@@ -426,9 +440,22 @@ func validateProbe(name string, p ProbeDef, listeners map[string]ListenerDef) er
 	if p.DSCP > 63 {
 		return fmt.Errorf("probe %s: dscp %d out of range 0..63", name, p.DSCP)
 	}
+	if p.Count < 0 {
+		return fmt.Errorf("probe %s: count must be non-negative", name)
+	}
 	if p.ListenerRef != "" {
-		if _, ok := listeners[p.ListenerRef]; !ok {
+		ldef, ok := listeners[p.ListenerRef]
+		if !ok {
 			return fmt.Errorf("probe %s: unknown listener_ref %q", name, p.ListenerRef)
+		}
+		if p.Type == ProbeUDPTwoWay && ldef.Protocol != "udp" {
+			return fmt.Errorf("probe %s (udp_twoway) cannot reference %s listener %q", name, ldef.Protocol, p.ListenerRef)
+		}
+		if p.Type == ProbeTCP && ldef.Protocol != "tcp" {
+			return fmt.Errorf("probe %s (tcp) cannot reference %s listener %q", name, ldef.Protocol, p.ListenerRef)
+		}
+		if p.Auth != "" && ldef.Auth != p.Auth {
+			return fmt.Errorf("probe %s auth %q mismatches listener %q auth %q", name, p.Auth, p.ListenerRef, ldef.Auth)
 		}
 	}
 	switch p.Type {
@@ -618,15 +645,24 @@ func estimateProbePPS(p ProbeDef) float64 {
 	if p.Interval.Duration <= 0 {
 		return 0
 	}
-	pkts := 1
-	if p.Count > 1 {
-		pkts = p.Count
+	cnt := p.Count
+	if cnt < 1 {
+		cnt = 1
 	}
-	if p.BurstSize > pkts {
-		pkts = p.BurstSize
+	burst := p.BurstSize
+	if burst < 1 {
+		burst = 1
 	}
-	if p.Type == ProbePath && p.MaxHops > 0 {
-		pkts = p.MaxHops
+	pkts := cnt * burst
+	switch p.Type {
+	case ProbePath:
+		hops := p.MaxHops
+		if hops <= 0 {
+			hops = 30
+		}
+		pkts = hops
+	case ProbePMTUD:
+		pkts = 10
 	}
 	return float64(pkts) / p.Interval.Seconds()
 }
