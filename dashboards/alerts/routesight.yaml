@@ -24,15 +24,6 @@ groups:
       - record: routesight:probe_rtt_p95:5m
         expr: |
           histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_rtt_seconds_bucket[5m])))
-      - record: routesight:probe_owd_forward_p95:5m
-        expr: |
-          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_owd_forward_seconds_bucket[5m])))
-      - record: routesight:probe_owd_reverse_p95:5m
-        expr: |
-          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_owd_reverse_seconds_bucket[5m])))
-      - record: routesight:probe_jitter_p95:5m
-        expr: |
-          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_jitter_seconds_bucket[5m])))
 
   - name: routesight.cp.consensus
     rules:

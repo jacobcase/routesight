@@ -1,12 +1,12 @@
 {
   "uid": "routesight-fault-localization",
   "title": "RouteSight — Fault Localization",
-  "description": "Isolate source-uplink (Rule 1), destination-downlink (Rule 2), peer-pair (Rule 3), asymmetric OWD/jitter (Rule 4), TCP breakdown, and hop-level path/PMTUD events (Rule 5).",
+  "description": "Isolate source-uplink (Rule 1), destination-downlink (Rule 2), peer-pair (Rule 3), per-direction reflection rates, ICMP/listener/DNS/egress errors, and hop-level path/PMTUD events (Rule 5).",
   "tags": ["routesight", "fault", "triage"],
   "timezone": "utc",
   "editable": true,
   "schemaVersion": 39,
-  "version": 3,
+  "version": 4,
   "refresh": "15s",
   "time": {"from": "now-1h", "to": "now"},
   "links": [
@@ -44,8 +44,8 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Rule 1: Source-Side Uplink Loss & Send Errors (by Agent)",
-      "description": "Mean loss across all outbound pairs per source agent plus local probe send errors (no_route, timeout). Spikes across all targets from one agent indicate a source uplink fault.",
+      "title": "Rule 1: Source-Side Uplink Loss & Failure Rate (by Agent)",
+      "description": "Mean loss across all outbound pairs per source agent plus non-ok probe sample rate. Spikes across all targets from one agent indicate a source uplink fault.",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 0, "y": 0, "w": 12, "h": 7},
       "fieldConfig": {
@@ -69,8 +69,8 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (agent, reason) (rate(routesight_probe_send_errors_total{agent=~\"$agent\", target=~\"$target\"}[5m]))",
-          "legendFormat": "send err {{agent}} ({{reason}})"
+          "expr": "sum by (agent, outcome) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\", outcome!=\"ok\"}[5m]))",
+          "legendFormat": "fail/s {{agent}} ({{outcome}})"
         }
       ]
     },
@@ -152,81 +152,16 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Rule 4: Probe 2 OWD Forward vs. Reverse & Jitter (p95)",
-      "description": "Directional queuing delay (forward vs reverse OWD) and IPDV jitter from Probe 2 UDP two-way measurements.",
+      "title": "Per-Direction Packet Rate (Sent vs. Listener Reflected vs. Replies)",
+      "description": "Compares sender probe attempts, target listener requests reflected, and sender OK replies to distinguish upstream vs. downstream loss without extra per-pair cardinality.",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 0, "y": 15, "w": 12, "h": 7},
-      "fieldConfig": {"defaults": {"unit": "s", "min": 0}},
-      "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "lastNotNull"]}, "tooltip": {"mode": "multi"}},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "routesight:probe_owd_forward_p95:5m{agent=~\"$agent\", target=~\"$target\"}",
-          "legendFormat": "OWD fwd {{agent}} -> {{target}}"
-        },
-        {
-          "refId": "B",
-          "expr": "routesight:probe_owd_reverse_p95:5m{agent=~\"$agent\", target=~\"$target\"}",
-          "legendFormat": "OWD rev {{agent}} -> {{target}}"
-        },
-        {
-          "refId": "C",
-          "expr": "routesight:probe_jitter_p95:5m{agent=~\"$agent\", target=~\"$target\"}",
-          "legendFormat": "jitter {{agent}} -> {{target}}"
-        }
-      ]
-    },
-    {
-      "id": 11,
-      "type": "timeseries",
-      "title": "Probe 3 TCP Connect, TLS Handshake & Retransmits",
-      "description": "TCP connect latency p95, TLS handshake latency p95, and socket retransmission rate for Probe 3.",
-      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 12, "y": 15, "w": 12, "h": 7},
-      "fieldConfig": {
-        "defaults": {"unit": "s", "min": 0},
-        "overrides": [
-          {
-            "matcher": {"id": "byFrameRefID", "options": "C"},
-            "properties": [
-              {"id": "unit", "value": "ops"},
-              {"id": "custom.axisPlacement", "value": "right"}
-            ]
-          }
-        ]
-      },
-      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le, agent, target) (rate(routesight_probe_tcp_connect_seconds_bucket{agent=~\"$agent\", target=~\"$target\"}[5m])))",
-          "legendFormat": "TCP connect p95 {{agent}} -> {{target}}"
-        },
-        {
-          "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le, agent, target) (rate(routesight_probe_tcp_tls_seconds_bucket{agent=~\"$agent\", target=~\"$target\"}[5m])))",
-          "legendFormat": "TLS p95 {{agent}} -> {{target}}"
-        },
-        {
-          "refId": "C",
-          "expr": "sum by (agent, target) (rate(routesight_probe_tcp_retransmits_total{agent=~\"$agent\", target=~\"$target\"}[5m]))",
-          "legendFormat": "retrans/s {{agent}} -> {{target}}"
-        }
-      ]
-    },
-    {
-      "id": 12,
-      "type": "timeseries",
-      "title": "Per-Direction Packet Rate (Sent vs. Listener Reflected vs. Replies)",
-      "description": "Compares sender packets sent, listener requests reflected, and sender replies received to distinguish upstream vs. downstream loss.",
-      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 0, "y": 22, "w": 12, "h": 7},
       "fieldConfig": {"defaults": {"unit": "pps", "min": 0}},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (agent) (rate(routesight_packets_sent_total{agent=~\"$agent\", target=~\"$target\"}[5m]))",
+          "expr": "sum by (agent) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\"}[5m]))",
           "legendFormat": "sent {{agent}}"
         },
         {
@@ -236,7 +171,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum by (agent) (rate(routesight_replies_received_total{agent=~\"$agent\", target=~\"$target\"}[5m]))",
+          "expr": "sum by (agent) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\", outcome=\"ok\"}[5m]))",
           "legendFormat": "replies {{agent}}"
         }
       ]
@@ -246,7 +181,7 @@
       "type": "timeseries",
       "title": "Probe Failures by Error Reason",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 12, "y": 22, "w": 12, "h": 7},
+      "gridPos": {"x": 12, "y": 15, "w": 12, "h": 7},
       "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"]}, "tooltip": {"mode": "multi"}},
       "targets": [
@@ -262,7 +197,7 @@
       "type": "timeseries",
       "title": "ICMP Redirects & Queue Drops",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 0, "y": 29, "w": 8, "h": 7},
+      "gridPos": {"x": 0, "y": 22, "w": 8, "h": 7},
       "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
       "targets": [
@@ -275,7 +210,7 @@
       "type": "timeseries",
       "title": "Listener Wire-HMAC Auth Failures & Replay Drops",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 8, "y": 29, "w": 8, "h": 7},
+      "gridPos": {"x": 8, "y": 22, "w": 8, "h": 7},
       "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
       "targets": [
@@ -288,7 +223,7 @@
       "type": "timeseries",
       "title": "DNS Unresolved & Egress Policy Denials",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 16, "y": 29, "w": 8, "h": 7},
+      "gridPos": {"x": 16, "y": 22, "w": 8, "h": 7},
       "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
       "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
       "targets": [
@@ -301,7 +236,7 @@
       "type": "logs",
       "title": "Recent Path Trace & PMTUD Events (VictoriaLogs)",
       "datasource": {"type": "victoriametrics-logs-datasource", "uid": "routesight-vl"},
-      "gridPos": {"x": 0, "y": 36, "w": 24, "h": 9},
+      "gridPos": {"x": 0, "y": 29, "w": 24, "h": 9},
       "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
       "targets": [
         {

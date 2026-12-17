@@ -85,8 +85,8 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 3. Note: agents in planned restart grace (`routesight:restart_grace`) are masked automatically for 15 m after announced stop and 5 m after startup.
 
 ### <a id="probe-latency-degraded"></a>Probe Latency Degraded (`RouteSightProbeLatencyDegraded`)
-1. Open the **Fault Localization** dashboard (`Rule 4: Probe 2 OWD Forward vs. Reverse & Jitter` and `Probe 3 TCP Connect, TLS Handshake & Retransmits`) to distinguish asymmetric queuing delay, TCP handshake/retransmit stalls, and path changes.
-2. Inspect `probe:pmtud_sweep` and `probe:owd_rebase` events in VictoriaLogs (`http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22probe%3Apmtud_sweep%22%2C%20%22probe%3Aowd_rebase%22)`).
+1. Open the **Fault Localization** dashboard (`Top Slowest Pairs (RTT p95)` and `Rule 1`/`Rule 2` aggregations) to distinguish localized pair congestion from host uplink/downlink issues.
+2. Inspect `probe:pmtud_sweep`, `probe:path_trace`, and `probe:owd_rebase` events in VictoriaLogs (`http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22probe%3Apmtud_sweep%22%2C%20%22probe%3Apath_trace%22%2C%20%22probe%3Aowd_rebase%22)`).
 
 ### <a id="trigger-budget-exhausted"></a>Trigger Budget Exhausted (`RouteSightTriggerBudgetExhausted`)
 1. Cross-probe diagnostic trigger hit `max_per_hour` during persistent degradation; inspect the underlying source probe degradation and consider adjusting cooldown/budget.
