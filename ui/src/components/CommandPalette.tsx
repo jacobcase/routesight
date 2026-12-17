@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
   ArrowRight,
   Command,
@@ -14,7 +14,7 @@ import {
   Shield,
   Zap,
 } from 'lucide-react'
-import type { AgentsResponse, StoreInspectionResponse } from '../api/types'
+import { api } from '../api/client'
 
 interface PaletteItem {
   id: string
@@ -52,10 +52,22 @@ export function CommandPalette({
   onClose: () => void
 }) {
   const navigate = useNavigate()
-  const qc = useQueryClient()
   const inputRef = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+
+  const agentsQuery = useQuery({
+    queryKey: ['agents'],
+    queryFn: api.getAgents,
+    enabled: open,
+    staleTime: 10_000,
+  })
+  const storeQuery = useQuery({
+    queryKey: ['store'],
+    queryFn: api.getStore,
+    enabled: open,
+    staleTime: 10_000,
+  })
 
   useEffect(() => {
     if (open) {
@@ -68,8 +80,7 @@ export function CommandPalette({
   const allItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [...STATIC_ITEMS]
 
-    const store = qc.getQueryData<StoreInspectionResponse>(['store'])
-    for (const b of store?.buckets ?? []) {
+    for (const b of storeQuery.data?.buckets ?? []) {
       items.push({
         id: `bucket-${b.name}`,
         group: 'bbolt Buckets',
@@ -80,8 +91,7 @@ export function CommandPalette({
       })
     }
 
-    const agents = qc.getQueryData<AgentsResponse>(['agents'])
-    for (const a of agents?.agents ?? []) {
+    for (const a of agentsQuery.data?.agents ?? []) {
       items.push({
         id: `agent-${a.agent_id}`,
         group: 'Fleet Agents',
@@ -93,7 +103,7 @@ export function CommandPalette({
     }
 
     return items
-  }, [qc, open])
+  }, [agentsQuery.data, storeQuery.data])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()

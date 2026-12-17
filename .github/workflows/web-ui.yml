@@ -56,3 +56,9 @@ jobs:
           go test -race -count=1 ./internal/bff/... ./internal/cli/... ./internal/tlsutil/...
           go build -o bin/routesight-ui ./cmd/routesight-ui
           go vet ./internal/bff/... ./cmd/routesight-ui/... ./internal/cli/...
+
+      - name: Run Playwright headless E2E smoke tests against routesight-ui --demo
+        working-directory: ui
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
