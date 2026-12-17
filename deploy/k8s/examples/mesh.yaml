@@ -1,0 +1,67 @@
+kind: MeshConfig
+schema_version: 1
+egress_policy:
+  # Allow RFC 1918 node/cluster IPs (RouteSight denies private IPs by default).
+  egress_denylist_exclude:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+  allow:
+    - "@all"
+listeners:
+  # High ports avoid colliding with host services when running with hostNetwork: true.
+  udp_hmac:
+    protocol: udp
+    bind: "0.0.0.0"
+    port: 19400
+    auth: hmac
+    agent_selector:
+      role: k8s-node
+  tcp_hmac:
+    protocol: tcp
+    bind: "0.0.0.0"
+    port: 19401
+    auth: hmac
+    agent_selector:
+      role: k8s-node
+probes:
+  p1_icmp:
+    type: icmp
+    interval: 1s
+    timeout: 500ms
+  p2_udp:
+    type: udp_twoway
+    interval: 1s
+    timeout: 500ms
+    auth: hmac
+    listener_ref: udp_hmac
+  p3_tcp:
+    type: tcp
+    interval: 1s
+    timeout: 500ms
+    app_ping: true
+    auth: hmac
+    listener_ref: tcp_hmac
+  p6_path:
+    type: path
+    interval: 30s
+    timeout: 2s
+    max_hops: 16
+  p7_pmtud:
+    type: pmtud
+    interval: 60s
+    timeout: 2s
+    min_mtu: 1280
+    max_mtu: 1500
+test_sets:
+  k8s_full_mesh:
+    source_selector:
+      role: k8s-node
+    target_selector:
+      role: k8s-node
+    probes:
+      - p1_icmp
+      - p2_udp
+      - p3_tcp
+      - p6_path
+      - p7_pmtud

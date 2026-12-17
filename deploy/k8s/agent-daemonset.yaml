@@ -1,0 +1,194 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: routesight-agent
+  namespace: routesight
+  labels:
+    app.kubernetes.io/name: routesight-agent
+    app.kubernetes.io/part-of: routesight
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: routesight-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: routesight-agent
+        app.kubernetes.io/part-of: routesight
+    spec:
+      automountServiceAccountToken: false
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      securityContext:
+        fsGroup: 65533
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: render-config
+          image: ghcr.io/jacobcase/routesight:v0.1.0-alpha.1
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              CERT="/etc/routesight-agent/certs/${NODE_NAME}.crt"
+              KEY="/etc/routesight-agent/certs/${NODE_NAME}.key"
+              CA="/etc/routesight-agent/certs/ca.crt"
+              if [ ! -r "$CERT" ] || [ ! -r "$KEY" ] || [ ! -r "$CA" ]; then
+                echo "ERROR: missing per-node mTLS cert/key for node '${NODE_NAME}' in secret routesight-agent-certs (expected ${NODE_NAME}.crt, ${NODE_NAME}.key, ca.crt)" >&2
+                exit 1
+              fi
+              cat > /run/routesight-agent/agent.yaml <<EOF
+              kind: AgentConfig
+              schema_version: 1
+              agent_id: ${NODE_NAME}
+              cp_endpoints:
+                - "${CP_ENDPOINT}"
+              server_name: "${CP_SERVER_NAME}"
+              state_dir: /var/lib/routesight-agent
+              runtime_dir: /run/routesight-agent
+              admin_socket: /run/routesight-agent/admin.sock
+              cert_path: ${CERT}
+              key_path: ${KEY}
+              trust_bundle_path: ${CA}
+              event_log:
+                path: /var/lib/routesight-agent/events.jsonl
+              EOF
+              if [ -n "${METRICS_PUSH_ENDPOINT:-}" ]; then
+                cat >> /run/routesight-agent/agent.yaml <<EOF
+              metrics_push:
+                endpoint: "${METRICS_PUSH_ENDPOINT}"
+                flush_interval: 10s
+              EOF
+              fi
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: CP_ENDPOINT
+              value: "routesight-cp-0.routesight-cp.routesight.svc.cluster.local:9443"
+            - name: CP_SERVER_NAME
+              value: "cp.routesight.local"
+            # Optional: set to push metrics to VictoriaMetrics or Prometheus remote-write
+            - name: METRICS_PUSH_ENDPOINT
+              value: ""
+          securityContext:
+            runAsUser: 65533
+            runAsGroup: 65533
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: certs
+              mountPath: /etc/routesight-agent/certs
+              readOnly: true
+            - name: runtime
+              mountPath: /run/routesight-agent
+      containers:
+        - name: agent
+          image: ghcr.io/jacobcase/routesight:v0.1.0-alpha.1
+          imagePullPolicy: IfNotPresent
+          # Kubernetes does not raise Linux ambient capabilities for non-root containers.
+          # Start as root with NET_RAW + NET_BIND_SERVICE plus transient SETUID/SETGID/SETPCAP
+          # so setpriv can immediately drop to UID/GID 65533 and strip SETUID/SETGID/SETPCAP
+          # from every set (CapInh/Prm/Eff/Bnd/Amb=0x2400, NoNewPrivs=1) before exec'ing routesight.
+          command:
+            - /usr/bin/setpriv
+            - --reuid=65533
+            - --regid=65533
+            - --clear-groups
+            - --inh-caps=-all,+net_raw,+net_bind_service
+            - --ambient-caps=-all,+net_raw,+net_bind_service
+            - --bounding-set=-all,+net_raw,+net_bind_service
+            - --no-new-privs
+            - /usr/local/bin/routesight
+            - agent
+            - --config
+            - /run/routesight-agent/agent.yaml
+          securityContext:
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["NET_RAW", "NET_BIND_SERVICE", "SETUID", "SETGID", "SETPCAP"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          startupProbe:
+            exec:
+              command:
+                - /usr/bin/setpriv
+                - --reuid=65533
+                - --regid=65533
+                - --clear-groups
+                - --no-new-privs
+                - /usr/local/bin/routesight
+                - agent
+                - status
+                - --agent-socket
+                - /run/routesight-agent/admin.sock
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 20
+          livenessProbe:
+            exec:
+              command:
+                - /usr/bin/setpriv
+                - --reuid=65533
+                - --regid=65533
+                - --clear-groups
+                - --no-new-privs
+                - /usr/local/bin/routesight
+                - agent
+                - status
+                - --agent-socket
+                - /run/routesight-agent/admin.sock
+            periodSeconds: 15
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command:
+                - /usr/bin/setpriv
+                - --reuid=65533
+                - --regid=65533
+                - --clear-groups
+                - --no-new-privs
+                - /usr/local/bin/routesight
+                - agent
+                - status
+                - --agent-socket
+                - /run/routesight-agent/admin.sock
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: certs
+              mountPath: /etc/routesight-agent/certs
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/routesight-agent
+            - name: runtime
+              mountPath: /run/routesight-agent
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: certs
+          secret:
+            secretName: routesight-agent-certs
+            defaultMode: 0440
+        - name: state
+          emptyDir: {}
+        - name: runtime
+          emptyDir:
+            medium: Memory
+        - name: tmp
+          emptyDir:
+            medium: Memory

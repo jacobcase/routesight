@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: routesight
+  labels:
+    app.kubernetes.io/part-of: routesight
+    # Control plane pods comply with 'restricted'; Agent DaemonSet needs 'privileged'
+    # for hostNetwork + CAP_NET_RAW/CAP_NET_BIND_SERVICE (dropped via setpriv to UID 65533).
+    pod-security.kubernetes.io/enforce: privileged

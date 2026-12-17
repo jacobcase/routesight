@@ -1,0 +1,107 @@
+# Optional cert-manager example for clusters that already run cert-manager.
+#
+# Creates a dedicated self-signed RouteSight CA plus the Control Plane server
+# certificate (routesight-cp-tls) and short-lived Admin CLI certificate
+# (routesight-admin-tls).
+#
+# For dynamic / autoscaling node fleets, pair this Issuer with the
+# cert-manager CSI driver (csi.cert-manager.io) on the Agent DaemonSet so each
+# node pod automatically receives a unique leaf cert matching
+# `dns:*.agents.routesight.local` without updating a shared Secret.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: routesight-bootstrap-selfsigned
+  namespace: routesight
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: routesight-ca
+  namespace: routesight
+spec:
+  isCA: true
+  commonName: routesight-ca
+  secretName: routesight-ca-secret
+  duration: 87600h # 10y
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: routesight-bootstrap-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: routesight-ca
+  namespace: routesight
+spec:
+  ca:
+    secretName: routesight-ca-secret
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: routesight-cp-tls
+  namespace: routesight
+spec:
+  secretName: routesight-cp-tls
+  duration: 720h # 30d
+  renewBefore: 240h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+    - server auth
+    - client auth
+  dnsNames:
+    - cp.routesight.local
+    - routesight-cp
+    - routesight-cp.routesight.svc.cluster.local
+    - routesight-cp-0.routesight-cp.routesight.svc.cluster.local
+  issuerRef:
+    name: routesight-ca
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: routesight-admin-tls
+  namespace: routesight
+spec:
+  secretName: routesight-admin-tls
+  # Must be <= host-policy.yaml writer_cert_max_lifetime (48h in cp-config.yaml; 24h default).
+  duration: 24h
+  renewBefore: 6h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+    - client auth
+  dnsNames:
+    - admin.routesight.local
+  issuerRef:
+    name: routesight-ca
+    kind: Issuer
+# ---
+# Agent DaemonSet CSI volume snippet (if csi.cert-manager.io is installed):
+# Replace the `certs` secret volume in agent-daemonset.yaml with:
+#
+#   - name: certs
+#     csi:
+#       driver: csi.cert-manager.io
+#       readOnly: true
+#       volumeAttributes:
+#         csi.cert-manager.io/issuer-name: routesight-ca
+#         csi.cert-manager.io/issuer-kind: Issuer
+#         csi.cert-manager.io/dns-names: "${NODE_NAME}.agents.routesight.local"
+#         csi.cert-manager.io/key-algorithm: ECDSA
+#         csi.cert-manager.io/key-size: "256"
+#         csi.cert-manager.io/duration: 168h
+#         csi.cert-manager.io/fs-group: "65533"
+#         csi.cert-manager.io/certificate-file: tls.crt
+#         csi.cert-manager.io/privatekey-file: tls.key
+#         csi.cert-manager.io/ca-file: ca.crt

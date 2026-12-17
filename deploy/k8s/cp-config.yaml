@@ -1,0 +1,55 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: routesight-cp-config
+  namespace: routesight
+data:
+  cp.yaml: |
+    kind: CPConfig
+    schema_version: 1
+    node_id: routesight-cp-0
+    state_dir: /var/lib/routesight-cp
+    runtime_dir: /run/routesight-cp
+    master_key_path: /etc/routesight-cp/master-key/master.key
+    host_policy_path: /etc/routesight-cp/config/host-policy.yaml
+    cert_path: /etc/routesight-cp/tls/tls.crt
+    key_path: /etc/routesight-cp/tls/tls.key
+    trust_bundle_path: /etc/routesight-cp/tls/ca.crt
+    bootstrap_single_node: true
+    # Optional: push CP metrics to VictoriaMetrics or Prometheus (--web.enable-remote-write-receiver)
+    # metrics_push:
+    #   endpoint: https://victoriametrics.monitoring.svc.cluster.local:8428/api/v1/write
+    #   flush_interval: 10s
+    # Optional: forward CP audit logs to VictoriaLogs
+    # audit_log:
+    #   dir: /var/lib/routesight-cp/audit
+    #   forward_endpoint: https://victorialogs.monitoring.svc.cluster.local:9428/insert/jsonline
+    api_listeners:
+      - name: public-mtls
+        network: tcp
+        address: "0.0.0.0:9443"
+        auth_mode: mtls
+        allowed_services:
+          - routesight.v1.ControlPlane
+          - routesight.v1.PSKService
+      - name: host-admin-unix
+        network: unix
+        address: /run/routesight-cp/admin.sock
+        auth_mode: local_uid
+        socket_mode: "0600"
+        allowed_services:
+          - routesight.v1.HostAdmin
+          - routesight.v1.ControlPlane
+          - routesight.v1.PSKService
+
+  host-policy.yaml: |
+    kind: HostPolicy
+    schema_version: 1
+    serial: 1
+    host_admin_uids: [0, 65532]
+    writer_cert_max_lifetime: 48h
+    principals:
+      admins:
+        - "dns:admin.routesight.local"
+      agents:
+        - "dns:*.agents.routesight.local"

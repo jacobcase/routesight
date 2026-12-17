@@ -25,6 +25,7 @@ Use `--network=host` for accurate physical NIC latency/PMTUD/DSCP measurement, a
 ```bash
 docker run --rm --read-only --network=host \
   --cap-drop=ALL --cap-add=NET_RAW --cap-add=NET_BIND_SERVICE \
+  --cap-add=SETUID --cap-add=SETGID --cap-add=SETPCAP \
   --ulimit nofile=65536:65536 --pids-limit=512 \
   --tmpfs /run/routesight-agent:mode=0700,uid=65533,gid=65533 \
   -v /etc/routesight-agent:/etc/routesight-agent:ro \
@@ -32,8 +33,9 @@ docker run --rm --read-only --network=host \
   --entrypoint /usr/bin/setpriv \
   routesight:local \
   --reuid=65533 --regid=65533 --clear-groups \
-  --inh-caps=+net_raw,+net_bind_service \
-  --ambient-caps=+net_raw,+net_bind_service \
+  --inh-caps=-all,+net_raw,+net_bind_service \
+  --ambient-caps=-all,+net_raw,+net_bind_service \
+  --bounding-set=-all,+net_raw,+net_bind_service \
   --no-new-privs \
   /usr/local/bin/routesight agent --config /etc/routesight-agent/agent.yaml
 ```

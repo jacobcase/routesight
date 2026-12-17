@@ -125,7 +125,7 @@ For full Day-0 cluster bootstrap, PKI setup, systemd deployment, and Kubernetes 
 - [`go/`](./go/) — Go service (`cmd/routesight`, `internal/` packages, pinned build tools in `tools.mod`, and `Makefile`)
 - [`proto/`](./proto/) — Protobuf / gRPC service and config definitions (`buf` linted)
 - [`dashboards/`](./dashboards/) — Provisioned Grafana dashboards (`*.json`), `vmalert` recording/alert rules (`alerts/routesight.yaml`), and `CATALOG.md`
-- [`deploy/`](./deploy/) — Hardened `systemd/` units, distroless-style multi-stage `docker/Dockerfile`, local `compose/` monitoring & smoke stacks, and reference `monitoring/alertmanager.yml`
+- [`deploy/`](./deploy/) — Hardened `systemd/` units, Kubernetes `k8s/` Kustomize manifests + `kind` smoke test, multi-stage `docker/Dockerfile`, local `compose/` monitoring & smoke stacks, and reference `monitoring/alertmanager.yml`
 - [`docs/`](./docs/) — Operator guides, runbook, design & security specs, decision log, and verification checks
 - [`ui/`](./ui/) — Reserved placeholder for a future web UI (v1 ships CLI + Grafana dashboards only)
 
