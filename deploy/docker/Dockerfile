@@ -1,22 +1,26 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
+ARG VERSION=dev
+ARG REVISION=unknown
 WORKDIR /src
 COPY go/go.mod go/go.sum ./go/
 RUN cd go && go mod download
 COPY go ./go
-RUN cd go && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/routesight ./cmd/routesight
+RUN cd go && CGO_ENABLED=0 GOOS=linux go build -trimpath \
+    -ldflags="-s -w -X github.com/jacobcase/routesight/go/internal/cp.VersionString=${VERSION} -X github.com/jacobcase/routesight/go/internal/cp.GitCommit=${REVISION} -X github.com/jacobcase/routesight/go/internal/agent.VersionString=${VERSION} -X github.com/jacobcase/routesight/go/internal/agent.GitCommit=${REVISION}" \
+    -o /out/routesight ./cmd/routesight
 
 FROM alpine:3.21
-RUN apk add --no-cache ca-certificates util-linux-misc \
-    && addgroup -g 65532 -S routesight-cp \
-    && adduser -u 65532 -S -G routesight-cp -H -s /sbin/nologin routesight-cp \
-    && addgroup -g 65533 -S routesight-agent \
-    && adduser -u 65533 -S -G routesight-agent -H -s /sbin/nologin routesight-agent \
+RUN apk add --no-cache ca-certificates setpriv \
+    && (getent group 65532 >/dev/null || addgroup -g 65532 -S routesight-cp) \
+    && adduser -u 65532 -S -G "$(getent group 65532 | cut -d: -f1)" -H -s /sbin/nologin routesight-cp \
+    && (getent group 65533 >/dev/null || addgroup -g 65533 -S routesight-agent) \
+    && adduser -u 65533 -S -G "$(getent group 65533 | cut -d: -f1)" -H -s /sbin/nologin routesight-agent \
     && mkdir -p /etc/routesight-cp /var/lib/routesight-cp /run/routesight-cp \
                 /etc/routesight-agent /var/lib/routesight-agent /run/routesight-agent \
-    && chown routesight-cp:routesight-cp /etc/routesight-cp /var/lib/routesight-cp /run/routesight-cp \
-    && chown routesight-agent:routesight-agent /etc/routesight-agent /var/lib/routesight-agent /run/routesight-agent \
+    && chown 65532:65532 /etc/routesight-cp /var/lib/routesight-cp /run/routesight-cp \
+    && chown 65533:65533 /etc/routesight-agent /var/lib/routesight-agent /run/routesight-agent \
     && chmod 0700 /etc/routesight-cp /var/lib/routesight-cp /run/routesight-cp \
                   /etc/routesight-agent /var/lib/routesight-agent /run/routesight-agent
 

@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+env:
+  GOFLAGS: -mod=readonly
+  GOTOOLCHAIN: local
+  GOSUMDB: sum.golang.org
+  GOPROXY: https://proxy.golang.org,direct
+
+jobs:
+  binaries:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: '1.27'
+          cache-dependency-path: |
+            go/go.sum
+            go/tools.sum
+
+      - name: Verify modules & run release gates
+        working-directory: go
+        run: |
+          go mod verify
+          make test-zero-alloc
+          go test -race -count=1 ./...
+
+      - name: Build static release binaries
+        working-directory: go
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          REVISION="$(git rev-parse --short HEAD)"
+          mkdir -p ../dist
+          LDFLAGS="-s -w -X github.com/jacobcase/routesight/go/internal/cp.VersionString=${VERSION} -X github.com/jacobcase/routesight/go/internal/cp.GitCommit=${REVISION} -X github.com/jacobcase/routesight/go/internal/agent.VersionString=${VERSION} -X github.com/jacobcase/routesight/go/internal/agent.GitCommit=${REVISION}"
+          for target in linux/amd64 linux/arm64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            out="../dist/routesight_${VERSION}_${GOOS}_${GOARCH}"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags "$LDFLAGS" -o "$out" ./cmd/routesight
+          done
+          (cd ../dist && sha256sum routesight_* > SHA256SUMS)
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@3454372f4339914104c8f43640e8b7be5d694695 # v3.8.2
+
+      - name: Sign checksums with keyless OIDC
+        working-directory: dist
+        run: |
+          cosign sign-blob --yes \
+            --output-signature SHA256SUMS.sig \
+            --output-certificate SHA256SUMS.pem \
+            SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
+        with:
+          subject-path: 'dist/routesight_*'
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa1b2ef237fc2 # v2.2.1
+        with:
+          generate_release_notes: true
+          files: |
+            dist/routesight_*
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+            dist/SHA256SUMS.pem
+
+  container:
+    runs-on: ubuntu-24.04
+    needs: binaries
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: docker/setup-qemu-action@29109295f81e9208d7d86ff0a6c12d2833863392 # v3.6.0
+      - uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
+
+      - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch container image
+        id: push
+        uses: docker/build-push-action@14487ce63c7a62a4a324b0bfb37086795e31c6c1 # v6.16.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          sbom: true
+          provenance: mode=max
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/routesight:${{ github.ref_name }}
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@3454372f4339914104c8f43640e8b7be5d694695 # v3.8.2
+
+      - name: Sign container image digest
+        run: |
+          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/routesight@${{ steps.push.outputs.digest }}"

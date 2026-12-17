@@ -67,6 +67,7 @@ services:
       - "--datasource.url=http://victoriametrics:8428"
       - "--remoteWrite.url=http://victoriametrics:8428"
       - "--remoteRead.url=http://victoriametrics:8428"
+      - "--notifier.blackhole=true"
       - "--evaluationInterval=15s"
       - "--httpListenAddr=:8880"
     depends_on:
