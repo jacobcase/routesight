@@ -1977,3 +1977,90 @@ routesight counts none. macOS has no equivalent counter: a macOS host falls
 back to the OS's default SYN handling, and a SYN flood against one of its
 listeners does not show in metrics. This
 is one more reason to keep macOS listeners on trusted network segments.
+
+## CLI login and credential helpers (`cert_command`)
+
+Control-plane writer roles (`admin`, `inventory`) enforce `writer_cert_max_lifetime` (24 hours by default), so operators should mint short-lived mTLS client certificates from their corporate IdP + CA (`step-ca`, HashiCorp Vault PKI, Teleport, or an internal wrapper) rather than carrying long-lived static private keys.
+
+Configure `cert_command` on a profile in `~/.config/routesight/cli.yaml` (mode `0600`; the CLI refuses to execute `cert_command` if `cli.yaml` is writable by group or others):
+
+```yaml
+# ~/.config/routesight/cli.yaml (chmod 0600)
+kind: CLIConfig
+schema_version: 1
+default_profile: prod
+profiles:
+  prod:
+    cp_endpoints:
+      - cp1.corp.example:7443
+      - cp2.corp.example:7443
+      - cp3.corp.example:7443
+    cert_path: ~/.config/routesight/certs/prod.crt
+    key_path: ~/.config/routesight/certs/prod.key
+    trust_bundle_path: ~/.config/routesight/certs/cp-ca.pem
+    cert_refresh_margin: 10m
+    cert_command_timeout: 120s
+    # Direct argv slice — executed with no shell (/bin/sh -c is never invoked).
+    cert_command:
+      - step
+      - ca
+      - certificate
+      - alice@corp.example
+      - ~/.config/routesight/certs/prod.crt
+      - ~/.config/routesight/certs/prod.key
+      - --provisioner=corp-oidc
+      - --not-after=8h
+      - --force
+```
+
+**HashiCorp Vault PKI example:** wrap `vault login -method=oidc` + `vault write -format=json pki_int/issue/routesight-admin ...` in a small executable script (mode `0700`) and reference it directly in `cert_command: ["/usr/local/bin/rs-vault-cert", "prod"]`.
+
+**Day-to-day usage:**
+- **Automatic refresh:** Running any TCP mTLS command (`routesight inspect status`, `routesight apply -f mesh.yaml`) checks `cert_path` and `key_path`. If the cert is missing, invalid, expired, or within `cert_refresh_margin` of `NotAfter`, the CLI automatically runs `cert_command`, verifies the new key's permissions (`mode & 0o007 == 0`) and validity, and then dials the CP.
+- **Explicit login:** Run `routesight login` (or `routesight login --force` to rotate before expiry) to refresh credentials ahead of time. Helper output is always routed to stderr so `--json` stdout pipelines stay intact.
+
+## Web UI (`routesight-ui`)
+
+`routesight-ui` is a separate Backend-for-Frontend binary (`go/cmd/routesight-ui`) that embeds the React SPA and speaks to the Control Plane over mTLS (or the local admin socket in local dev). The core `routesight` binary never embeds JavaScript assets or binds an HTTP listener.
+
+### Choosing an authentication mode
+
+`routesight-ui` enforces four closed browser authentication modes (`--auth-mode`):
+
+| Mode | Best for | Key flags |
+|---|---|---|
+| `loopback` | Local dev / `--demo` | `--listen 127.0.0.1:8080 --allow-insecure-loopback` (refuses non-loopback binds) |
+| `token` | Homelabs & small teams | `--admin-token` / `--viewer-token` (or `ROUTESIGHT_UI_ADMIN_TOKEN`), `--cookie-secret` |
+| `forward_auth` | OAuth2-Proxy, Authelia, Cloudflare Access, Google IAP | `--trusted-proxy-cidrs` (required), plus `--forward-auth-jwks-url`, `--forward-auth-jwt-header`, `--forward-auth-jwt-issuer`, `--forward-auth-jwt-audience` for cryptographic proxy JWT verification |
+| `oidc` | Enterprise SSO (Okta, Entra ID, Google Workspace, Keycloak, Dex, Authentik) | `--oidc-issuer-url`, `--oidc-client-id`, `--oidc-client-secret`, `--oidc-redirect-url`, `--oidc-ca` (for private IdPs), `--cookie-secret` |
+
+### OIDC example (native TLS 1.3 + group RBAC + audit log)
+
+```sh
+routesight-ui \
+  --listen 0.0.0.0:8443 \
+  --tls-cert /etc/routesight-ui/tls.crt \
+  --tls-key /etc/routesight-ui/tls.key \
+  --endpoint cp1.corp.example:7443,cp2.corp.example:7443,cp3.corp.example:7443 \
+  --cert /etc/routesight-ui/cp-client.crt \
+  --key /etc/routesight-ui/cp-client.key \
+  --trust-bundle /etc/routesight-ui/cp-ca.pem \
+  --auth-mode oidc \
+  --oidc-issuer-url https://idp.corp.example/dex \
+  --oidc-client-id routesight-ui \
+  --oidc-client-secret "$ROUTESIGHT_UI_OIDC_CLIENT_SECRET" \
+  --oidc-redirect-url https://routesight.corp.example/api/v1/session/oidc/callback \
+  --admin-groups netops-admins \
+  --viewer-groups sre-viewers \
+  --cookie-secret "$ROUTESIGHT_UI_COOKIE_SECRET" \
+  --audit-log /var/log/routesight-ui/audit.jsonl
+```
+
+### RBAC and CP defense-in-depth
+
+- **Default-deny mapping:** In `oidc` and `forward_auth`, users must match `--admin-groups`, `--admin-emails`, `--viewer-groups`, or `--viewer-emails`; unmatched users receive `403`. Email allowlists in `oidc` and JWKS-verified `forward_auth` require `email_verified: true` on the verified claims. Pass `--allow-authenticated-viewers` only if every authenticated user in your IdP should receive read-only viewer access.
+- **Read-only UI defense-in-depth:** For read-only dashboards, pass `--read-only` AND issue `routesight-ui` an mTLS client certificate matching `host_policy.principals.operators` (the CP's read-only `operator` role) rather than `principals.admins`. The CP then rejects any mutating RPC (`PermissionDenied`) even if the UI container is compromised, and `operator` certs are not subject to `writer_cert_max_lifetime`.
+- **Short-lived writer certs:** For read-write UIs using an `admin` CP cert (`<= 24h` lifetime), rotate `--cert`/`--key` in place via `cert-manager` CSI, SPIRE, or a systemd timer; `routesight-ui` reloads its CP mTLS cert and trust bundle automatically every 30 seconds across all configured CP peers.
+- **Audit correlation:** Every BFF login, denial, and write emits a structured JSONL event to `--audit-log` containing the human actor (`email`/username), role, source IP, and the CP's `cp_mutation_seq` + `audit_request_hash` for 1:1 correlation with the CP's tamper-resistant `audit.jsonl`.
+
+See `deploy/k8s/ui/`, `deploy/systemd/routesight-ui.service`, `deploy/docker/Dockerfile.ui`, and `deploy/compose/auth-lab.sh` for ready-to-run deployment manifests and a local Dex OIDC + CLI login lab.

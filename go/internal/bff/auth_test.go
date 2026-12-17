@@ -11,18 +11,31 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
+	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jacobcase/routesight/go/internal/bff"
 	"github.com/jacobcase/routesight/go/internal/cli/client"
+	"github.com/jacobcase/routesight/go/internal/config"
+	"github.com/jacobcase/routesight/go/internal/cp"
+	rscrypto "github.com/jacobcase/routesight/go/internal/crypto"
+	v1 "github.com/jacobcase/routesight/go/internal/proto/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func b64url(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -528,5 +541,218 @@ func TestOIDCAuthorizationCodePKCEFlow(t *testing.T) {
 	h.ServeHTTP(cbRec3, cb3)
 	if cbRec3.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for multi-audience OIDC ID token missing azp, got %d: %s", cbRec3.Code, cbRec3.Body.String())
+	}
+}
+
+func TestReadOnlyOperatorCertDefenseInDepth(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dir := t.TempDir()
+	runDir, err := os.MkdirTemp("/tmp", "rsro-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(runDir) }()
+
+	// Mint local test CA, CP server cert, and read-only operator client cert.
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "routesight-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(48 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caPath := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(caPath, caPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mintCert := func(name string, serial int64, isServer bool, uriSAN string, lifetime time.Duration) (certPath, keyPath string) {
+		t.Helper()
+		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: name},
+			NotBefore:    time.Now().Add(-time.Minute),
+			NotAfter:     time.Now().Add(lifetime),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+		}
+		if isServer {
+			tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+			tmpl.IPAddresses = []net.IP{net.ParseIP("127.0.0.1")}
+			tmpl.DNSNames = []string{"localhost"}
+		} else {
+			tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
+			u, err := url.Parse(uriSAN)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmpl.URIs = []*url.URL{u}
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &k.PublicKey, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kDER, err := x509.MarshalECPrivateKey(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certPath = filepath.Join(dir, name+".crt")
+		keyPath = filepath.Join(dir, name+".key")
+		if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kDER}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return certPath, keyPath
+	}
+
+	srvCert, srvKey := mintCert("cp-server", 10, true, "", 24*time.Hour)
+	// Operator cert is read-only and may even exceed writer_cert_max_lifetime (e.g., 72h).
+	opCert, opKey := mintCert("ui-readonly", 20, false, "spiffe://corp.example/ui/readonly", 72*time.Hour)
+
+	mkPath := filepath.Join(dir, "master.key")
+	if err := rscrypto.GenerateMasterKey(mkPath, -1, -1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pick a free loopback TCP port for CP mTLS listener.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tcpAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	hpPath := filepath.Join(dir, "host-policy.yaml")
+	hpYAML := fmt.Sprintf(`kind: HostPolicy
+schema_version: 1
+serial: 1
+writer_cert_max_lifetime: 24h
+host_admin_uids: [0, %d]
+principals:
+  admins: ["uri:spiffe://corp.example/admin/*"]
+  operators: ["uri:spiffe://corp.example/ui/*"]
+  inventory: ["uri:spiffe://corp.example/inv/*"]
+  agents: ["uri:spiffe://corp.example/agent/*"]
+`, os.Geteuid())
+	if err := os.WriteFile(hpPath, []byte(hpYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bTrue := config.StrictBool(true)
+	cpSrv, err := cp.New(cp.Options{
+		Config: &config.CPConfig{
+			Kind:                config.KindCPConfig,
+			SchemaVersion:       1,
+			NodeID:              "cp-ro-1",
+			StateDir:            filepath.Join(dir, "state"),
+			RuntimeDir:          runDir,
+			MasterKeyPath:       mkPath,
+			HostPolicyPath:      hpPath,
+			CertPath:            srvCert,
+			KeyPath:             srvKey,
+			TrustBundlePath:     caPath,
+			BootstrapSingleNode: &bTrue,
+			APIListeners: []config.APIListenerConfig{
+				{
+					Name:            "tcp-mtls",
+					Network:         "tcp",
+					Address:         tcpAddr,
+					AuthMode:        "mtls",
+					AllowedServices: []string{"routesight.v1.ControlPlane", "routesight.v1.PSKService"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("cp.New: %v", err)
+	}
+	if err := cpSrv.Start(ctx); err != nil {
+		t.Fatalf("cpSrv.Start: %v", err)
+	}
+	defer func() { _ = cpSrv.Stop() }()
+
+	dialOpts := client.DialOptions{
+		Endpoint:        tcpAddr,
+		CertPath:        opCert,
+		KeyPath:         opKey,
+		TrustBundlePath: caPath,
+	}
+
+	uiSrv, err := bff.New(bff.Config{
+		ListenAddr:            "127.0.0.1:0",
+		AuthMode:              bff.AuthLoopback,
+		AllowInsecureLoopback: true,
+		ReadOnly:              true,
+		Dial:                  dialOpts,
+	}, nil)
+	if err != nil {
+		t.Fatalf("bff.New(operator mTLS): %v", err)
+	}
+	defer func() { _ = uiSrv.Close() }()
+	h := uiSrv.Handler()
+
+	// 1. Session reports read_only_mode=true, can_write=false, has_host_admin=false.
+	sessRec := httptest.NewRecorder()
+	h.ServeHTTP(sessRec, httptest.NewRequest(http.MethodGet, "/api/v1/session", nil))
+	if sessRec.Code != http.StatusOK ||
+		!strings.Contains(sessRec.Body.String(), `"can_write":false`) ||
+		!strings.Contains(sessRec.Body.String(), `"read_only_mode":true`) ||
+		!strings.Contains(sessRec.Body.String(), `"has_host_admin":false`) {
+		t.Fatalf("unexpected session for read-only operator UI: %d %s", sessRec.Code, sessRec.Body.String())
+	}
+
+	// 2. Read endpoints succeed cleanly over TCP mTLS using the operator cert.
+	for _, ep := range []string{"/api/v1/overview", "/api/v1/mesh", "/api/v1/agents", "/api/v1/psks", "/api/v1/inventory", "/api/v1/store"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, ep, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s with operator cert = %d: %s", ep, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. BFF blocks writes with 403 READ_ONLY_MODE.
+	rotReq := httptest.NewRequest(http.MethodPost, "/api/v1/psks/rotate", strings.NewReader(`{"reason":"test"}`))
+	rotReq.Header.Set("X-RouteSight-CSRF", "1")
+	rotRec := httptest.NewRecorder()
+	h.ServeHTTP(rotRec, rotReq)
+	if rotRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 READ_ONLY_MODE on BFF write, got %d", rotRec.Code)
+	}
+
+	// 4. Defense-in-depth: even bypassing the BFF, the CP itself rejects mutations from the operator cert!
+	conn, err := client.DialControlPlane(dialOpts)
+	if err != nil {
+		t.Fatalf("direct DialControlPlane: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	cpCli := v1.NewControlPlaneClient(conn)
+	if _, err := cpCli.ApplyMeshConfig(ctx, &v1.ApplyMeshConfigRequest{YamlBytes: []byte("kind: MeshConfig\nschema_version: 1\n")}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected CP PermissionDenied for operator ApplyMeshConfig, got %v", err)
+	}
+	pskCli := v1.NewPSKServiceClient(conn)
+	if _, err := pskCli.RotatePSK(ctx, &v1.RotatePSKRequest{Reason: "bypass attempt"}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected CP PermissionDenied for operator RotatePSK, got %v", err)
 	}
 }
