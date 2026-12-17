@@ -110,20 +110,20 @@ func (s *Server) Stop() {
 func (s *Server) GetStatus(_ context.Context, _ *v1.AgentAdminGetStatusRequest) (*v1.AgentAdminGetStatusResponse, error) {
 	st := s.statusFn()
 	return &v1.AgentAdminGetStatusResponse{
-		AgentId:            st.AgentID,
-		SenderAgentId:      st.SenderAgentID,
-		KeyEpoch:           st.KeyEpoch,
-		BundleVersionToken: st.BundleVersionToken,
-		ConfigGeneration:   st.ConfigGeneration,
+		AgentId:             st.AgentID,
+		SenderAgentId:       st.SenderAgentID,
+		KeyEpoch:            st.KeyEpoch,
+		BundleVersionToken:  st.BundleVersionToken,
+		ConfigGeneration:    st.ConfigGeneration,
 		InventoryGeneration: st.InventoryGen,
-		PskGeneration:      st.PSKGeneration,
-		ActiveProbes:       st.ActiveProbes,
-		ActiveListeners:    st.ActiveListeners,
-		CpConnected:        st.CPConnected,
-		UsingCachedBundle:  st.UsingCachedBundle,
-		LastCpError:        st.LastCPError,
-		TotalProbesSent:    st.TotalProbesSent,
-		TotalTriggersFired: st.TotalTriggersFired,
+		PskGeneration:       st.PSKGeneration,
+		ActiveProbes:        st.ActiveProbes,
+		ActiveListeners:     st.ActiveListeners,
+		CpConnected:         st.CPConnected,
+		UsingCachedBundle:   st.UsingCachedBundle,
+		LastCpError:         st.LastCPError,
+		TotalProbesSent:     st.TotalProbesSent,
+		TotalTriggersFired:  st.TotalTriggersFired,
 	}, nil
 }
 

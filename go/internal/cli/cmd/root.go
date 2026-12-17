@@ -868,7 +868,7 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 				if out.JSON {
 					_ = out.WriteJSON(map[string]any{
 						"protocol": "udp", "addr": l.Addr().String(),
-						"packets_received": l.Stats.PacketsReceived.Load(),
+						"packets_received":  l.Stats.PacketsReceived.Load(),
 						"packets_reflected": l.Stats.PacketsReflected.Load(),
 					})
 				}
@@ -891,7 +891,7 @@ func newProbeCmd(out *output.Streams) *cobra.Command {
 				if out.JSON {
 					_ = out.WriteJSON(map[string]any{
 						"protocol": "tcp", "addr": l.Addr().String(),
-						"packets_received": l.Stats.PacketsReceived.Load(),
+						"packets_received":  l.Stats.PacketsReceived.Load(),
 						"packets_reflected": l.Stats.PacketsReflected.Load(),
 					})
 				}

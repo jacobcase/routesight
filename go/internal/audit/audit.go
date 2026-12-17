@@ -56,11 +56,11 @@ type Record struct {
 
 // Config configures the CP audit Logger.
 type Config struct {
-	Dir             string
-	NodeID          string
-	MaxSizeMB       int
-	MaxBackups      int
-	CoalesceWindow  time.Duration // default 10s for read/deny coalescing
+	Dir            string
+	NodeID         string
+	MaxSizeMB      int
+	MaxBackups     int
+	CoalesceWindow time.Duration // default 10s for read/deny coalescing
 }
 
 type writeReq struct {

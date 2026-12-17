@@ -22,21 +22,21 @@ import (
 
 // Outcome is the normalized result of one probe measurement cycle.
 type Outcome struct {
-	ProbeName   string
-	TargetName  string
-	DstAddr     netip.Addr
-	Success     bool
-	ErrorReason string
-	RTT         time.Duration
-	ConnectTime time.Duration
-	TLSTime     time.Duration
-	OWDForward  time.Duration
-	OWDReverse  time.Duration
-	Jitter      time.Duration
-	Retransmits uint32
-	HopCount    int
-	PathMTU     int
-	TimestampNs int64
+	ProbeName   string        `json:"probe_name,omitempty"`
+	TargetName  string        `json:"target_name,omitempty"`
+	DstAddr     netip.Addr    `json:"dst_addr,omitempty"`
+	Success     bool          `json:"success"`
+	ErrorReason string        `json:"error_reason,omitempty"`
+	RTT         time.Duration `json:"rtt_ns,omitempty"`
+	ConnectTime time.Duration `json:"connect_time_ns,omitempty"`
+	TLSTime     time.Duration `json:"tls_time_ns,omitempty"`
+	OWDForward  time.Duration `json:"owd_forward_ns,omitempty"`
+	OWDReverse  time.Duration `json:"owd_reverse_ns,omitempty"`
+	Jitter      time.Duration `json:"jitter_ns,omitempty"`
+	Retransmits uint32        `json:"retransmits,omitempty"`
+	HopCount    int           `json:"hop_count,omitempty"`
+	PathMTU     int           `json:"path_mtu,omitempty"`
+	TimestampNs int64         `json:"timestamp_ns,omitempty"`
 }
 
 // SenderState persists the per-agent 32-byte instance_salt and monotonic

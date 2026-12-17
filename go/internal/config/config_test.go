@@ -61,16 +61,16 @@ func TestEgressEvaluatorLayersAndNAT64(t *testing.T) {
 		layer   int
 	}{
 		{"8.8.8.8", true, 3},
-		{"169.254.169.254", false, 1},                 // cloud metadata link-local
-		{"::ffff:169.254.169.254", false, 1},          // IPv4-mapped metadata
-		{"64:ff9b::169.254.169.254", false, 1},        // RFC 6052 well-known NAT64 metadata
-		{"64:ff9b:1::169.254.169.254", false, 1},      // RFC 8215 /96 NAT64 metadata
-		{"64:ff9b:1:a9fe:0:a9fe::", false, 1},         // RFC 8215 /48 NAT64 metadata (bytes 6,7=a9fe, 9,10=a9fe -> 169.254.169.254)
-		{"10.20.1.5", true, 3},                        // excluded from @rfc1918 and allowed by @all
-		{"10.20.99.5", false, 2},                      // explicit deny beats exclude+allow
-		{"10.21.1.5", false, 1},                       // still in @rfc1918
-		{"1.1.1.1", false, 2},                         // explicit deny via address set
-		{"64:ff9b::1.1.1.1", false, 2},                // NAT64 explicit deny
+		{"169.254.169.254", false, 1},            // cloud metadata link-local
+		{"::ffff:169.254.169.254", false, 1},     // IPv4-mapped metadata
+		{"64:ff9b::169.254.169.254", false, 1},   // RFC 6052 well-known NAT64 metadata
+		{"64:ff9b:1::169.254.169.254", false, 1}, // RFC 8215 /96 NAT64 metadata
+		{"64:ff9b:1:a9fe:0:a9fe::", false, 1},    // RFC 8215 /48 NAT64 metadata (bytes 6,7=a9fe, 9,10=a9fe -> 169.254.169.254)
+		{"10.20.1.5", true, 3},                   // excluded from @rfc1918 and allowed by @all
+		{"10.20.99.5", false, 2},                 // explicit deny beats exclude+allow
+		{"10.21.1.5", false, 1},                  // still in @rfc1918
+		{"1.1.1.1", false, 2},                    // explicit deny via address set
+		{"64:ff9b::1.1.1.1", false, 2},           // NAT64 explicit deny
 	}
 
 	for _, tc := range cases {

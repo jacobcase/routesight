@@ -4,13 +4,13 @@ Every alert listed below matches a rule in [`alerts/routesight.yaml`](alerts/rou
 
 ## Dashboards
 
-All dashboards target the provisioned Prometheus/VictoriaMetrics datasource UID `routesight-vm`.
+All dashboards target the provisioned Prometheus/VictoriaMetrics datasource UID `routesight-vm` and VictoriaLogs datasource UID `routesight-vl`.
 
 | Dashboard | File | Panels |
 |---|---|---|
-| RouteSight — Mesh Overview | [`mesh-overview.json`](mesh-overview.json) | `Fleet Probe RTT p95 (seconds)`, `Fleet Probe Loss Ratio (5m)`, `Active Probe Samples / sec`, `Metrics Push Buffered Blobs` |
-| RouteSight — Fault Localization | [`fault-localization.json`](fault-localization.json) | `Top Degraded Pairs (Loss > 0)`, `ICMP Redirects & Queue Drops`, `Probe Failures by Error Reason` |
-| RouteSight — Cross-Probe Trigger & Chain Visibility | [`chain-visibility.json`](chain-visibility.json) | `Trigger Fires by Trigger ID`, `Trigger Budget Exhaustion` |
+| RouteSight — Mesh Overview | [`mesh-overview.json`](mesh-overview.json) | `Fleet Probe RTT p95 (seconds)`, `Fleet Probe Loss Ratio (5m)`, `Active Probe Samples / sec`, `Metrics Push Buffered Blobs`, `Control Plane Leadership & Safe Mode`, `TLS Certificate Days Remaining`, `Connected Agents & Cached Bundle Fallback`, `Metrics Push Failures & Ring Drops` |
+| RouteSight — Fault Localization | [`fault-localization.json`](fault-localization.json) | `Top Degraded Pairs (Loss > 0)`, `Top Slowest Pairs (RTT p95)`, `ICMP Redirects & Queue Drops`, `Probe Failures by Error Reason`, `Listener Wire-HMAC Auth Failures & Replay Drops`, `DNS Unresolved & Egress Policy Denials`, `Recent Path Trace & PMTUD Events (VictoriaLogs)` |
+| RouteSight — Cross-Probe Trigger & Chain Visibility | [`chain-visibility.json`](chain-visibility.json) | `Trigger Fires by Trigger ID`, `Trigger Budget Exhaustion`, `Control Plane Authz Denials & Audit Write Errors`, `Recent Trigger & Diagnostic Events (VictoriaLogs)`, `Recent Control Plane Audit Trail (VictoriaLogs)` |
 
 ## Alert Rules (3-Way Matched to `docs/runbook.md`)
 

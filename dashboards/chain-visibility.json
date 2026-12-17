@@ -1,9 +1,29 @@
 {
   "uid": "routesight-chain-visibility",
   "title": "RouteSight — Cross-Probe Trigger & Chain Visibility",
+  "description": "Cross-probe trigger activations, hourly budget exhaustion, CP security/audit health, and live VictoriaLogs event & audit trails.",
+  "tags": ["routesight", "triggers", "audit"],
+  "timezone": "utc",
+  "editable": true,
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "15s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "name": "agent",
+        "label": "Agent",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+        "query": "label_values(routesight_probe_samples_total, agent)",
+        "includeAll": true,
+        "multi": true,
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "refresh": 2
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
@@ -11,7 +31,15 @@
       "title": "Trigger Fires by Trigger ID",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
-      "targets": [{"expr": "sum by (agent, trigger_id) (rate(routesight_trigger_fires_total[5m]))", "legendFormat": "{{agent}} / {{trigger_id}}"}]
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"]}, "tooltip": {"mode": "multi"}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (agent, trigger_id) (rate(routesight_trigger_fires_total{agent=~\"$agent\"}[5m]))",
+          "legendFormat": "{{agent}} / {{trigger_id}}"
+        }
+      ]
     },
     {
       "id": 2,
@@ -19,7 +47,64 @@
       "title": "Trigger Budget Exhaustion",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
-      "targets": [{"expr": "sum by (agent, trigger_id) (rate(routesight_trigger_budget_exhausted_total[5m]))", "legendFormat": "{{agent}} / {{trigger_id}}"}]
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"]}, "tooltip": {"mode": "multi"}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (agent, trigger_id) (rate(routesight_trigger_budget_exhausted_total{agent=~\"$agent\"}[5m]))",
+          "legendFormat": "{{agent}} / {{trigger_id}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Control Plane Authz Denials & Audit Write Errors",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+      "gridPos": {"x": 0, "y": 8, "w": 24, "h": 7},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (node, reason) (rate(routesight_cp_authz_denied_total[5m]))",
+          "legendFormat": "authz denied {{node}} ({{reason}})"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (node) (rate(routesight_audit_write_errors_total[5m]))",
+          "legendFormat": "audit write err {{node}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "logs",
+      "title": "Recent Trigger & Diagnostic Events (VictoriaLogs)",
+      "datasource": {"type": "victoriametrics-logs-datasource", "uid": "routesight-vl"},
+      "gridPos": {"x": 0, "y": 15, "w": 12, "h": 9},
+      "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "service:=\"events\" AND event_type:in(\"trigger_fire\", \"trigger_budget_exhausted\", \"probe:owd_rebase\")"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "logs",
+      "title": "Recent Control Plane Audit Trail (VictoriaLogs)",
+      "datasource": {"type": "victoriametrics-logs-datasource", "uid": "routesight-vl"},
+      "gridPos": {"x": 12, "y": 15, "w": 12, "h": 9},
+      "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "service:=\"routesight-cp\" AND stream:=\"audit\""
+        }
+      ]
     }
   ]
 }

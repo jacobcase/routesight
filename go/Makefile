@@ -1,36 +1,34 @@
 # routesight Go-service Makefile.
 # Run from go/. All build/lint/proto tools are version-pinned in tools.mod
-# (never `go install ...@latest`; see docs/security-spec.md §Build and supply chain).
+# (never unpinned `go install`; see docs/security-spec.md §Build and supply chain).
 
 GO_MODULE := github.com/jacobcase/routesight/go
 PROTO_DIR := ../proto
 GENPROTO_DIR := internal/proto/v1
 
-BUF := $(shell command -v buf 2>/dev/null || echo "$(shell go env GOPATH)/bin/buf")
-GOLANGCI_LINT := $(shell command -v golangci-lint 2>/dev/null || echo "$(shell go env GOPATH)/bin/golangci-lint")
-GOFUMPT := $(shell command -v gofumpt 2>/dev/null || echo "$(shell go env GOPATH)/bin/gofumpt")
-STATICCHECK := $(shell command -v staticcheck 2>/dev/null || echo "$(shell go env GOPATH)/bin/staticcheck")
-GOVULNCHECK := $(shell command -v govulncheck 2>/dev/null || echo "$(shell go env GOPATH)/bin/govulncheck")
+BUF := go tool -modfile=tools.mod buf
+GOLANGCI_LINT := go tool -modfile=tools.mod golangci-lint
+GOFUMPT := go tool -modfile=tools.mod gofumpt
+STATICCHECK := go tool -modfile=tools.mod staticcheck
+GOVULNCHECK := go tool -modfile=tools.mod govulncheck
 
 VERSION ?= dev
 REVISION ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-DIRTY ?= $(shell git status --porcelain 2>/dev/null | grep -q . && echo true || echo false)
-BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS := -X github.com/jacobcase/routesight/go/internal/cli.BuildVersion=$(VERSION) \
-           -X github.com/jacobcase/routesight/go/internal/cli.BuildRevision=$(REVISION) \
-           -X github.com/jacobcase/routesight/go/internal/cli.BuildDirty=$(DIRTY) \
-           -X github.com/jacobcase/routesight/go/internal/cli.BuildTime=$(BUILD_TIME)
+LDFLAGS := -X github.com/jacobcase/routesight/go/internal/cp.VersionString=$(VERSION) \
+           -X github.com/jacobcase/routesight/go/internal/cp.GitCommit=$(REVISION) \
+           -X github.com/jacobcase/routesight/go/internal/agent.VersionString=$(VERSION) \
+           -X github.com/jacobcase/routesight/go/internal/agent.GitCommit=$(REVISION)
 
-.PHONY: proto proto-lint build test test-integ fuzz lint fmt vuln clean
+.PHONY: proto proto-lint build test test-zero-alloc test-integ live-smoke fuzz lint fmt vuln clean
 
 proto:
 	@rm -rf $(GENPROTO_DIR)
 	@mkdir -p $(GENPROTO_DIR)
-	cd $(PROTO_DIR) && $(BUF) generate
+	$(BUF) generate $(PROTO_DIR)
 	@echo "Regenerated $$(find $(GENPROTO_DIR) -name '*.go' | wc -l | tr -d ' ') Go file(s) under $(GENPROTO_DIR)/"
 
 proto-lint:
-	cd $(PROTO_DIR) && $(BUF) lint
+	$(BUF) lint $(PROTO_DIR)
 
 build:
 	mkdir -p bin
@@ -39,8 +37,16 @@ build:
 test:
 	go test -race ./...
 
+test-zero-alloc:
+	go test -v -count=1 ./internal/wire -run TestHotPathZeroAllocs
+	go test -v -count=1 ./internal/listeners -run TestListenerHotPathZeroAllocs
+	go test -v -count=1 ./internal/probes -run TestProbe1AndProbe2HotPathZeroAllocs
+
 test-integ:
 	go test -race -tags=integration ./...
+
+live-smoke:
+	../deploy/compose/live-smoke.sh
 
 fuzz:
 	go test -fuzz=FuzzICMPBody -fuzztime=5s ./internal/wire

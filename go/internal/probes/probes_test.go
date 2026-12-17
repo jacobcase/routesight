@@ -2,6 +2,7 @@ package probes_test
 
 import (
 	"context"
+	"encoding/binary"
 	"net/netip"
 	"testing"
 	"time"
@@ -117,5 +118,133 @@ func TestProbe2InMemoryHMACReflectRoundTrip(t *testing.T) {
 	}, len(pkt), reqSigner)
 	if _, ok := proc.ProcessPacket(context.Background(), pkt[:n], netip.MustParseAddr("192.0.2.1")); ok {
 		t.Fatal("replayed seq=42 must be dropped")
+	}
+}
+
+// TestICMPEchoIDMaskIPv4AndIPv6 satisfies the release-qualification gate
+// (docs/release-qualification.md): verifies the 16-bit ICMP header Identifier
+// (Echo.ID) is masked to uint16(instance_id_lo & 0xffff) on send and recovered
+// and matched on receive across both IPv4 and IPv6, rejecting upper-16-bit or
+// Echo.ID collisions.
+func TestICMPEchoIDMaskIPv4AndIPv6(t *testing.T) {
+	cases := []struct {
+		name     string
+		instID   wire.InstanceID
+		wantEcho uint16
+	}{
+		{name: "high_and_low_bits", instID: wire.InstanceID{0x11, 0x22, 0x33, 0x44, 0xde, 0xad, 0xbe, 0xef}, wantEcho: 0xbeef},
+		{name: "upper_16_nonzero_lower_zero", instID: wire.InstanceID{0xaa, 0xbb, 0xcc, 0xdd, 0x00, 0x01, 0x00, 0x00}, wantEcho: 0x0000},
+		{name: "all_ones_upper", instID: wire.InstanceID{0x01, 0x02, 0x03, 0x04, 0xff, 0xff, 0x00, 0x42}, wantEcho: 0x0042},
+	}
+
+	for _, tc := range cases {
+		for _, ipv6 := range []bool{false, true} {
+			fam := "ipv4"
+			if ipv6 {
+				fam = "ipv6"
+			}
+			t.Run(tc.name+"_"+fam, func(t *testing.T) {
+				if got := tc.instID.EchoID(); got != tc.wantEcho {
+					t.Fatalf("EchoID() = 0x%04x, want 0x%04x", got, tc.wantEcho)
+				}
+				buf := make([]byte, 8+wire.ICMPBodyMinSize)
+				seq := uint32(0x00030007) // upper 16 bits non-zero to verify full 32-bit body match
+				n, err := probes.EncodeICMPEchoPacket(buf, ipv6, tc.instID, seq, 987654321, wire.ICMPBodyMinSize)
+				if err != nil {
+					t.Fatalf("EncodeICMPEchoPacket: %v", err)
+				}
+				if gotID := binary.BigEndian.Uint16(buf[4:6]); gotID != tc.wantEcho {
+					t.Fatalf("wire Echo.ID = 0x%04x, want 0x%04x", gotID, tc.wantEcho)
+				}
+				if gotSeq := binary.BigEndian.Uint16(buf[6:8]); gotSeq != uint16(seq) {
+					t.Fatalf("wire Echo.Seq = 0x%04x, want 0x%04x", gotSeq, uint16(seq))
+				}
+				if ipv6 {
+					if buf[0] != 128 {
+						t.Fatalf("ICMPv6 type = %d, want 128", buf[0])
+					}
+					if binary.BigEndian.Uint16(buf[2:4]) != 0 {
+						t.Fatalf("ICMPv6 checksum must be 0 for kernel pseudo-header computation")
+					}
+				} else {
+					if buf[0] != 8 {
+						t.Fatalf("ICMPv4 type = %d, want 8", buf[0])
+					}
+					// Verify RFC 1071 checksum folds to 0xffff (complement == 0) over the full ICMPv4 message.
+					var sum uint32
+					for i := 0; i+1 < n; i += 2 {
+						sum += uint32(buf[i])<<8 | uint32(buf[i+1])
+					}
+					if n%2 == 1 {
+						sum += uint32(buf[n-1]) << 8
+					}
+					for sum>>16 != 0 {
+						sum = (sum & 0xffff) + (sum >> 16)
+					}
+					if ^uint16(sum) != 0 {
+						t.Fatalf("invalid RFC 1071 ICMPv4 checksum: residual 0x%04x", ^uint16(sum))
+					}
+				}
+
+				// Construct reply: test bare ICMPv4/v6, standard 20B IPv4 header, and 24B IPv4 header with options (IHL=6).
+				bareReply := append([]byte(nil), buf[:n]...)
+				if ipv6 {
+					bareReply[0] = 129
+				} else {
+					bareReply[0] = 0
+				}
+				if body, ok := probes.MatchICMPEchoReply(bareReply, ipv6, tc.instID, seq); !ok || body.InstanceIDLo != tc.instID.Lo32() || body.Seq != seq {
+					t.Fatalf("MatchICMPEchoReply rejected valid bare %s reply", fam)
+				}
+
+				reply := bareReply
+				if !ipv6 {
+					// 24-byte IPv4 header (IHL=6 with 4 bytes of IP options).
+					ipOptHdr := make([]byte, 24)
+					ipOptHdr[0] = 0x46
+					replyWithOpts := append(ipOptHdr, bareReply...)
+					if _, ok := probes.MatchICMPEchoReply(replyWithOpts, false, tc.instID, seq); !ok {
+						t.Fatalf("MatchICMPEchoReply rejected IPv4 reply with IP options (IHL=6)")
+					}
+					ipHdr := make([]byte, 20)
+					ipHdr[0] = 0x45 // IPv4, IHL=5 (20 bytes)
+					reply = append(ipHdr, bareReply...)
+				}
+
+				body, ok := probes.MatchICMPEchoReply(reply, ipv6, tc.instID, seq)
+				if !ok {
+					t.Fatalf("MatchICMPEchoReply rejected valid %s reply", fam)
+				}
+				if body.InstanceIDLo != tc.instID.Lo32() || body.Seq != seq {
+					t.Fatalf("decoded body mismatch: %+v", body)
+				}
+
+				// Collision with same masked 16-bit Echo.Seq but different upper 16 bits of 32-bit Seq MUST be rejected.
+				if _, ok := probes.MatchICMPEchoReply(reply, ipv6, tc.instID, seq^0x00010000); ok {
+					t.Fatalf("MatchICMPEchoReply accepted colliding upper-16-bit Seq")
+				}
+
+				// Collision with same masked 16-bit Echo.ID but different upper 16 bits of InstanceIDLo MUST be rejected.
+				collidingInst := tc.instID
+				collidingInst[5] ^= 0x01
+				if collidingInst.EchoID() != tc.instID.EchoID() {
+					t.Fatalf("test bug: expected identical EchoID")
+				}
+				if _, ok := probes.MatchICMPEchoReply(reply, ipv6, collidingInst, seq); ok {
+					t.Fatalf("MatchICMPEchoReply accepted colliding upper-16-bit InstanceIDLo")
+				}
+
+				// Wrong Echo.ID in header MUST be rejected.
+				badEcho := append([]byte(nil), reply...)
+				hdrOff := 0
+				if !ipv6 {
+					hdrOff = 20
+				}
+				binary.BigEndian.PutUint16(badEcho[hdrOff+4:hdrOff+6], tc.wantEcho^0x0001)
+				if _, ok := probes.MatchICMPEchoReply(badEcho, ipv6, tc.instID, seq); ok {
+					t.Fatalf("MatchICMPEchoReply accepted corrupted Echo.ID")
+				}
+			})
+		}
 	}
 }

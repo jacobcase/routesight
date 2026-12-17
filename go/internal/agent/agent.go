@@ -36,13 +36,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/protobuf/proto"
 )
 
-const (
+var (
 	VersionString = "1.0.0"
 	GitCommit     = "dev"
+)
 
+const (
 	cachedBundleFile = "last_reconciled.bundle"
 	lifecycleFile    = "lifecycle"
 )
@@ -81,12 +84,12 @@ type Runtime struct {
 	keyRing         *listeners.KeyRing
 	listenerMetrics *listeners.Metrics
 	registry        *prometheus.Registry
-	emitter   *events.Emitter
-	logWriter *eventlog.RotatingWriter
-	logFwd    *eventlog.Forwarder
-	pusher    *metrics.Pusher
-	health    *health.State
-	adminSrv  *admin.Server
+	emitter         *events.Emitter
+	logWriter       *eventlog.RotatingWriter
+	logFwd          *eventlog.Forwarder
+	pusher          *metrics.Pusher
+	health          *health.State
+	adminSrv        *admin.Server
 
 	certRel  *tlsutil.ReloadingCert
 	trustRel *tlsutil.ReloadingTrustBundle
@@ -105,6 +108,7 @@ type Runtime struct {
 	tlsCertNotAfterGauge prometheus.Gauge
 	totalSent            atomic.Uint64
 	totalTrigs           atomic.Uint64
+	reconcileCount       atomic.Uint64
 	dnsRR                atomic.Uint64
 	cpConnected          atomic.Bool
 	usingCached          atomic.Bool
@@ -474,6 +478,7 @@ func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error 
 	}
 
 	// Swap key ring immediately so listeners & senders see new keys before schedule swap.
+	r.reconcileCount.Add(1)
 	r.keyRing.Replace(b.GetKeys())
 
 	maxWin := time.Duration(b.GetMaxTriggerWindowMs()) * time.Millisecond
@@ -602,6 +607,9 @@ func (r *Runtime) runProbeLoop(ctx context.Context, selfID uint32, spec *v1.Prob
 		interval = time.Second
 	}
 	owd := probes.NewOWDTracker(500 * time.Millisecond)
+	// Cache steady-state Prometheus handles once per probe loop to avoid per-sample map lookups.
+	okCounter := r.probeTotal.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String(), "ok")
+	rttObs := r.rttHist.WithLabelValues(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName(), spec.GetType().String())
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -622,7 +630,13 @@ func (r *Runtime) runProbeLoop(ctx context.Context, selfID uint32, spec *v1.Prob
 				Demuxer:     r.demuxer,
 				Emitter:     r.emitter,
 			}, spec, dst, owd)
-			r.observeOutcome(spec, outcome)
+			if outcome.Success {
+				r.totalSent.Add(1)
+				okCounter.Inc()
+				rttObs.Observe(outcome.RTT.Seconds())
+			} else {
+				r.observeOutcome(spec, outcome)
+			}
 			if ring != nil && disp != nil {
 				disp.Evaluate(ctx, ring, rules, outcome, 0)
 			}
@@ -766,11 +780,20 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 		}
 		r.mu.RUnlock()
 
-		fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
+		waitSec := uint32(30)
+		rpcTimeout := 45 * time.Second
+		if !r.cpConnected.Load() {
+			// Probe liveness and leadership immediately on reconnect with a short
+			// deadline so a dead/blackholed CP endpoint fails over well inside 60s.
+			waitSec = 0
+			rpcTimeout = 5 * time.Second
+		}
+
+		fctx, fcancel := context.WithTimeout(ctx, rpcTimeout)
 		resp, err := client.FetchConfig(fctx, &v1.FetchConfigRequest{
 			AgentId:           r.cfg.AgentID,
 			KnownVersionToken: knownTok,
-			WaitSeconds:       30,
+			WaitSeconds:       waitSec,
 		})
 		fcancel()
 		if err != nil {
@@ -827,7 +850,11 @@ func (r *Runtime) ensureCPClient(epIdx int) (FetchClient, error) {
 	} else {
 		return nil, errors.New("agent requires cert_path, key_path, and trust_bundle_path for mTLS CP connection")
 	}
-	conn, err := grpc.NewClient(target, dialOpt)
+	conn, err := grpc.NewClient(target, dialOpt, grpc.WithKeepaliveParams(keepalive.ClientParameters{
+		Time:                15 * time.Second,
+		Timeout:             5 * time.Second,
+		PermitWithoutStream: true,
+	}))
 	if err != nil {
 		return nil, err
 	}
@@ -869,6 +896,11 @@ func (r *Runtime) setLastCPErr(s string) {
 }
 
 // StatusSnapshot builds the current AgentAdmin status view.
+// ReconcileCount returns the total number of bundle reconciliations performed.
+func (r *Runtime) ReconcileCount() uint64 {
+	return r.reconcileCount.Load()
+}
+
 func (r *Runtime) StatusSnapshot() admin.StatusSnapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

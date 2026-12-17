@@ -459,6 +459,27 @@ func VerifyClusterIdentityHostname(leaf *x509.Certificate, identity string) erro
 	return nil
 }
 
+// ProbeTLSConfig returns a TLS 1.3 client configuration for Probe 3 (TCP+TLS),
+// cloning base when provided and applying serverName. Confines all tls.Config
+// construction inside internal/tlsutil.
+func ProbeTLSConfig(base *tls.Config, serverName string) *tls.Config {
+	if base != nil {
+		c := base.Clone()
+		c.InsecureSkipVerify = false
+		if c.MinVersion < tls.VersionTLS13 {
+			c.MinVersion = tls.VersionTLS13
+		}
+		if serverName != "" {
+			c.ServerName = serverName
+		}
+		return c
+	}
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ServerName: serverName,
+	}
+}
+
 // HTTPClient builds a TLS 1.3 *http.Client honoring a reloading trust bundle
 // (fail-closed with no system CA fallback when trust == nil) and disabling HTTP redirects.
 func HTTPClient(trust *ReloadingTrustBundle, clientCert *ReloadingCert, timeout time.Duration) *http.Client {

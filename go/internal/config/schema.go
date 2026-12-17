@@ -96,17 +96,17 @@ func (d Duration) MarshalYAML() (any, error) {
 
 // Limits holds closed system resource limits with non-zero validation and hard ceilings.
 type Limits struct {
-	MaxProbesPerAgent      int      `yaml:"max_probes_per_agent,omitempty"`
-	MaxInstancesPerAgent   int      `yaml:"max_instances_per_agent,omitempty"`
-	MaxPPSPerAgent         int      `yaml:"max_pps_per_agent,omitempty"`
-	MaxTriggersPerProbe    int      `yaml:"max_triggers_per_probe,omitempty"`
-	MaxTriggerChainDepth   int      `yaml:"max_trigger_chain_depth,omitempty"`
-	MaxTriggerWindow       Duration `yaml:"max_trigger_window,omitempty"`
-	MaxReplayStatesTotal   int      `yaml:"max_replay_states_total,omitempty"`
-	MaxReplayStatesPerSrc  int      `yaml:"max_replay_states_per_source,omitempty"`
-	MaxListenerConns       int      `yaml:"max_listener_conns,omitempty"`
-	MaxConfigBytes         int      `yaml:"max_config_bytes,omitempty"`
-	MaxTargetsPerGroup     int      `yaml:"max_targets_per_group,omitempty"`
+	MaxProbesPerAgent     int      `yaml:"max_probes_per_agent,omitempty"`
+	MaxInstancesPerAgent  int      `yaml:"max_instances_per_agent,omitempty"`
+	MaxPPSPerAgent        int      `yaml:"max_pps_per_agent,omitempty"`
+	MaxTriggersPerProbe   int      `yaml:"max_triggers_per_probe,omitempty"`
+	MaxTriggerChainDepth  int      `yaml:"max_trigger_chain_depth,omitempty"`
+	MaxTriggerWindow      Duration `yaml:"max_trigger_window,omitempty"`
+	MaxReplayStatesTotal  int      `yaml:"max_replay_states_total,omitempty"`
+	MaxReplayStatesPerSrc int      `yaml:"max_replay_states_per_source,omitempty"`
+	MaxListenerConns      int      `yaml:"max_listener_conns,omitempty"`
+	MaxConfigBytes        int      `yaml:"max_config_bytes,omitempty"`
+	MaxTargetsPerGroup    int      `yaml:"max_targets_per_group,omitempty"`
 }
 
 // DefaultLimits returns v1 defaults matching docs/security-spec.md §Resource limits.
@@ -176,16 +176,16 @@ func ValidateLimits(in *Limits) (Limits, error) {
 
 // MeshConfig is the declarative fleet measurement configuration.
 type MeshConfig struct {
-	Kind          Kind                  `yaml:"kind"`
-	SchemaVersion int                   `yaml:"schema_version"`
-	Limits        *Limits               `yaml:"limits,omitempty"`
-	AddressSets   map[string][]string   `yaml:"address_sets,omitempty"`
-	EgressPolicy  EgressPolicy          `yaml:"egress_policy,omitempty"`
+	Kind          Kind                   `yaml:"kind"`
+	SchemaVersion int                    `yaml:"schema_version"`
+	Limits        *Limits                `yaml:"limits,omitempty"`
+	AddressSets   map[string][]string    `yaml:"address_sets,omitempty"`
+	EgressPolicy  EgressPolicy           `yaml:"egress_policy,omitempty"`
 	TargetGroups  map[string]TargetGroup `yaml:"target_groups,omitempty"`
 	Listeners     map[string]ListenerDef `yaml:"listeners,omitempty"`
-	Probes        map[string]ProbeDef   `yaml:"probes,omitempty"`
-	TestSets      map[string]TestSetDef `yaml:"test_sets,omitempty"`
-	Triggers      map[string]TriggerDef `yaml:"triggers,omitempty"`
+	Probes        map[string]ProbeDef    `yaml:"probes,omitempty"`
+	TestSets      map[string]TestSetDef  `yaml:"test_sets,omitempty"`
+	Triggers      map[string]TriggerDef  `yaml:"triggers,omitempty"`
 }
 
 // EgressPolicy defines explicit deny/allow rules layered atop the 7 built-in default-deny sets.
@@ -212,15 +212,15 @@ type TargetEntry struct {
 
 // ListenerDef defines a Probe 2 (UDP two-way) or Probe 3 (TCP app-ping) reflector listener.
 type ListenerDef struct {
-	Protocol             string     `yaml:"protocol"` // "udp" | "tcp"
-	Bind                 string     `yaml:"bind"`
-	Port                 uint16     `yaml:"port"`
-	Auth                 AuthMode   `yaml:"auth"`
-	MaxConns             int        `yaml:"max_conns,omitempty"`
-	IdleTimeout          Duration   `yaml:"idle_timeout,omitempty"`
-	ReplayStateTotal     int        `yaml:"replay_state_total,omitempty"`
-	ReplayStatePerSource int        `yaml:"replay_state_per_source,omitempty"`
-	Agents               []string   `yaml:"agents,omitempty"`
+	Protocol             string            `yaml:"protocol"` // "udp" | "tcp"
+	Bind                 string            `yaml:"bind"`
+	Port                 uint16            `yaml:"port"`
+	Auth                 AuthMode          `yaml:"auth"`
+	MaxConns             int               `yaml:"max_conns,omitempty"`
+	IdleTimeout          Duration          `yaml:"idle_timeout,omitempty"`
+	ReplayStateTotal     int               `yaml:"replay_state_total,omitempty"`
+	ReplayStatePerSource int               `yaml:"replay_state_per_source,omitempty"`
+	Agents               []string          `yaml:"agents,omitempty"`
 	AgentSelector        map[string]string `yaml:"agent_selector,omitempty"`
 }
 
@@ -237,29 +237,29 @@ const (
 
 // ProbeDef defines a reusable probe template.
 type ProbeDef struct {
-	Type                   ProbeType   `yaml:"type"`
-	Interval               Duration    `yaml:"interval"`
-	Timeout                Duration    `yaml:"timeout"`
-	Count                  int         `yaml:"count,omitempty"`
-	PayloadBytes           int         `yaml:"payload_bytes,omitempty"`
-	DSCP                   uint8       `yaml:"dscp,omitempty"`
-	DontFragment           *StrictBool `yaml:"dont_fragment,omitempty"`
-	Auth                   AuthMode    `yaml:"auth,omitempty"`
-	ListenerRef            string      `yaml:"listener_ref,omitempty"`
-	Port                   uint16      `yaml:"port,omitempty"`
-	AppPing                *StrictBool `yaml:"app_ping,omitempty"`
-	Bare                   *StrictBool `yaml:"bare,omitempty"`
-	TLS                    *StrictBool `yaml:"tls,omitempty"`
-	TLSServerName          string      `yaml:"tls_server_name,omitempty"`
-	BurstSize              int         `yaml:"burst_size,omitempty"`
-	BurstSpacing           Duration    `yaml:"burst_spacing,omitempty"`
-	MaxHops                int         `yaml:"max_hops,omitempty"`
-	PathProtocol           string      `yaml:"path_protocol,omitempty"` // "icmp" | "udp" | "tcp"
-	MinMTU                 int         `yaml:"min_mtu,omitempty"`
-	MaxMTU                 int         `yaml:"max_mtu,omitempty"`
-	LogICMPAnomalyEvents   *StrictBool `yaml:"log_icmp_anomaly_events,omitempty"`
-	OnDemandOnly           *StrictBool `yaml:"on_demand_only,omitempty"`
-	Labels                 map[string]string `yaml:"labels,omitempty"`
+	Type                 ProbeType         `yaml:"type"`
+	Interval             Duration          `yaml:"interval"`
+	Timeout              Duration          `yaml:"timeout"`
+	Count                int               `yaml:"count,omitempty"`
+	PayloadBytes         int               `yaml:"payload_bytes,omitempty"`
+	DSCP                 uint8             `yaml:"dscp,omitempty"`
+	DontFragment         *StrictBool       `yaml:"dont_fragment,omitempty"`
+	Auth                 AuthMode          `yaml:"auth,omitempty"`
+	ListenerRef          string            `yaml:"listener_ref,omitempty"`
+	Port                 uint16            `yaml:"port,omitempty"`
+	AppPing              *StrictBool       `yaml:"app_ping,omitempty"`
+	Bare                 *StrictBool       `yaml:"bare,omitempty"`
+	TLS                  *StrictBool       `yaml:"tls,omitempty"`
+	TLSServerName        string            `yaml:"tls_server_name,omitempty"`
+	BurstSize            int               `yaml:"burst_size,omitempty"`
+	BurstSpacing         Duration          `yaml:"burst_spacing,omitempty"`
+	MaxHops              int               `yaml:"max_hops,omitempty"`
+	PathProtocol         string            `yaml:"path_protocol,omitempty"` // "icmp" | "udp" | "tcp"
+	MinMTU               int               `yaml:"min_mtu,omitempty"`
+	MaxMTU               int               `yaml:"max_mtu,omitempty"`
+	LogICMPAnomalyEvents *StrictBool       `yaml:"log_icmp_anomaly_events,omitempty"`
+	OnDemandOnly         *StrictBool       `yaml:"on_demand_only,omitempty"`
+	Labels               map[string]string `yaml:"labels,omitempty"`
 }
 
 // TestSetDef binds source agents, targets, and probes (plus optional triggers).
@@ -276,12 +276,12 @@ type TestSetDef struct {
 
 // TriggerDef defines a cross-probe reactive trigger evaluated on the agent.
 type TriggerDef struct {
-	SourceProbe  string   `yaml:"source_probe"`
-	TargetProbe  string   `yaml:"target_probe"`
-	Condition    string   `yaml:"condition"`
-	Cooldown     Duration `yaml:"cooldown"`
-	MaxPerHour   int      `yaml:"max_per_hour,omitempty"`
-	PinDstAddr   *StrictBool `yaml:"pin_dst_addr,omitempty"`
+	SourceProbe string      `yaml:"source_probe"`
+	TargetProbe string      `yaml:"target_probe"`
+	Condition   string      `yaml:"condition"`
+	Cooldown    Duration    `yaml:"cooldown"`
+	MaxPerHour  int         `yaml:"max_per_hour,omitempty"`
+	PinDstAddr  *StrictBool `yaml:"pin_dst_addr,omitempty"`
 }
 
 // Inventory holds the fleet agent roster and split-horizon advertised endpoints.
@@ -293,9 +293,9 @@ type Inventory struct {
 
 // AgentEntry describes one registered agent in Inventory.
 type AgentEntry struct {
-	Labels              map[string]string            `yaml:"labels,omitempty"`
+	Labels              map[string]string             `yaml:"labels,omitempty"`
 	AdvertisedEndpoints map[string]AdvertisedEndpoint `yaml:"advertised_endpoints,omitempty"`
-	Disabled            *StrictBool                  `yaml:"disabled,omitempty"`
+	Disabled            *StrictBool                   `yaml:"disabled,omitempty"`
 }
 
 // AdvertisedEndpoint overrides a listener's reachable host/port for split-horizon peers.
@@ -306,15 +306,15 @@ type AdvertisedEndpoint struct {
 
 // HostPolicy is the CP host-local security policy (never replicated via Raft).
 type HostPolicy struct {
-	Kind                   Kind              `yaml:"kind"`
-	SchemaVersion          int               `yaml:"schema_version"`
-	Serial                 uint64            `yaml:"serial"`
-	AgentAllowlist         []string          `yaml:"agent_allowlist,omitempty"`
-	Principals             PrincipalBindings `yaml:"principals"`
-	WriterCertMaxLifetime  Duration          `yaml:"writer_cert_max_lifetime,omitempty"`
-	CRLPaths               []string          `yaml:"crl_paths,omitempty"`
-	ClusterPeers           []ClusterPeer     `yaml:"cluster_peers,omitempty"`
-	HostAdminUIDs          []uint32          `yaml:"host_admin_uids,omitempty"`
+	Kind                  Kind              `yaml:"kind"`
+	SchemaVersion         int               `yaml:"schema_version"`
+	Serial                uint64            `yaml:"serial"`
+	AgentAllowlist        []string          `yaml:"agent_allowlist,omitempty"`
+	Principals            PrincipalBindings `yaml:"principals"`
+	WriterCertMaxLifetime Duration          `yaml:"writer_cert_max_lifetime,omitempty"`
+	CRLPaths              []string          `yaml:"crl_paths,omitempty"`
+	ClusterPeers          []ClusterPeer     `yaml:"cluster_peers,omitempty"`
+	HostAdminUIDs         []uint32          `yaml:"host_admin_uids,omitempty"`
 }
 
 // PrincipalBindings maps role names to client certificate SAN templates.

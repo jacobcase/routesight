@@ -46,19 +46,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+var (
+	VersionString = "1.0.0"
+	GitCommit     = "dev"
+)
+
 const (
-	VersionString    = "1.0.0"
-	GitCommit        = "dev"
 	APISchemaVersion = 1
 	MaxFeatureLevel  = 1
 )
 
 // Options configures a Control Plane Server instance.
 type Options struct {
-	Config       *config.CPConfig
-	MasterKey    *crypto.MasterKey
-	Logger       *slog.Logger
-	SkipWatchdog bool
+	Config        *config.CPConfig
+	MasterKey     *crypto.MasterKey
+	Logger        *slog.Logger
+	SkipWatchdog  bool
+	ClockSkewFunc func() time.Duration // optional clock-skew measurement provider (>5s triggers leadership handover)
 }
 
 type listenerHandle struct {
@@ -76,21 +80,22 @@ type Server struct {
 	v1.UnimplementedHostAdminServer
 	v1.UnimplementedClusterServiceServer
 
-	cfg          *config.CPConfig
-	skipWatchdog bool
-	logger       *slog.Logger
-	store        *store.Store
-	hpMgr        *hostpolicy.Manager
-	keyMgr       *keys.Manager
-	cluster      *cluster.Node
-	auditLog     *audit.Logger
-	auditFwd     *eventlog.Forwarder
-	eventWriter  *eventlog.RotatingWriter
-	eventFwd     *eventlog.Forwarder
-	emitter      *events.Emitter
-	pusher       *metrics.Pusher
-	health       *health.State
-	registry     *prometheus.Registry
+	cfg           *config.CPConfig
+	skipWatchdog  bool
+	clockSkewFunc func() time.Duration
+	logger        *slog.Logger
+	store         *store.Store
+	hpMgr         *hostpolicy.Manager
+	keyMgr        *keys.Manager
+	cluster       *cluster.Node
+	auditLog      *audit.Logger
+	auditFwd      *eventlog.Forwarder
+	eventWriter   *eventlog.RotatingWriter
+	eventFwd      *eventlog.Forwarder
+	emitter       *events.Emitter
+	pusher        *metrics.Pusher
+	health        *health.State
+	registry      *prometheus.Registry
 
 	// Prometheus alert metrics matching dashboards/alerts/routesight.yaml.
 	cpIsLeaderGauge        prometheus.Gauge
@@ -98,7 +103,7 @@ type Server struct {
 	auditWriteErrTotal     prometheus.Counter
 	authzDeniedTotal       *prometheus.CounterVec
 	tlsCertNotAfter        prometheus.Gauge
-	masterKeyLoadFailTotal prometheus.Counter
+	masterKeyLoadFailTotal *prometheus.CounterVec
 
 	certReload         *tlsutil.ReloadingCert
 	trustReload        *tlsutil.ReloadingTrustBundle
@@ -245,10 +250,10 @@ func New(opts Options) (*Server, error) {
 		Name: "routesight_tls_cert_not_after_seconds",
 		Help: "Unix timestamp when the active CP TLS leaf certificate expires.",
 	})
-	masterKeyLoadFailTotal := prometheus.NewCounter(prometheus.CounterOpts{
+	masterKeyLoadFailTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "routesight_master_key_load_failures_total",
 		Help: "Total CP master key load or decryption verification failures.",
-	})
+	}, []string{"reason"})
 	reg.MustRegister(cpIsLeaderGauge, cpSafeModeGauge, auditWriteErrTotal, authzDeniedTotal, tlsCertNotAfter, masterKeyLoadFailTotal)
 	if certRel != nil && certRel.Leaf() != nil {
 		tlsCertNotAfter.Set(float64(certRel.Leaf().NotAfter.Unix()))
@@ -256,7 +261,7 @@ func New(opts Options) (*Server, error) {
 
 	keyMgr := keys.NewManager(mk, st)
 	if err := keyMgr.VerifyMasterKey(); err != nil {
-		masterKeyLoadFailTotal.Inc()
+		masterKeyLoadFailTotal.WithLabelValues("key_mismatch").Inc()
 		_ = auditLog.Close()
 		_ = st.Close()
 		return nil, fmt.Errorf("verify master key against stored PSKs: %w", err)
@@ -302,6 +307,7 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		cfg:                    cfg,
 		skipWatchdog:           opts.SkipWatchdog,
+		clockSkewFunc:          opts.ClockSkewFunc,
 		logger:                 logger,
 		store:                  st,
 		hpMgr:                  hpMgr,
@@ -366,7 +372,16 @@ func New(opts Options) (*Server, error) {
 		Store:            st,
 		Health:           hState,
 		OnStateChange:    s.broadcastStateChange,
-		Logger:           logger,
+		OnLeaderChange: func(isLeader bool) {
+			s.syncStatusMetrics()
+			s.broadcastStateChange()
+			if isLeader && s.clockSkewFunc != nil {
+				if handed, err := s.cluster.CheckClockSkewAndHandover(s.clockSkewFunc()); err == nil && handed {
+					s.logger.Warn("clock skew exceeded 5s ceiling; handed leadership to healthy voter")
+				}
+			}
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		_ = auditLog.Close()
@@ -403,6 +418,25 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	if s.clusterTrustReload != nil {
 		s.clusterTrustReload.StartPoll(runCtx)
+	}
+
+	if s.clockSkewFunc != nil {
+		go func() {
+			tk := time.NewTicker(5 * time.Second)
+			defer tk.Stop()
+			for {
+				select {
+				case <-runCtx.Done():
+					return
+				case <-tk.C:
+					if s.cluster.IsLeader() {
+						if handed, err := s.cluster.CheckClockSkewAndHandover(s.clockSkewFunc()); err == nil && handed {
+							s.logger.Warn("periodic clock-skew check exceeded 5s; handed leadership away")
+						}
+					}
+				}
+			}
+		}()
 	}
 
 	if s.cfg.BootstrapSingleNode != nil && bool(*s.cfg.BootstrapSingleNode) {
@@ -1009,6 +1043,16 @@ func (s *Server) FetchConfig(ctx context.Context, req *v1.FetchConfigRequest) (*
 				return &v1.FetchConfigResponse{Unchanged: true, VersionToken: b.GetVersionToken()}, nil
 			case <-ch:
 				ch = s.waitChannel()
+				if s.health.InSafeMode() {
+					return nil, auth.NewStatusError(codes.FailedPrecondition, "SAFE_MODE",
+						"control plane is in safe mode; config distribution paused until recovery completes", s.health.SafeModeReasons())
+				}
+				if !s.cluster.IsLeader() {
+					lid, laddr := s.cluster.LeaderAddress()
+					return nil, auth.NewStatusError(codes.FailedPrecondition, "NOT_LEADER",
+						fmt.Sprintf("this node is not leader (leader=%s addr=%s)", lid, laddr),
+						map[string]string{"leader_id": lid, "leader_address": laddr})
+				}
 				if err := s.reverifyLongPollAuth(ctx, agentID); err != nil {
 					return nil, err
 				}
@@ -1940,6 +1984,8 @@ func (s *Server) ResetHWM(ctx context.Context, req *v1.ResetHWMRequest) (*v1.Res
 	// Transition into recovery_pending so operator verifies state before resuming normal traffic.
 	_ = s.store.SetLocalFlag(store.LocalKeyRecoveryPending, true)
 	s.health.SetSafeMode("recovery_pending", "HWM reset; verify state and run cp recovery-complete")
+	s.syncStatusMetrics()
+	s.broadcastStateChange()
 	meta, _ := s.store.Meta()
 	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/ResetHWM", req, meta.MutationSeq, "OK", map[string]any{
 		"generation": cur,
@@ -2102,6 +2148,7 @@ func (s *Server) TransferLeadership(ctx context.Context, req *v1.TransferLeaders
 	if err := s.cluster.TransferLeadership(req.GetTargetNodeId()); err != nil {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "TRANSFER_FAILED", err.Error(), nil)
 	}
+	s.broadcastStateChange()
 	lid, _ := s.cluster.LeaderAddress()
 	meta, _ := s.store.Meta()
 	hash, aerr := s.recordMutationAudit(ctx, "/routesight.v1.HostAdmin/TransferLeadership", req, meta.MutationSeq, "OK", map[string]any{

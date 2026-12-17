@@ -129,13 +129,17 @@ func EncodeICMPBody(dst []byte, body ICMPBody, packetSize int) (int, error) {
 	_ = w.WriteUint32(body.InstanceIDLo)
 	_ = w.WriteUint32(body.Seq)
 	_ = w.WriteUint64(uint64(body.TimestampNS))
+	written := 0
 	if len(body.Padding) > 0 {
 		n := packetSize - ICMPBodyMinSize
 		if len(body.Padding) < n {
 			n = len(body.Padding)
 		}
 		_ = w.WriteBytes(body.Padding[:n])
+		written = n
 	}
+	// Zero any unwritten padding bytes so pooled/reused buffers never leak prior packet contents.
+	clear(dst[ICMPBodyMinSize+written : packetSize])
 	return packetSize, nil
 }
 
@@ -209,13 +213,17 @@ func EncodeProbe2(dst []byte, f Probe2Frame, packetSize int, signer *wirehmac.Si
 		bodyEnd -= wirehmac.TagSize
 	}
 	bodyLen := bodyEnd - Probe2HeaderSize
+	written := 0
 	if len(f.Body) > 0 {
 		n := bodyLen
 		if len(f.Body) < n {
 			n = len(f.Body)
 		}
 		copy(dst[Probe2HeaderSize:Probe2HeaderSize+n], f.Body[:n])
+		written = n
 	}
+	// Zero any unwritten body bytes so pooled/reused buffers never leak prior packet contents.
+	clear(dst[Probe2HeaderSize+written : bodyEnd])
 	if signer != nil {
 		tag := signer.Sign16(dst[:bodyEnd])
 		copy(dst[bodyEnd:packetSize], tag[:])

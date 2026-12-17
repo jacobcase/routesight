@@ -11,11 +11,11 @@
 #   daemon config (logs a startup WARN; strictly loopback-only).
 #   Bring-up:   docker compose -f deploy/compose/monitoring-stack.yml up -d
 #
-# Authenticated TLS mode (dev parity with production `authorization_file` + TLS):
+# Authenticated TLS mode (dev parity with production `bearer_token_path` + TLS):
 #   docker compose -f deploy/compose/monitoring-stack.yml --profile tls up -d
 #   Mount a dev cert/key/vmauth config under ./tls/ routing `/api/v1/write` to
 #   victoriametrics:8428 and `/insert/jsonline` to victorialogs:9428, and point
-#   daemons at https://127.0.0.1:8427/api/v1/write and https://127.0.0.1:8427.
+#   daemons at https://127.0.0.1:8427/api/v1/write and https://127.0.0.1:8427/insert/jsonline.
 #
 # Note on macOS (Docker Desktop / OrbStack / Lima):
 #   Linux agents require host networking and CAP_NET_RAW; run the monitoring
@@ -55,6 +55,24 @@ services:
     restart: unless-stopped
     # Same scratch-image caveat as VM — no shell-callable healthcheck.
 
+  vmalert:
+    image: victoriametrics/vmalert:v1.140.0
+    container_name: routesight-vmalert
+    ports:
+      - "127.0.0.1:8880:8880"
+    volumes:
+      - ../../dashboards/alerts:/etc/vmalert/rules:ro
+    command:
+      - "--rule=/etc/vmalert/rules/*.yaml"
+      - "--datasource.url=http://victoriametrics:8428"
+      - "--remoteWrite.url=http://victoriametrics:8428"
+      - "--remoteRead.url=http://victoriametrics:8428"
+      - "--evaluationInterval=15s"
+      - "--httpListenAddr=:8880"
+    depends_on:
+      - victoriametrics
+    restart: unless-stopped
+
   grafana:
     image: grafana/grafana:13.0.1
     container_name: routesight-grafana
@@ -63,6 +81,7 @@ services:
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../dashboards:/var/lib/grafana/dashboards/routesight:ro
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin

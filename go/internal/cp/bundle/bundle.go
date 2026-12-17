@@ -22,12 +22,12 @@ const MaxBundleBytes = 32 * 1024 * 1024
 
 // RenderInput collects the immutable snapshot inputs required to render one AgentBundle.
 type RenderInput struct {
-	AgentID     string
-	Validated   *config.ValidatedMesh
-	Meta        store.MetaSnapshot
-	RegMap      map[string]store.AgentRegRecord
-	KeyMgr      *keys.Manager
-	RedactKeys  bool
+	AgentID    string
+	Validated  *config.ValidatedMesh
+	Meta       store.MetaSnapshot
+	RegMap     map[string]store.AgentRegRecord
+	KeyMgr     *keys.Manager
+	RedactKeys bool
 }
 
 // Render builds a self-contained, content-hashed AgentBundle for in.AgentID.

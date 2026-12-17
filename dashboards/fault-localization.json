@@ -1,17 +1,69 @@
 {
   "uid": "routesight-fault-localization",
   "title": "RouteSight — Fault Localization",
+  "description": "Isolate degraded probe pairs, failure error reasons, listener wire-HMAC/replay drops, DNS/egress denials, and live path/PMTUD events.",
+  "tags": ["routesight", "fault", "triage"],
+  "timezone": "utc",
+  "editable": true,
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "15s",
+  "time": {"from": "now-1h", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "name": "agent",
+        "label": "Agent",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+        "query": "label_values(routesight_probe_samples_total, agent)",
+        "includeAll": true,
+        "multi": true,
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "refresh": 2
+      },
+      {
+        "name": "target",
+        "label": "Target",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+        "query": "label_values(routesight_probe_samples_total{agent=~\"$agent\"}, target)",
+        "includeAll": true,
+        "multi": true,
+        "current": {"selected": true, "text": "All", "value": "$__all"},
+        "refresh": 2
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
       "type": "table",
       "title": "Top Degraded Pairs (Loss > 0)",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 8},
-      "targets": [{"expr": "topk(25, routesight:probe_loss_ratio:5m > 0)", "instant": true}]
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 0.01},
+              {"color": "red", "value": 0.05}
+            ]
+          }
+        }
+      },
+      "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Value"}]},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(25, routesight:probe_loss_ratio:5m{agent=~\"$agent\", target=~\"$target\"} > 0)",
+          "instant": true,
+          "format": "table"
+        }
+      ]
     },
     {
       "id": 2,
@@ -19,9 +71,19 @@
       "title": "ICMP Redirects & Queue Drops",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 0, "y": 8, "w": 12, "h": 7},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
       "targets": [
-        {"expr": "rate(routesight_icmperr_redirects_dropped_total[5m])", "legendFormat": "redirects {{agent}}"},
-        {"expr": "rate(routesight_icmperr_queue_drops_total[5m])", "legendFormat": "queue drops {{agent}}"}
+        {
+          "refId": "A",
+          "expr": "rate(routesight_icmperr_redirects_dropped_total{agent=~\"$agent\"}[5m])",
+          "legendFormat": "redirects {{agent}}"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(routesight_icmperr_queue_drops_total{agent=~\"$agent\"}[5m])",
+          "legendFormat": "queue drops {{agent}}"
+        }
       ]
     },
     {
@@ -30,7 +92,100 @@
       "title": "Probe Failures by Error Reason",
       "datasource": {"type": "prometheus", "uid": "routesight-vm"},
       "gridPos": {"x": 12, "y": 8, "w": 12, "h": 7},
-      "targets": [{"expr": "sum by (outcome) (rate(routesight_probe_samples_total{outcome!=\"ok\"}[5m]))", "legendFormat": "{{outcome}}"}]
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": ["sum", "lastNotNull"]}, "tooltip": {"mode": "multi"}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\", outcome!=\"ok\"}[5m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Top Slowest Pairs (RTT p95)",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 0.1},
+              {"color": "red", "value": 0.25}
+            ]
+          }
+        }
+      },
+      "options": {"showHeader": true, "sortBy": [{"desc": true, "displayName": "Value"}]},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(25, routesight:probe_rtt_p95:5m{agent=~\"$agent\", target=~\"$target\"})",
+          "instant": true,
+          "format": "table"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Listener Wire-HMAC Auth Failures & Replay Drops",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+      "gridPos": {"x": 0, "y": 15, "w": 12, "h": 7},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (agent, listener) (rate(routesight_listener_auth_failures_total{agent=~\"$agent\"}[5m]))",
+          "legendFormat": "auth {{agent}}/{{listener}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (agent, listener) (rate(routesight_listener_replay_drops_total{agent=~\"$agent\"}[5m]))",
+          "legendFormat": "replay {{agent}}/{{listener}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "DNS Unresolved & Egress Policy Denials",
+      "datasource": {"type": "prometheus", "uid": "routesight-vm"},
+      "gridPos": {"x": 12, "y": 15, "w": 12, "h": 7},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (agent) (rate(routesight_dns_unresolved_total{agent=~\"$agent\"}[5m]))",
+          "legendFormat": "dns unresolved {{agent}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (agent) (rate(routesight_egress_denied_total{agent=~\"$agent\"}[5m]))",
+          "legendFormat": "egress denied {{agent}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "logs",
+      "title": "Recent Path Trace & PMTUD Events (VictoriaLogs)",
+      "datasource": {"type": "victoriametrics-logs-datasource", "uid": "routesight-vl"},
+      "gridPos": {"x": 0, "y": 22, "w": 24, "h": 9},
+      "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "service:=\"events\" AND event_type:in(\"probe:path_trace\", \"probe:path_hop\", \"probe:pmtud_sweep\")"
+        }
+      ]
     }
   ]
 }

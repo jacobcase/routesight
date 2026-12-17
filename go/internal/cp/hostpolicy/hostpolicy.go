@@ -39,15 +39,15 @@ type Manager struct {
 
 	applyMu sync.Mutex
 
-	mu          sync.RWMutex
-	rawYAML     []byte
-	sha256Hex   string
-	hp          *config.HostPolicy
-	matcher     *auth.Matcher
-	crlByPath   map[string]map[crlKey]map[string]struct{}
-	crlRevoked  map[crlKey]map[string]struct{} // merged crlKey -> set of canonical lowercase hex serials
-	localRev    map[string]string              // canonical lowercase hex serial -> reason
-	trustRoots  func() []*x509.Certificate
+	mu         sync.RWMutex
+	rawYAML    []byte
+	sha256Hex  string
+	hp         *config.HostPolicy
+	matcher    *auth.Matcher
+	crlByPath  map[string]map[crlKey]map[string]struct{}
+	crlRevoked map[crlKey]map[string]struct{} // merged crlKey -> set of canonical lowercase hex serials
+	localRev   map[string]string              // canonical lowercase hex serial -> reason
+	trustRoots func() []*x509.Certificate
 }
 
 // Load initializes Manager from path (enforcing CheckHostPolicyFile hardening)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jacobcase/routesight/go/internal/listeners"
 	"github.com/jacobcase/routesight/go/internal/platform"
 	v1 "github.com/jacobcase/routesight/go/internal/proto/v1"
+	"github.com/jacobcase/routesight/go/internal/tlsutil"
 	"github.com/jacobcase/routesight/go/internal/wire"
 )
 
@@ -67,15 +69,78 @@ func RunOnce(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 	}
 }
 
+var (
+	icmpRxPool = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
+	udpRxPool  = sync.Pool{New: func() any { b := make([]byte, 2048); return &b }}
+)
+
+// EncodeICMPEchoPacket writes an ICMPv4 or ICMPv6 Echo Request into dst using
+// the masked 16-bit Echo.ID (uint16(instance_id_lo & 0xffff)) and the full
+// RouteSight ICMP body. For IPv6 the checksum field is left zero so the kernel
+// computes it over the IPv6 pseudo-header per RFC 3542.
+func EncodeICMPEchoPacket(dst []byte, ipv6 bool, instID wire.InstanceID, seq uint32, tsNs int64, payloadBytes int) (int, error) {
+	if payloadBytes < wire.ICMPBodyMinSize {
+		payloadBytes = wire.ICMPBodyMinSize
+	}
+	total := 8 + payloadBytes
+	if len(dst) < total {
+		return 0, fmt.Errorf("icmp buffer too small: %d < %d", len(dst), total)
+	}
+	var echoType byte = 8
+	if ipv6 {
+		echoType = 128
+	}
+	dst[0] = echoType
+	dst[1] = 0
+	dst[2] = 0
+	dst[3] = 0
+	binary.BigEndian.PutUint16(dst[4:6], instID.EchoID())
+	binary.BigEndian.PutUint16(dst[6:8], uint16(seq))
+	if _, err := wire.EncodeICMPBody(dst[8:total], wire.ICMPBody{
+		InstanceIDLo: instID.Lo32(),
+		Seq:          seq,
+		TimestampNS:  tsNs,
+	}, payloadBytes); err != nil {
+		return 0, err
+	}
+	if !ipv6 {
+		binary.BigEndian.PutUint16(dst[2:4], icmpChecksum(dst[:total]))
+	}
+	return total, nil
+}
+
+// MatchICMPEchoReply parses a raw ICMPv4 (with optional outer IPv4 header) or
+// ICMPv6 packet and verifies type, code==0, masked Echo.ID, uint16(seq), and
+// the full 32-bit InstanceIDLo + 32-bit Seq inside the RouteSight ICMP body.
+func MatchICMPEchoReply(raw []byte, ipv6 bool, instID wire.InstanceID, seq uint32) (wire.ICMPBody, bool) {
+	msg := raw
+	var replyType byte
+	if ipv6 {
+		replyType = 129
+	} else if len(msg) >= 20 && (msg[0]>>4) == 4 {
+		ihl := int(msg[0]&0x0f) * 4
+		if ihl >= 20 && len(msg) >= ihl+8 {
+			msg = msg[ihl:]
+		}
+	}
+	if len(msg) < 8+wire.ICMPBodyMinSize || msg[0] != replyType || msg[1] != 0 {
+		return wire.ICMPBody{}, false
+	}
+	if binary.BigEndian.Uint16(msg[4:6]) != instID.EchoID() || binary.BigEndian.Uint16(msg[6:8]) != uint16(seq) {
+		return wire.ICMPBody{}, false
+	}
+	body, err := wire.DecodeICMPBody(msg[8:])
+	if err != nil || body.InstanceIDLo != instID.Lo32() || body.Seq != seq {
+		return wire.ICMPBody{}, false
+	}
+	return body, true
+}
+
 // Probe 1: ICMP Echo (supports unprivileged udp4/udp6 ICMP sockets and raw fallback).
 func runICMP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr, instID wire.InstanceID, out Outcome) Outcome {
 	network := "ip4:icmp"
-	var echoType byte = 8
-	var replyType byte
 	if dst.Is6() {
 		network = "ip6:ipv6-icmp"
-		echoType = 128
-		replyType = 129
 	}
 
 	conn, err := net.Dial(network, dst.String())
@@ -100,27 +165,24 @@ func runICMP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 	if payloadBytes < wire.ICMPBodyMinSize {
 		payloadBytes = wire.ICMPBodyMinSize
 	}
-	pkt := make([]byte, 8+payloadBytes)
-	pkt[0] = echoType
-	pkt[1] = 0
-	binary.BigEndian.PutUint16(pkt[4:6], instID.EchoID())
-	binary.BigEndian.PutUint16(pkt[6:8], uint16(seq))
+	txPtr := udpRxPool.Get().(*[]byte)
+	defer udpRxPool.Put(txPtr)
+	pkt := *txPtr
+	if len(pkt) < 8+payloadBytes {
+		pkt = make([]byte, 8+payloadBytes)
+	}
 
 	t0 := platform.BootTimeNow().Nanoseconds()
-	_, _ = wire.EncodeICMPBody(pkt[8:], wire.ICMPBody{
-		InstanceIDLo: instID.Lo32(),
-		Seq:          seq,
-		TimestampNS:  t0,
-	}, payloadBytes)
-	if !dst.Is6() {
-		cs := icmpChecksum(pkt)
-		binary.BigEndian.PutUint16(pkt[2:4], cs)
+	pktLen, err := EncodeICMPEchoPacket(pkt, dst.Is6(), instID, seq, t0, payloadBytes)
+	if err != nil {
+		out.ErrorReason = "encode_failed"
+		return out
 	}
 
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	}
-	if _, err := conn.Write(pkt); err != nil {
+	if _, err := conn.Write(pkt[:pktLen]); err != nil {
 		if errors.Is(err, syscall.EMSGSIZE) {
 			out.ErrorReason = "emsgsize"
 			return out
@@ -129,7 +191,9 @@ func runICMP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 		return out
 	}
 
-	buf := make([]byte, 65535)
+	rxPtr := icmpRxPool.Get().(*[]byte)
+	defer icmpRxPool.Put(rxPtr)
+	buf := *rxPtr
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
@@ -137,22 +201,7 @@ func runICMP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr
 			return out
 		}
 		t1 := platform.BootTimeNow().Nanoseconds()
-		// Strip IPv4 header on raw ip4:icmp sockets if present.
-		msg := buf[:n]
-		if !dst.Is6() && len(msg) >= 20 && (msg[0]>>4) == 4 {
-			ihl := int(msg[0]&0x0f) * 4
-			if ihl >= 20 && len(msg) >= ihl+8 {
-				msg = msg[ihl:]
-			}
-		}
-		if len(msg) < 8+wire.ICMPBodyMinSize || msg[0] != replyType || msg[1] != 0 {
-			continue
-		}
-		if binary.BigEndian.Uint16(msg[4:6]) != instID.EchoID() || binary.BigEndian.Uint16(msg[6:8]) != uint16(seq) {
-			continue
-		}
-		body, err := wire.DecodeICMPBody(msg[8:])
-		if err != nil || body.InstanceIDLo != instID.Lo32() || body.Seq != seq {
+		if _, ok := MatchICMPEchoReply(buf[:n], dst.Is6(), instID, seq); !ok {
 			continue
 		}
 		if t1 > t0 {
@@ -218,8 +267,12 @@ func runUDPTwoWay(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip
 	}
 	spacing := time.Duration(spec.GetBurstSpacingMs()) * time.Millisecond
 
-	txBuf := make([]byte, pktSize)
-	rxBuf := make([]byte, 2048)
+	txPtr := udpRxPool.Get().(*[]byte)
+	defer udpRxPool.Put(txPtr)
+	rxPtr := udpRxPool.Get().(*[]byte)
+	defer udpRxPool.Put(rxPtr)
+	txBuf := (*txPtr)[:pktSize]
+	rxBuf := *rxPtr
 	var totalRTT int64
 	var successes int
 
@@ -291,29 +344,10 @@ burstLoop:
 		t1Mono := platform.BootTimeNow().Nanoseconds()
 		t4Wall := time.Now().UnixNano()
 
-		rawRTT := t1Mono - t0Mono
-		if rawRTT < 0 {
-			rawRTT = 0
-		}
-		// Clamp reflect_delay_100ns so it can never exceed rawRTT.
-		reflectNs := int64(reply.ReflectDelay100) * 100
-		if reflectNs > rawRTT {
-			reflectNs = rawRTT
-		}
-		netRTT := rawRTT - reflectNs
+		netRTT, qf, qr, ipdv, rebased := ComputeProbe2Metrics(t0Mono, t1Mono, t1Wall, t4Wall, reply, owd)
 		totalRTT += netRTT
 		successes++
-
 		if owd != nil {
-			// Compute real 32-bit 100ns signed OWD legs from wall-clock timestamps:
-			//   fwd = t2 - t1,  rev = t4 - t3  where t3 = t2 + reflect_delay_100ns
-			t1_100 := uint32((t1Wall / 100) & 0xffffffff)
-			t2_100 := reply.RecvTimestamp100
-			t3_100 := t2_100 + reply.ReflectDelay100
-			t4_100 := uint32((t4Wall / 100) & 0xffffffff)
-			rawFwdNs := int64(int32(t2_100-t1_100)) * 100
-			rawRevNs := int64(int32(t4_100-t3_100)) * 100
-			qf, qr, ipdv, rebased := owd.Observe(netRTT, rawFwdNs, rawRevNs)
 			out.OWDForward = qf
 			out.OWDReverse = qr
 			out.Jitter = ipdv
@@ -381,16 +415,7 @@ func runTCP(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Addr,
 		if serverName == "" {
 			serverName = spec.GetTargetAddress()
 		}
-		tlsCfg := &tls.Config{
-			MinVersion: tls.VersionTLS13,
-			ServerName: serverName,
-		}
-		if env.TLSClient != nil {
-			tlsCfg = env.TLSClient.Clone()
-			if serverName != "" {
-				tlsCfg.ServerName = serverName
-			}
-		}
+		tlsCfg := tlsutil.ProbeTLSConfig(env.TLSClient, serverName)
 		tTLS0 := platform.BootTimeNow().Nanoseconds()
 		tlsConn := tls.Client(rawConn, tlsCfg)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
@@ -806,6 +831,32 @@ func runPMTUD(ctx context.Context, env RunEnv, spec *v1.ProbeSpec, dst netip.Add
 		})
 	}
 	return out
+}
+
+// ComputeProbe2Metrics calculates the clamped network RTT and optional OWD/IPDV
+// queueing deltas for a matched Probe 2 reply without heap allocations.
+func ComputeProbe2Metrics(t0Mono, t1Mono, t1Wall, t4Wall int64, reply wire.Probe2Frame, owd *OWDTracker) (netRTT int64, qf, qr, ipdv time.Duration, rebased bool) {
+	rawRTT := t1Mono - t0Mono
+	if rawRTT < 0 {
+		rawRTT = 0
+	}
+	reflectNs := int64(reply.ReflectDelay100) * 100
+	if reflectNs > rawRTT {
+		reflectNs = rawRTT
+	}
+	netRTT = rawRTT - reflectNs
+	if owd != nil {
+		// Compute real 32-bit 100ns signed OWD legs from wall-clock timestamps:
+		//   fwd = t2 - t1,  rev = t4 - t3  where t3 = t2 + reflect_delay_100ns
+		t1_100 := uint32((t1Wall / 100) & 0xffffffff)
+		t2_100 := reply.RecvTimestamp100
+		t3_100 := t2_100 + reply.ReflectDelay100
+		t4_100 := uint32((t4Wall / 100) & 0xffffffff)
+		rawFwdNs := int64(int32(t2_100-t1_100)) * 100
+		rawRevNs := int64(int32(t4_100-t3_100)) * 100
+		qf, qr, ipdv, rebased = owd.Observe(netRTT, rawFwdNs, rawRevNs)
+	}
+	return netRTT, qf, qr, ipdv, rebased
 }
 
 func icmpChecksum(data []byte) uint16 {

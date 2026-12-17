@@ -26,22 +26,22 @@ const (
 type Action string
 
 const (
-	ActionAgentFetchConfig      Action = "agent.fetch_config"
-	ActionMeshRead              Action = "mesh.read"
-	ActionMeshWrite             Action = "mesh.write"
-	ActionInventoryRead         Action = "inventory.read"
-	ActionInventoryWrite        Action = "inventory.write"
-	ActionPSKRead               Action = "psk.read"
-	ActionPSKRotate             Action = "psk.rotate"
-	ActionClusterRead           Action = "cluster.read"
-	ActionClusterAdmin          Action = "cluster.admin"
-	ActionHostPolicyRead        Action = "host_policy.read"
-	ActionHostPolicyWrite       Action = "host_policy.write"
-	ActionHostRevoke            Action = "host.revoke"
-	ActionHostHWMReset          Action = "host.hwm_reset"
-	ActionHostRecoveryComplete  Action = "host.recovery_complete"
-	ActionAuditRead             Action = "audit.read"
-	ActionAgentAdminRead        Action = "agent_admin.read"
+	ActionAgentFetchConfig     Action = "agent.fetch_config"
+	ActionMeshRead             Action = "mesh.read"
+	ActionMeshWrite            Action = "mesh.write"
+	ActionInventoryRead        Action = "inventory.read"
+	ActionInventoryWrite       Action = "inventory.write"
+	ActionPSKRead              Action = "psk.read"
+	ActionPSKRotate            Action = "psk.rotate"
+	ActionClusterRead          Action = "cluster.read"
+	ActionClusterAdmin         Action = "cluster.admin"
+	ActionHostPolicyRead       Action = "host_policy.read"
+	ActionHostPolicyWrite      Action = "host_policy.write"
+	ActionHostRevoke           Action = "host.revoke"
+	ActionHostHWMReset         Action = "host.hwm_reset"
+	ActionHostRecoveryComplete Action = "host.recovery_complete"
+	ActionAuditRead            Action = "audit.read"
+	ActionAgentAdminRead       Action = "agent_admin.read"
 )
 
 // IsReadOnly reports whether the action does not mutate durable state.
@@ -106,43 +106,43 @@ func RoleAllows(r Role, a Action) bool {
 // Unlisted methods are denied with PermissionDenied.
 var RPCActionMap = map[string]Action{
 	// ControlPlane service
-	"/routesight.v1.ControlPlane/FetchConfig":          ActionAgentFetchConfig,
-	"/routesight.v1.ControlPlane/GetMeshConfig":        ActionMeshRead,
-	"/routesight.v1.ControlPlane/ValidateMeshConfig":   ActionMeshRead,
-	"/routesight.v1.ControlPlane/DiffMeshConfig":       ActionMeshRead,
-	"/routesight.v1.ControlPlane/ApplyMeshConfig":      ActionMeshWrite,
+	"/routesight.v1.ControlPlane/FetchConfig":           ActionAgentFetchConfig,
+	"/routesight.v1.ControlPlane/GetMeshConfig":         ActionMeshRead,
+	"/routesight.v1.ControlPlane/ValidateMeshConfig":    ActionMeshRead,
+	"/routesight.v1.ControlPlane/DiffMeshConfig":        ActionMeshRead,
+	"/routesight.v1.ControlPlane/ApplyMeshConfig":       ActionMeshWrite,
 	"/routesight.v1.ControlPlane/GetInventory":          ActionInventoryRead,
 	"/routesight.v1.ControlPlane/ListInventorySources":  ActionInventoryRead,
 	"/routesight.v1.ControlPlane/DiffInventory":         ActionInventoryRead,
 	"/routesight.v1.ControlPlane/ApplyInventory":        ActionInventoryWrite,
 	"/routesight.v1.ControlPlane/DeleteInventorySource": ActionInventoryWrite,
 	"/routesight.v1.ControlPlane/DeleteInventoryAgent":  ActionInventoryWrite,
-	"/routesight.v1.ControlPlane/ListAgents":           ActionInventoryRead,
-	"/routesight.v1.ControlPlane/GetAgentBundle":       ActionMeshRead,
-	"/routesight.v1.ControlPlane/GetStatus":            ActionClusterRead,
-	"/routesight.v1.ControlPlane/GetVersion":           ActionClusterRead,
-	"/routesight.v1.ControlPlane/ExplainEgress":        ActionMeshRead,
+	"/routesight.v1.ControlPlane/ListAgents":            ActionInventoryRead,
+	"/routesight.v1.ControlPlane/GetAgentBundle":        ActionMeshRead,
+	"/routesight.v1.ControlPlane/GetStatus":             ActionClusterRead,
+	"/routesight.v1.ControlPlane/GetVersion":            ActionClusterRead,
+	"/routesight.v1.ControlPlane/ExplainEgress":         ActionMeshRead,
 
 	// PSKService
-	"/routesight.v1.PSKService/ListPSKs":     ActionPSKRead,
-	"/routesight.v1.PSKService/RotatePSK":    ActionPSKRotate,
+	"/routesight.v1.PSKService/ListPSKs":           ActionPSKRead,
+	"/routesight.v1.PSKService/RotatePSK":          ActionPSKRotate,
 	"/routesight.v1.PSKService/EmergencyRevokePSK": ActionPSKRotate,
 
 	// HostAdmin service
-	"/routesight.v1.HostAdmin/GetHostPolicy":      ActionHostPolicyRead,
-	"/routesight.v1.HostAdmin/ApplyHostPolicy":    ActionHostPolicyWrite,
-	"/routesight.v1.HostAdmin/RevokeCert":         ActionHostRevoke,
-	"/routesight.v1.HostAdmin/ResetHWM":           ActionHostHWMReset,
-	"/routesight.v1.HostAdmin/CompleteRecovery":   ActionHostRecoveryComplete,
-	"/routesight.v1.HostAdmin/InspectAudit":       ActionAuditRead,
-	"/routesight.v1.HostAdmin/BootstrapCluster":   ActionClusterAdmin,
-	"/routesight.v1.HostAdmin/RecoverCluster":     ActionClusterAdmin,
-	"/routesight.v1.HostAdmin/GetClusterStatus":   ActionClusterRead,
-	"/routesight.v1.HostAdmin/JoinVoter":          ActionClusterAdmin,
-	"/routesight.v1.HostAdmin/RemoveServer":       ActionClusterAdmin,
-	"/routesight.v1.HostAdmin/TransferLeadership": ActionClusterAdmin,
+	"/routesight.v1.HostAdmin/GetHostPolicy":       ActionHostPolicyRead,
+	"/routesight.v1.HostAdmin/ApplyHostPolicy":     ActionHostPolicyWrite,
+	"/routesight.v1.HostAdmin/RevokeCert":          ActionHostRevoke,
+	"/routesight.v1.HostAdmin/ResetHWM":            ActionHostHWMReset,
+	"/routesight.v1.HostAdmin/CompleteRecovery":    ActionHostRecoveryComplete,
+	"/routesight.v1.HostAdmin/InspectAudit":        ActionAuditRead,
+	"/routesight.v1.HostAdmin/BootstrapCluster":    ActionClusterAdmin,
+	"/routesight.v1.HostAdmin/RecoverCluster":      ActionClusterAdmin,
+	"/routesight.v1.HostAdmin/GetClusterStatus":    ActionClusterRead,
+	"/routesight.v1.HostAdmin/JoinVoter":           ActionClusterAdmin,
+	"/routesight.v1.HostAdmin/RemoveServer":        ActionClusterAdmin,
+	"/routesight.v1.HostAdmin/TransferLeadership":  ActionClusterAdmin,
 	"/routesight.v1.HostAdmin/UpgradeFeatureLevel": ActionClusterAdmin,
-	"/routesight.v1.HostAdmin/TakeSnapshot":       ActionClusterAdmin,
+	"/routesight.v1.HostAdmin/TakeSnapshot":        ActionClusterAdmin,
 
 	// ClusterService (peer-to-peer mTLS; authenticated separately by cluster SAN check)
 	"/routesight.v1.ClusterService/Announce": ActionClusterAdmin,

@@ -23,7 +23,9 @@ jobs:
       - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go/go.mod
-          cache-dependency-path: go/go.sum
+          cache-dependency-path: |
+            go/go.sum
+            go/tools.sum
 
       - name: Pre-build supply-chain environment check
         run: |
@@ -39,8 +41,12 @@ jobs:
           test -z "${GONOSUMDB:-}"
           test -z "${GONOPROXY:-}"
           test -z "${GOPRIVATE:-}"
-          ! git grep -nE '@latest($|[^A-Za-z0-9])' -- 'go/Makefile' '.github/workflows/'
-          ! git grep -n 'semgrep --config p/' -- 'go/Makefile' '.github/workflows/'
+          ! git grep -nE '[@]latest($|[^A-Za-z0-9])' -- 'go/Makefile' '.github/workflows/'
+          ! git grep -nE 'semgrep --config [p]/' -- 'go/Makefile' '.github/workflows/'
+
+      - name: Verify protobuf schema
+        working-directory: go
+        run: go tool -modfile=tools.mod buf lint ../proto
 
       - name: Verify modules
         working-directory: go
@@ -48,18 +54,24 @@ jobs:
           go mod verify
           go mod tidy -diff
 
+      - name: Zero-allocation hot-path gates
+        working-directory: go
+        run: make test-zero-alloc
+
       - name: Test with race detector
         working-directory: go
-        run: go test -race ./...
+        run: go test -race -count=1 ./...
 
       - name: Build binary
         working-directory: go
-        run: go build -o bin/routesight ./cmd/routesight
+        run: make build
 
-      - name: Vet and lint
+      - name: Vet, format, lint, and vulnerability scan
         working-directory: go
         run: |
           go vet ./...
           go tool -modfile=tools.mod golangci-lint run ./...
           go tool -modfile=tools.mod staticcheck ./...
+          out="$(go tool -modfile=tools.mod gofumpt -l .)"
+          if [ -n "$out" ]; then echo "gofumpt unformatted files:"; echo "$out"; exit 1; fi
           go tool -modfile=tools.mod govulncheck ./...

@@ -42,17 +42,17 @@ const (
 
 // Command is replicated via Raft log and applied deterministically to state.db.
 type Command struct {
-	Type           CmdType             `json:"type"`
-	ClusterEpoch   string              `json:"cluster_epoch,omitempty"`
-	MeshYAML       []byte              `json:"mesh_yaml,omitempty"`
-	InventoryYAML  []byte              `json:"inventory_yaml,omitempty"`
-	Source         string              `json:"source,omitempty"`
-	SourceYAML     []byte              `json:"source_yaml,omitempty"`
-	AgentID        string              `json:"agent_id,omitempty"`
-	ExpectedGen    *uint64             `json:"expected_gen,omitempty"`
-	NewPSK         *store.EncryptedPSK `json:"new_psk,omitempty"`
-	RevokedKeyID   uint32              `json:"revoked_key_id,omitempty"`
-	FeatureLevel   uint32              `json:"feature_level,omitempty"`
+	Type          CmdType             `json:"type"`
+	ClusterEpoch  string              `json:"cluster_epoch,omitempty"`
+	MeshYAML      []byte              `json:"mesh_yaml,omitempty"`
+	InventoryYAML []byte              `json:"inventory_yaml,omitempty"`
+	Source        string              `json:"source,omitempty"`
+	SourceYAML    []byte              `json:"source_yaml,omitempty"`
+	AgentID       string              `json:"agent_id,omitempty"`
+	ExpectedGen   *uint64             `json:"expected_gen,omitempty"`
+	NewPSK        *store.EncryptedPSK `json:"new_psk,omitempty"`
+	RevokedKeyID  uint32              `json:"revoked_key_id,omitempty"`
+	FeatureLevel  uint32              `json:"feature_level,omitempty"`
 }
 
 // ApplyResult is returned from FSM.Apply for every committed Raft log entry.
@@ -97,19 +97,21 @@ type Config struct {
 	Store            *store.Store
 	Health           *health.State
 	OnStateChange    func()
+	OnLeaderChange   func(isLeader bool)
 	Logger           *slog.Logger
 }
 
 // Node wraps embedded hashicorp/raft, custom bbolt raft.db, external snapshots,
 // and our deterministic state.db FSM.
 type Node struct {
-	cfg       Config
-	raftCfg   *raft.Config
-	raft      *raft.Raft
-	raftStore *BoltRaftStore
-	snapStore raft.SnapshotStore
-	transport raft.Transport
-	fsm       *fsm
+	cfg         Config
+	raftCfg     *raft.Config
+	raft        *raft.Raft
+	raftStore   *BoltRaftStore
+	snapStore   raft.SnapshotStore
+	transport   raft.Transport
+	fsm         *fsm
+	watchCancel context.CancelFunc
 
 	mu     sync.RWMutex
 	closed bool
@@ -128,9 +130,14 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 
 	// Enforce startup HWM anti-rollback check BEFORE starting Raft so a rolled-back
-	// state.db cannot participate in consensus or overwrite local HWM state.
-	if _, err := cfg.Store.CheckAndUpdateHWM(); err != nil && cfg.Health != nil {
+	// state.db cannot participate in consensus, vote, win elections, or catch up and
+	// silently self-clear safe mode.
+	if _, err := cfg.Store.CheckAndUpdateHWM(); err != nil {
+		if cfg.Health == nil {
+			return nil, fmt.Errorf("startup HWM violation: %w", err)
+		}
 		cfg.Health.SetSafeMode("hwm_violation", err.Error())
+		return &Node{cfg: cfg}, nil
 	}
 
 	rStore, err := OpenBoltRaftStore(filepath.Join(cfg.StateDir, "raft.db"))
@@ -196,12 +203,43 @@ func NewNode(cfg Config) (*Node, error) {
 		transport: trans,
 		fsm:       f,
 	}
+	n.startLeaderWatcherLocked(r)
 
 	return n, nil
 }
 
+func (n *Node) startLeaderWatcherLocked(r *raft.Raft) {
+	if n.watchCancel != nil {
+		n.watchCancel()
+		n.watchCancel = nil
+	}
+	if r == nil || n.cfg.OnLeaderChange == nil {
+		return
+	}
+	wctx, wcancel := context.WithCancel(context.Background())
+	n.watchCancel = wcancel
+	lch := r.LeaderCh()
+	cb := n.cfg.OnLeaderChange
+	go func() {
+		for {
+			select {
+			case <-wctx.Done():
+				return
+			case isLeader, ok := <-lch:
+				if !ok {
+					return
+				}
+				cb(isLeader)
+			}
+		}
+	}()
+}
+
 // Bootstrap initializes a fresh single-node Raft cluster with a new cluster_epoch.
 func (n *Node) Bootstrap(ctx context.Context) (string, error) {
+	if n.raftHandle() == nil {
+		return "", errors.New("raft is disabled while node is in HWM safe mode")
+	}
 	hasState, err := raft.HasExistingState(n.raftStore, n.raftStore, n.snapStore)
 	if err == nil && hasState {
 		meta, _ := n.cfg.Store.Meta()
@@ -260,6 +298,14 @@ func (n *Node) RecoverCluster(ctx context.Context) (string, error) {
 		n.mu.Unlock()
 		return "", errors.New("cluster node is closed")
 	}
+	if n.raft == nil {
+		n.mu.Unlock()
+		return "", errors.New("raft is disabled while node is in HWM safe mode; reset HWM and restart first")
+	}
+	if n.watchCancel != nil {
+		n.watchCancel()
+		n.watchCancel = nil
+	}
 	if err := n.raft.Shutdown().Error(); err != nil {
 		n.mu.Unlock()
 		return "", fmt.Errorf("shutdown raft before recovery: %w", err)
@@ -283,7 +329,11 @@ func (n *Node) RecoverCluster(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("restart raft after recovery: %w", err)
 	}
 	n.raft = r
+	n.startLeaderWatcherLocked(r)
 	n.mu.Unlock()
+	if n.cfg.OnStateChange != nil {
+		n.cfg.OnStateChange()
+	}
 
 	if err := n.WaitForLeader(ctx, 10*time.Second); err != nil {
 		return "", err
@@ -309,7 +359,11 @@ func (n *Node) WaitForLeader(ctx context.Context, timeout time.Duration) error {
 	tk := time.NewTicker(25 * time.Millisecond)
 	defer tk.Stop()
 	for {
-		addr, id := n.raftHandle().LeaderWithID()
+		r := n.raftHandle()
+		if r == nil {
+			return errors.New("raft is disabled while node is in HWM safe mode")
+		}
+		addr, id := r.LeaderWithID()
 		if addr != "" && id != "" {
 			return nil
 		}
@@ -325,17 +379,25 @@ func (n *Node) WaitForLeader(ctx context.Context, timeout time.Duration) error {
 
 // IsLeader reports whether this node is currently the Raft leader.
 func (n *Node) IsLeader() bool {
-	return n.raftHandle().State() == raft.Leader
+	r := n.raftHandle()
+	return r != nil && r.State() == raft.Leader
 }
 
 // LeaderAddress returns the current leader's (id, address).
 func (n *Node) LeaderAddress() (string, string) {
-	addr, id := n.raftHandle().LeaderWithID()
+	r := n.raftHandle()
+	if r == nil {
+		return "", ""
+	}
+	addr, id := r.LeaderWithID()
 	return string(id), string(addr)
 }
 
 // Apply proposes cmd through Raft consensus and returns the deterministic ApplyResult.
 func (n *Node) Apply(ctx context.Context, cmd Command) (ApplyResult, error) {
+	if n.cfg.Health != nil && n.cfg.Health.InSafeMode() {
+		return ApplyResult{}, errors.New("cluster node is in safe mode; mutations blocked")
+	}
 	if !n.IsLeader() {
 		lid, laddr := n.LeaderAddress()
 		return ApplyResult{}, fmt.Errorf("not leader (leader=%s addr=%s)", lid, laddr)
@@ -363,22 +425,37 @@ func (n *Node) Apply(ctx context.Context, cmd Command) (ApplyResult, error) {
 
 // Barrier waits until all committed log entries up to now have been applied locally.
 func (n *Node) Barrier(timeout time.Duration) error {
-	return n.raftHandle().Barrier(timeout).Error()
+	r := n.raftHandle()
+	if r == nil {
+		return errors.New("raft is disabled while node is in HWM safe mode")
+	}
+	return r.Barrier(timeout).Error()
 }
 
 // JoinVoter adds nodeID at address as a voting member of the Raft cluster.
 func (n *Node) JoinVoter(nodeID, address string) error {
-	return n.raftHandle().AddVoter(raft.ServerID(nodeID), raft.ServerAddress(address), 0, 10*time.Second).Error()
+	r := n.raftHandle()
+	if r == nil {
+		return errors.New("raft is disabled while node is in HWM safe mode")
+	}
+	return r.AddVoter(raft.ServerID(nodeID), raft.ServerAddress(address), 0, 10*time.Second).Error()
 }
 
 // RemoveServer removes nodeID from the Raft cluster.
 func (n *Node) RemoveServer(nodeID string) error {
-	return n.raftHandle().RemoveServer(raft.ServerID(nodeID), 0, 10*time.Second).Error()
+	r := n.raftHandle()
+	if r == nil {
+		return errors.New("raft is disabled while node is in HWM safe mode")
+	}
+	return r.RemoveServer(raft.ServerID(nodeID), 0, 10*time.Second).Error()
 }
 
 // TransferLeadership hands leadership to targetNodeID (or any eligible peer if empty).
 func (n *Node) TransferLeadership(targetNodeID string) error {
 	r := n.raftHandle()
+	if r == nil {
+		return errors.New("raft is disabled while node is in HWM safe mode")
+	}
 	if targetNodeID == "" {
 		return r.LeadershipTransfer().Error()
 	}
@@ -425,6 +502,9 @@ func (n *Node) HandoverOnAuditFailure() error {
 // TakeSnapshot triggers an immediate Raft snapshot.
 func (n *Node) TakeSnapshot() (uint64, error) {
 	r := n.raftHandle()
+	if r == nil {
+		return 0, errors.New("raft is disabled while node is in HWM safe mode")
+	}
 	fut := r.Snapshot()
 	if err := fut.Error(); err != nil {
 		return 0, err
@@ -435,8 +515,16 @@ func (n *Node) TakeSnapshot() (uint64, error) {
 // Status returns a complete StatusView snapshot.
 func (n *Node) Status() StatusView {
 	r := n.raftHandle()
-	laddr, lid := r.LeaderWithID()
 	meta, _ := n.cfg.Store.Meta()
+	if r == nil {
+		return StatusView{
+			NodeID:       n.cfg.NodeID,
+			RaftState:    "SafeMode",
+			ClusterEpoch: meta.ClusterEpoch,
+			FeatureLevel: meta.FeatureLevel,
+		}
+	}
+	laddr, lid := r.LeaderWithID()
 	var term uint64
 	if ts := r.Stats()["term"]; ts != "" {
 		term, _ = strconv.ParseUint(ts, 10, 64)
@@ -478,10 +566,20 @@ func (n *Node) Shutdown() error {
 	}
 	n.closed = true
 	r := n.raft
+	wc := n.watchCancel
+	n.watchCancel = nil
 	n.mu.Unlock()
 
-	err := r.Shutdown().Error()
-	_ = n.raftStore.Close()
+	if wc != nil {
+		wc()
+	}
+	var err error
+	if r != nil {
+		err = r.Shutdown().Error()
+	}
+	if n.raftStore != nil {
+		_ = n.raftStore.Close()
+	}
 	return err
 }
 

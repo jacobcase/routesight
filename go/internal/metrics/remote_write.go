@@ -143,10 +143,11 @@ func formatFloat(f float64) string {
 }
 
 // Prometheus WriteRequest wire format:
-//   WriteRequest { repeated TimeSeries timeseries = 1; }
-//   TimeSeries { repeated Label labels = 1; repeated Sample samples = 2; }
-//   Label { string name = 1; string value = 2; }
-//   Sample { double value = 1; int64 timestamp = 2; }
+//
+//	WriteRequest { repeated TimeSeries timeseries = 1; }
+//	TimeSeries { repeated Label labels = 1; repeated Sample samples = 2; }
+//	Label { string name = 1; string value = 2; }
+//	Sample { double value = 1; int64 timestamp = 2; }
 func appendTimeSeries(dst []byte, metricName string, extra []kv, val float64, tsMillis int64) []byte {
 	labels := make([]kv, 0, len(extra)+1)
 	labels = append(labels, kv{k: "__name__", v: metricName})
