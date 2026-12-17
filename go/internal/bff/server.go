@@ -1611,18 +1611,29 @@ func (s *Server) handleTelemetrySummary(w http.ResponseWriter, r *http.Request) 
 		"vl_endpoint":   s.cfg.VLEndpoint,
 	}
 	if s.cfg.VMEndpoint != "" {
-		loss, lossErr := s.queryVM(r.Context(), `routesight:probe_loss_ratio:5m`)
-		rtt, rttErr := s.queryVM(r.Context(), `routesight:probe_rtt_p95:5m`)
+		const (
+			lossExpr       = `(sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total{outcome!="ok"}[1m])) or (0 * sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[1m])))) / clamp_min(sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[1m])), 1e-9)`
+			rttExpr        = `histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_rtt_seconds_bucket[1m])))`
+			sampleRateExpr = `sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[1m]))`
+			triggersExpr   = `sum by (agent, trigger_id) (increase(routesight_trigger_fires_total[5m]))`
+		)
+		loss, lossErr := s.queryVM(r.Context(), lossExpr)
+		rtt, rttErr := s.queryVM(r.Context(), rttExpr)
+		rates, rateErr := s.queryVM(r.Context(), sampleRateExpr)
+		triggers, trigErr := s.queryVM(r.Context(), triggersExpr)
 		out["loss_matrix"] = loss
 		out["rtt_p95_matrix"] = rtt
-		if lossErr != nil {
-			out["vm_error"] = lossErr.Error()
-		} else if rttErr != nil {
-			out["vm_error"] = rttErr.Error()
+		out["sample_rate_matrix"] = rates
+		out["trigger_fires"] = triggers
+		for _, err := range []error{lossErr, rttErr, rateErr, trigErr} {
+			if err != nil {
+				out["vm_error"] = err.Error()
+				break
+			}
 		}
 	}
 	if s.cfg.VLEndpoint != "" {
-		events, err := s.queryVL(r.Context(), `* | limit 50`)
+		events, err := s.queryVL(r.Context(), `* | sort by (_time) desc | limit 60`)
 		out["recent_events"] = events
 		if err != nil {
 			out["vl_error"] = err.Error()

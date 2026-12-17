@@ -497,6 +497,15 @@ export interface AuditResponse {
   note?: string
 }
 
+export interface VMVectorResponse {
+  data?: {
+    result?: Array<{
+      metric: Record<string, string>
+      value: [number, string]
+    }>
+  }
+}
+
 export interface TelemetryResponse {
   vm_configured: boolean
   vl_configured: boolean
@@ -504,21 +513,9 @@ export interface TelemetryResponse {
   vl_endpoint?: string
   vm_error?: string
   vl_error?: string
-  loss_matrix?: {
-    data?: {
-      result?: Array<{
-        metric: Record<string, string>
-        value: [number, string]
-      }>
-    }
-  }
-  rtt_p95_matrix?: {
-    data?: {
-      result?: Array<{
-        metric: Record<string, string>
-        value: [number, string]
-      }>
-    }
-  }
+  loss_matrix?: VMVectorResponse
+  rtt_p95_matrix?: VMVectorResponse
+  sample_rate_matrix?: VMVectorResponse
+  trigger_fires?: VMVectorResponse
   recent_events?: Array<Record<string, unknown>>
 }
