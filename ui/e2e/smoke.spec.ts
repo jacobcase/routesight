@@ -22,6 +22,11 @@ test.describe('RouteSight Web UI E2E Smoke Suite', () => {
     await expect(page).toHaveURL(/\/studio\/probes/)
     await expect(page.getByText('icmp_baseline').first()).toBeVisible()
 
+    // Select UDP two-way probe and verify full API features (Payload Bytes & DF) are exposed.
+    await page.getByRole('button', { name: /udp_owd_mesh/ }).click()
+    await expect(page.getByText('Payload Bytes (Dummy Padding)')).toBeVisible()
+    await expect(page.getByText("Set Don't Fragment (DF)")).toBeVisible()
+
     // Switch to Triggers sub-tab inside Probe Studio and confirm DAG + editor render.
     await page.getByRole('link', { name: /Triggers/ }).click()
     await expect(page).toHaveURL(/\/studio\/triggers/)

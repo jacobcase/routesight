@@ -240,6 +240,11 @@ export function ProbeStudioView({
     setDirty(true)
   }
 
+  const allAgentIDs = useMemo(
+    () => (agentsQuery.data?.agents || []).map((a) => a.agent_id).sort(),
+    [agentsQuery.data]
+  )
+
   const allAgentLabels = useMemo(() => {
     const map: Record<string, Set<string>> = {}
     for (const a of agentsQuery.data?.agents || []) {
@@ -567,7 +572,7 @@ export function ProbeStudioView({
                   </div>
 
                   {/* Core Schedule Fields */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                     <div>
                       <Label hint=">= 100ms" help="Time between consecutive probe ticks (e.g. 1s, 500ms). Shorter intervals increase per-agent PPS budget usage.">
                         Interval
@@ -610,6 +615,24 @@ export function ProbeStudioView({
                         onChange={(e) =>
                           mutateDraft((m) => {
                             m.probes![selectedProbe].dscp = Number(e.target.value) || 0
+                          })
+                        }
+                        className="font-mono"
+                      />
+                    </div>
+                    <div>
+                      <Label hint="0 = default (1)" help="Optional packets/samples per scheduled execution tick (scales per-agent PPS estimate). Leave 0 for default single execution.">
+                        Count / Tick
+                      </Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={64}
+                        value={activeProbe.count ?? 0}
+                        onChange={(e) =>
+                          mutateDraft((m) => {
+                            const v = Number(e.target.value) || 0
+                            m.probes![selectedProbe].count = v > 0 ? v : undefined
                           })
                         }
                         className="font-mono"
@@ -768,6 +791,63 @@ export function ProbeStudioView({
                           className="font-mono"
                         />
                       </div>
+                      {!activeProbe.listener_ref && (
+                        <div>
+                          <Label help="Explicit target UDP port used when no Listener Ref is selected.">
+                            Explicit Target Port
+                          </Label>
+                          <Input
+                            type="number"
+                            min={1}
+                            max={65535}
+                            value={activeProbe.port ?? 19400}
+                            onChange={(e) =>
+                              mutateDraft((m) => {
+                                m.probes![selectedProbe].port = Number(e.target.value) || 0
+                              })
+                            }
+                            className="font-mono"
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <Label
+                          hint={activeProbe.auth === 'none' ? '0 or 46..1472 B' : '0 or 62..1472 B'}
+                          help="Total UDP payload size in bytes (46 B header + zero-padding + 16 B HMAC tag when auth=hmac, up to 1472 B). Set 0 for minimum size, or e.g. 1400 B for size-bucketed loss & MTU sensitivity testing."
+                        >
+                          Payload Bytes (Dummy Padding)
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={1472}
+                          value={activeProbe.payload_bytes ?? 0}
+                          onChange={(e) =>
+                            mutateDraft((m) => {
+                              const v = Number(e.target.value) || 0
+                              m.probes![selectedProbe].payload_bytes = v > 0 ? v : undefined
+                            })
+                          }
+                          placeholder="0 (default min)"
+                          className="font-mono"
+                        />
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-2 pt-5 text-xs text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={!!activeProbe.dont_fragment}
+                          onChange={(e) =>
+                            mutateDraft((m) => {
+                              m.probes![selectedProbe].dont_fragment = e.target.checked
+                                ? true
+                                : undefined
+                            })
+                          }
+                          className="accent-cyan-400"
+                        />
+                        Set Don&apos;t Fragment (DF)
+                        <HelpTip text="Sets the IP Don’t Fragment bit on outbound UDP probe datagrams. Combine with large Payload Bytes (e.g. 1400 B) to catch MTU blackholes." />
+                      </label>
                     </div>
                   )}
 
@@ -829,7 +909,9 @@ export function ProbeStudioView({
                       </div>
                       {!activeProbe.listener_ref && (
                         <div>
-                          <Label>Explicit Target Port</Label>
+                          <Label help="Explicit destination TCP port used when no Listener Ref is selected (e.g. 443 for HTTPS external targets).">
+                            Explicit Target Port
+                          </Label>
                           <Input
                             type="number"
                             min={1}
@@ -845,22 +927,46 @@ export function ProbeStudioView({
                         </div>
                       )}
                       {activeProbe.app_ping && (
-                        <div>
-                          <Label help="hmac uses per-pair HKDF-SHA256 keys (enabling directional loss & replay protection); none disables wire MACs and requires explicit listener ACLs.">
-                          Wire Authentication
-                        </Label>
-                          <Select
-                            value={activeProbe.auth || 'hmac'}
-                            onChange={(e) =>
-                              mutateDraft((m) => {
-                                m.probes![selectedProbe].auth = e.target.value as 'hmac' | 'none'
-                              })
-                            }
-                          >
-                            <option value="hmac">hmac</option>
-                            <option value="none">none</option>
-                          </Select>
-                        </div>
+                        <>
+                          <div>
+                            <Label help="hmac uses per-pair HKDF-SHA256 keys (enabling directional loss & replay protection); none disables wire MACs and requires explicit listener ACLs.">
+                              Wire Authentication
+                            </Label>
+                            <Select
+                              value={activeProbe.auth || 'hmac'}
+                              onChange={(e) =>
+                                mutateDraft((m) => {
+                                  m.probes![selectedProbe].auth = e.target.value as 'hmac' | 'none'
+                                })
+                              }
+                            >
+                              <option value="hmac">hmac</option>
+                              <option value="none">none</option>
+                            </Select>
+                          </div>
+                          <div>
+                            <Label
+                              hint={activeProbe.auth === 'none' ? '0 or 43..256 B' : '0 or 59..256 B'}
+                              help="Padded TCP app-ping frame body length in bytes (43 B header + zero-padding + 16 B HMAC tag when auth=hmac, up to 256 B). Set 0 for minimum wire size."
+                            >
+                              Payload Bytes (App-Ping Padding)
+                            </Label>
+                            <Input
+                              type="number"
+                              min={0}
+                              max={256}
+                              value={activeProbe.payload_bytes ?? 0}
+                              onChange={(e) =>
+                                mutateDraft((m) => {
+                                  const v = Number(e.target.value) || 0
+                                  m.probes![selectedProbe].payload_bytes = v > 0 ? v : undefined
+                                })
+                              }
+                              placeholder="0 (default min)"
+                              className="font-mono"
+                            />
+                          </div>
+                        </>
                       )}
                       <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-300">
                         <input
@@ -874,10 +980,13 @@ export function ProbeStudioView({
                           className="accent-cyan-400"
                         />
                         Measure TLS Handshake
+                        <HelpTip text="Performs a TLS handshake immediately after TCP connect and reports routesight_tcp_tls_handshake_duration_seconds separately from TCP SYN-ACK." />
                       </label>
                       {activeProbe.tls && (
                         <div>
-                          <Label>TLS Server Name (SNI)</Label>
+                          <Label help="Optional TLS SNI hostname sent during ClientHello when probing by IP address or behind virtual hosting.">
+                            TLS Server Name (SNI)
+                          </Label>
                           <Input
                             value={activeProbe.tls_server_name || ''}
                             onChange={(e) =>
@@ -894,7 +1003,7 @@ export function ProbeStudioView({
                   )}
 
                   {activeProbe.type === 'path' && (
-                    <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-3">
                       <div>
                         <Label help="Protocol used for TTL-incrementing path discovery hops (UDP, ICMP, or TCP SYN).">
                           Path Protocol Variant
@@ -927,6 +1036,24 @@ export function ProbeStudioView({
                           onChange={(e) =>
                             mutateDraft((m) => {
                               m.probes![selectedProbe].max_hops = Number(e.target.value) || 24
+                            })
+                          }
+                          className="font-mono"
+                        />
+                      </div>
+                      <div>
+                        <Label hint="0 = default" help="Optional destination port for UDP or TCP path traces (e.g. 33434 or 443).">
+                          Target Port
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={65535}
+                          value={activeProbe.port ?? 0}
+                          onChange={(e) =>
+                            mutateDraft((m) => {
+                              const v = Number(e.target.value) || 0
+                              m.probes![selectedProbe].port = v > 0 ? v : undefined
                             })
                           }
                           className="font-mono"
@@ -973,6 +1100,18 @@ export function ProbeStudioView({
                       </div>
                     </div>
                   )}
+
+                  <SelectorEditor
+                    title="Probe Labels"
+                    help="Optional key=value metadata labels attached to this probe definition."
+                    selector={activeProbe.labels || {}}
+                    suggestions={{ plane: new Set(['underlay', 'transport', 'diagnostic']) }}
+                    onChange={(lbls) =>
+                      mutateDraft((m) => {
+                        m.probes![selectedProbe].labels = Object.keys(lbls).length ? lbls : undefined
+                      })
+                    }
+                  />
                 </div>
               </>
             ) : (
@@ -1282,6 +1421,7 @@ export function ProbeStudioView({
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <SelectorEditor
                       title="Source Agent Selector"
+                      help="Matches source agents whose inventory labels satisfy all listed key=value pairs."
                       selector={activeTestSet.source_selector || {}}
                       suggestions={allAgentLabels}
                       onChange={(sel) =>
@@ -1292,11 +1432,37 @@ export function ProbeStudioView({
                     />
                     <SelectorEditor
                       title="Target Agent Selector"
+                      help="Matches target agents whose inventory labels satisfy all listed key=value pairs."
                       selector={activeTestSet.target_selector || {}}
                       suggestions={allAgentLabels}
                       onChange={(sel) =>
                         mutateDraft((m) => {
                           m.test_sets![selectedTestSet].target_selector = sel
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <AgentPicker
+                      title="Explicit Source Agents"
+                      help="Optionally pin specific source agent IDs directly (combined with Source Agent Selector)."
+                      selected={activeTestSet.sources || []}
+                      allAgents={allAgentIDs}
+                      onChange={(list) =>
+                        mutateDraft((m) => {
+                          m.test_sets![selectedTestSet].sources = list.length ? list : undefined
+                        })
+                      }
+                    />
+                    <AgentPicker
+                      title="Explicit Target Agents"
+                      help="Optionally pin specific target agent IDs directly (combined with Target Agent Selector)."
+                      selected={activeTestSet.target_agents || []}
+                      allAgents={allAgentIDs}
+                      onChange={(list) =>
+                        mutateDraft((m) => {
+                          m.test_sets![selectedTestSet].target_agents = list.length ? list : undefined
                         })
                       }
                     />
@@ -1393,6 +1559,20 @@ export function ProbeStudioView({
                       })}
                     </div>
                   </div>
+
+                  <SelectorEditor
+                    title="Test Set Labels"
+                    help="Optional key=value metadata labels attached to this Test Set."
+                    selector={activeTestSet.labels || {}}
+                    suggestions={{ mesh: new Set(['global-backbone', 'edge-uplink', 'six-node-lab']) }}
+                    onChange={(lbls) =>
+                      mutateDraft((m) => {
+                        m.test_sets![selectedTestSet].labels = Object.keys(lbls).length
+                          ? lbls
+                          : undefined
+                      })
+                    }
+                  />
                 </div>
               </>
             ) : (
@@ -1477,7 +1657,9 @@ export function ProbeStudioView({
                 <div className="space-y-4 p-5">
                   <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                     <div>
-                      <Label>Protocol</Label>
+                      <Label help="Transport protocol: udp answers Probe 2 (UDP two-way); tcp answers Probe 3 (TCP app-ping).">
+                        Protocol
+                      </Label>
                       <Select
                         value={activeListener.protocol}
                         onChange={(e) =>
@@ -1491,7 +1673,9 @@ export function ProbeStudioView({
                       </Select>
                     </div>
                     <div>
-                      <Label>Bind IP</Label>
+                      <Label help="Local interface IP to bind on matched agents (e.g. 0.0.0.0 or ::).">
+                        Bind IP
+                      </Label>
                       <Input
                         value={activeListener.bind}
                         onChange={(e) =>
@@ -1503,7 +1687,7 @@ export function ProbeStudioView({
                       />
                     </div>
                     <div>
-                      <Label>Port</Label>
+                      <Label help="UDP or TCP port number the reflector listens on.">Port</Label>
                       <Input
                         type="number"
                         min={1}
@@ -1534,16 +1718,125 @@ export function ProbeStudioView({
                       </Select>
                     </div>
                   </div>
-                  <SelectorEditor
-                    title="Host Agent Selector"
-                    selector={activeListener.agent_selector || {}}
-                    suggestions={allAgentLabels}
-                    onChange={(sel) =>
-                      mutateDraft((m) => {
-                        m.listeners![selectedListener].agent_selector = sel
-                      })
-                    }
-                  />
+
+                  {activeListener.protocol === 'udp' ? (
+                    <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-2">
+                      <div>
+                        <Label
+                          hint="0 = default"
+                          help="Maximum total anti-replay sliding-window state entries tracked across all remote probe instances at this UDP listener."
+                        >
+                          Replay State Total
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={262144}
+                          value={activeListener.replay_state_total ?? 0}
+                          onChange={(e) =>
+                            mutateDraft((m) => {
+                              const v = Number(e.target.value) || 0
+                              m.listeners![selectedListener].replay_state_total = v > 0 ? v : undefined
+                            })
+                          }
+                          placeholder="16384"
+                          className="font-mono"
+                        />
+                      </div>
+                      <div>
+                        <Label
+                          hint="0 = default"
+                          help="Maximum anti-replay state entries allowed per source IP (protects memory against spoofed-source state exhaustion)."
+                        >
+                          Replay State Per Source
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={4096}
+                          value={activeListener.replay_state_per_source ?? 0}
+                          onChange={(e) =>
+                            mutateDraft((m) => {
+                              const v = Number(e.target.value) || 0
+                              m.listeners![selectedListener].replay_state_per_source =
+                                v > 0 ? v : undefined
+                            })
+                          }
+                          placeholder="64"
+                          className="font-mono"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800/80 bg-[#080c14] p-4 sm:grid-cols-2">
+                      <div>
+                        <Label
+                          hint="0 = default"
+                          help="Maximum concurrent long-lived TCP connections accepted by this listener (bounded by limits.max_listener_conns)."
+                        >
+                          Max Connections
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={8192}
+                          value={activeListener.max_conns ?? 0}
+                          onChange={(e) =>
+                            mutateDraft((m) => {
+                              const v = Number(e.target.value) || 0
+                              m.listeners![selectedListener].max_conns = v > 0 ? v : undefined
+                            })
+                          }
+                          placeholder="512"
+                          className="font-mono"
+                        />
+                      </div>
+                      <div>
+                        <Label
+                          hint="e.g. 5m (max 1h)"
+                          help="Idle timeout after which the TCP listener closes an inactive connection."
+                        >
+                          Idle Timeout
+                        </Label>
+                        <Input
+                          value={activeListener.idle_timeout || ''}
+                          onChange={(e) =>
+                            mutateDraft((m) => {
+                              m.listeners![selectedListener].idle_timeout =
+                                e.target.value || undefined
+                            })
+                          }
+                          placeholder="5m"
+                          className="font-mono"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <SelectorEditor
+                      title="Host Agent Selector"
+                      help="Agents whose inventory labels match all listed pairs will bind this listener."
+                      selector={activeListener.agent_selector || {}}
+                      suggestions={allAgentLabels}
+                      onChange={(sel) =>
+                        mutateDraft((m) => {
+                          m.listeners![selectedListener].agent_selector = sel
+                        })
+                      }
+                    />
+                    <AgentPicker
+                      title="Explicit Host Agents"
+                      help="Optionally bind this listener directly onto specific agent IDs (combined with Host Agent Selector)."
+                      selected={activeListener.agents || []}
+                      allAgents={allAgentIDs}
+                      onChange={(list) =>
+                        mutateDraft((m) => {
+                          m.listeners![selectedListener].agents = list.length ? list : undefined
+                        })
+                      }
+                    />
+                  </div>
                 </div>
               </>
             ) : (
@@ -1600,11 +1893,13 @@ export function ProbeStudioView({
 
 function SelectorEditor({
   title,
+  help,
   selector,
   suggestions,
   onChange,
 }: {
   title: string
+  help?: string
   selector: Record<string, string>
   suggestions: Record<string, Set<string>>
   onChange: (next: Record<string, string>) => void
@@ -1622,7 +1917,7 @@ function SelectorEditor({
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#080c14] p-3.5">
-      <Label>{title}</Label>
+      <Label help={help}>{title}</Label>
       <div className="mb-2.5 flex flex-wrap gap-1.5">
         {entries.map(([key, val]) => (
           <span
@@ -1681,6 +1976,91 @@ function SelectorEditor({
                   </button>
                 ))
             )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AgentPicker({
+  title,
+  help,
+  selected,
+  allAgents,
+  onChange,
+}: {
+  title: string
+  help?: string
+  selected: string[]
+  allAgents: string[]
+  onChange: (next: string[]) => void
+}) {
+  const [custom, setCustom] = useState('')
+  const addCustom = () => {
+    const id = custom.trim()
+    if (!id || selected.includes(id)) return
+    onChange([...selected, id])
+    setCustom('')
+  }
+  const toggle = (id: string) => {
+    onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id])
+  }
+
+  return (
+    <div className="rounded-xl border border-slate-800 bg-[#080c14] p-3.5">
+      <Label help={help}>{title}</Label>
+      <div className="mb-2.5 flex flex-wrap gap-1.5">
+        {selected.map((id) => (
+          <span
+            key={id}
+            className="inline-flex items-center gap-1 rounded-md border border-indigo-500/35 bg-indigo-500/15 px-2 py-0.5 font-mono text-[11px] text-indigo-200"
+          >
+            {id}
+            <button
+              type="button"
+              onClick={() => toggle(id)}
+              className="cursor-pointer text-indigo-300 hover:text-rose-300"
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        {selected.length === 0 && (
+          <span className="text-[11px] text-slate-500">No explicit agents pinned</span>
+        )}
+      </div>
+      <div className="flex gap-1.5">
+        <Input
+          value={custom}
+          onChange={(e) => setCustom(e.target.value)}
+          placeholder="agent id (e.g. cp-1)"
+          className="font-mono"
+          onKeyDown={(e) => e.key === 'Enter' && addCustom()}
+        />
+        <Button size="sm" onClick={addCustom}>
+          Add
+        </Button>
+      </div>
+      {allAgents.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1">
+          {allAgents.slice(0, 8).map((id) => {
+            const on = selected.includes(id)
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => toggle(id)}
+                className={`cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] transition-colors ${
+                  on
+                    ? 'bg-indigo-500/25 text-indigo-200'
+                    : 'bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-indigo-300'
+                }`}
+              >
+                {on ? '✓ ' : '+'}
+                {id}
+              </button>
+            )
+          })}
         </div>
       )}
     </div>

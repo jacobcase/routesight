@@ -473,6 +473,16 @@ func validateProbe(name string, p ProbeDef, listeners map[string]ListenerDef) er
 		if p.BurstSize < 0 || p.BurstSize > 64 {
 			return fmt.Errorf("probe %s: burst_size %d out of range 0..64", name, p.BurstSize)
 		}
+		minUDP := 46
+		if p.Auth == AuthHMAC {
+			minUDP = 62
+		}
+		if p.PayloadBytes < 0 || p.PayloadBytes > 1472 {
+			return fmt.Errorf("probe %s: udp_twoway payload_bytes %d out of range 0 or %d..1472", name, p.PayloadBytes, minUDP)
+		}
+		if p.PayloadBytes > 0 && p.PayloadBytes < minUDP {
+			return fmt.Errorf("probe %s: udp_twoway payload_bytes %d below minimum %d for auth=%s", name, p.PayloadBytes, minUDP, p.Auth)
+		}
 	case ProbeTCP:
 		appPing := p.AppPing != nil && bool(*p.AppPing)
 		bare := p.Bare != nil && bool(*p.Bare)
@@ -484,6 +494,18 @@ func validateProbe(name string, p ProbeDef, listeners map[string]ListenerDef) er
 		}
 		if p.ListenerRef == "" && p.Port == 0 {
 			return fmt.Errorf("probe %s: tcp requires listener_ref or port", name)
+		}
+		if appPing {
+			minTCP := 43
+			if p.Auth == AuthHMAC {
+				minTCP = 59
+			}
+			if p.PayloadBytes < 0 || p.PayloadBytes > 256 {
+				return fmt.Errorf("probe %s: tcp app_ping payload_bytes %d out of range 0 or %d..256", name, p.PayloadBytes, minTCP)
+			}
+			if p.PayloadBytes > 0 && p.PayloadBytes < minTCP {
+				return fmt.Errorf("probe %s: tcp app_ping payload_bytes %d below minimum %d for auth=%s", name, p.PayloadBytes, minTCP, p.Auth)
+			}
 		}
 	case ProbePath:
 		if p.PathProtocol != "" && p.PathProtocol != "icmp" && p.PathProtocol != "udp" && p.PathProtocol != "tcp" {
