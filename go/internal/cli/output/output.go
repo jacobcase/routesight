@@ -38,14 +38,29 @@ func (s *Streams) Println(a ...any) {
 	_, _ = fmt.Fprintln(s.Out, parts...)
 }
 
-// Printf writes a formatted, sanitized string to stdout.
+// Printf writes a formatted string to stdout, sanitizing all string arguments.
 func (s *Streams) Printf(format string, a ...any) {
-	_, _ = fmt.Fprint(s.Out, render.Untrusted(fmt.Sprintf(format, a...)))
+	_, _ = fmt.Fprintf(s.Out, format, sanitizeArgs(a)...)
 }
 
-// Errf writes a formatted, sanitized string to stderr.
+// Errf writes a formatted string to stderr, sanitizing all string arguments.
 func (s *Streams) Errf(format string, a ...any) {
-	_, _ = fmt.Fprint(s.Err, render.Untrusted(fmt.Sprintf(format, a...)))
+	_, _ = fmt.Fprintf(s.Err, format, sanitizeArgs(a)...)
+}
+
+func sanitizeArgs(a []any) []any {
+	parts := make([]any, len(a))
+	for i, v := range a {
+		switch x := v.(type) {
+		case string:
+			parts[i] = render.Untrusted(x)
+		case error:
+			parts[i] = render.Untrusted(x.Error())
+		default:
+			parts[i] = v
+		}
+	}
+	return parts
 }
 
 // WriteRaw writes raw bytes (e.g. YAML export) to stdout.

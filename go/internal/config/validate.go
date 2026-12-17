@@ -46,21 +46,37 @@ type AgentPlan struct {
 	EstPPS    float64
 }
 
-// ValidatedMesh holds the validated mesh, compiled egress evaluator, compiled
-// triggers, and per-agent resolved plans.
-type ValidatedMesh struct {
-	Mesh        *MeshConfig
-	Inventory   *Inventory
-	Limits      Limits
-	Egress      *EgressEvaluator
-	Triggers    map[string]*CompiledTrigger
-	AgentPlans  map[string]*AgentPlan
+// CapacityError indicates a resource limit ceiling was exceeded (maps to CLI exit 73).
+type CapacityError struct {
+	AgentID string
+	Limit   string
+	Detail  string
 }
 
-// ValidateMesh performs full two-pass cross-object validation of MeshConfig + Inventory
-// including egress compilation, trigger AST validation, DAG depth/cycle checks,
-// Test Set fan-out with self-pair omission, and per-agent capacity caps.
+func (e *CapacityError) Error() string { return e.Detail }
+
+// ValidatedMesh holds the validated mesh, compiled egress evaluator, compiled
+// triggers, dangling reference warnings, and per-agent resolved plans.
+type ValidatedMesh struct {
+	Mesh               *MeshConfig
+	Inventory          *Inventory
+	Limits             Limits
+	Egress             *EgressEvaluator
+	Triggers           map[string]*CompiledTrigger
+	AgentPlans         map[string]*AgentPlan
+	DanglingReferences []string
+}
+
+// ValidateMesh performs strict two-pass cross-object validation of MeshConfig + Inventory.
 func ValidateMesh(mesh *MeshConfig, inv *Inventory) (*ValidatedMesh, error) {
+	return ValidateMeshWithOptions(mesh, inv, false)
+}
+
+// ValidateMeshWithOptions validates MeshConfig + Inventory. When allowDanglingAgents
+// is true (used during inventory updates/deletes), missing agent references in mesh
+// are recorded in ValidatedMesh.DanglingReferences rather than blocking the commit,
+// while capacity limits always fail with *CapacityError.
+func ValidateMeshWithOptions(mesh *MeshConfig, inv *Inventory, allowDanglingAgents bool) (*ValidatedMesh, error) {
 	if mesh == nil {
 		return nil, errors.New("mesh config is nil")
 	}
@@ -148,12 +164,19 @@ func ValidateMesh(mesh *MeshConfig, inv *Inventory) (*ValidatedMesh, error) {
 		}
 	}
 
+	var dangling []string
+	addDangling := func(msg string) {
+		if !slices.Contains(dangling, msg) {
+			dangling = append(dangling, msg)
+		}
+	}
+
 	for name, tg := range mesh.TargetGroups {
 		if err := ValidateIdentifier("target_group", name); err != nil {
 			return nil, err
 		}
 		if len(tg.Targets) > limits.MaxTargetsPerGroup {
-			return nil, fmt.Errorf("target_group %s has %d targets (max %d)", name, len(tg.Targets), limits.MaxTargetsPerGroup)
+			return nil, &CapacityError{Limit: "max_targets_per_group", Detail: fmt.Sprintf("target_group %s has %d targets (max %d)", name, len(tg.Targets), limits.MaxTargetsPerGroup)}
 		}
 		for i, t := range tg.Targets {
 			if err := ValidateIdentifier(fmt.Sprintf("target_group.%s[%d].name", name, i), t.Name); err != nil {
@@ -167,7 +190,10 @@ func ValidateMesh(mesh *MeshConfig, inv *Inventory) (*ValidatedMesh, error) {
 			}
 			if t.Agent != "" {
 				if _, ok := inv.Agents[t.Agent]; !ok {
-					return nil, fmt.Errorf("target_group %s target %s references unknown agent %q", name, t.Name, t.Agent)
+					if !allowDanglingAgents {
+						return nil, fmt.Errorf("target_group %s target %s references unknown agent %q", name, t.Name, t.Agent)
+					}
+					addDangling(fmt.Sprintf("unknown_agent:%s (referenced by target_group.%s)", t.Agent, name))
 				}
 			}
 			if t.Address != "" {
@@ -264,6 +290,16 @@ func ValidateMesh(mesh *MeshConfig, inv *Inventory) (*ValidatedMesh, error) {
 			}
 		}
 
+		for _, srcName := range ts.Sources {
+			if _, ok := inv.Agents[srcName]; !ok && allowDanglingAgents {
+				addDangling(fmt.Sprintf("unknown_agent:%s (referenced by test_set.%s.sources)", srcName, tsName))
+			}
+		}
+		for _, tgtName := range ts.TargetAgents {
+			if _, ok := inv.Agents[tgtName]; !ok && allowDanglingAgents {
+				addDangling(fmt.Sprintf("unknown_agent:%s (referenced by test_set.%s.target_agents)", tgtName, tsName))
+			}
+		}
 		sources := selectAgents(inv, ts.Sources, ts.SourceSelector)
 		targets, err := resolveTestSetTargets(tsName, ts, mesh, inv)
 		if err != nil {
@@ -301,6 +337,11 @@ func ValidateMesh(mesh *MeshConfig, inv *Inventory) (*ValidatedMesh, error) {
 					if tgt.Agent != "" && tgt.Agent == srcAgent {
 						continue
 					}
+					if tgt.Agent != "" {
+						if _, ok := inv.Agents[tgt.Agent]; !ok && allowDanglingAgents {
+							continue
+						}
+					}
 					addr, port, lref, err := resolveEndpoint(tgt, pdef, mesh, inv)
 					if err != nil {
 						return nil, fmt.Errorf("test_set %s probe %s target %s: %w", tsName, pname, tgt.Name, err)
@@ -332,23 +373,39 @@ func ValidateMesh(mesh *MeshConfig, inv *Inventory) (*ValidatedMesh, error) {
 			uniqueProbes[inst.ProbeName] = struct{}{}
 		}
 		if len(uniqueProbes) > limits.MaxProbesPerAgent {
-			return nil, fmt.Errorf("agent %s exceeds max_probes_per_agent (%d > %d)", aid, len(uniqueProbes), limits.MaxProbesPerAgent)
+			return nil, &CapacityError{AgentID: aid, Limit: "max_probes_per_agent", Detail: fmt.Sprintf("agent %s exceeds max_probes_per_agent (%d > %d)", aid, len(uniqueProbes), limits.MaxProbesPerAgent)}
 		}
 		if len(plan.Instances) > limits.MaxInstancesPerAgent {
-			return nil, fmt.Errorf("agent %s exceeds max_instances_per_agent (%d > %d)", aid, len(plan.Instances), limits.MaxInstancesPerAgent)
+			return nil, &CapacityError{AgentID: aid, Limit: "max_instances_per_agent", Detail: fmt.Sprintf("agent %s exceeds max_instances_per_agent (%d > %d)", aid, len(plan.Instances), limits.MaxInstancesPerAgent)}
 		}
 		if plan.EstPPS > float64(limits.MaxPPSPerAgent) {
-			return nil, fmt.Errorf("agent %s estimated PPS %.1f exceeds max_pps_per_agent %d", aid, plan.EstPPS, limits.MaxPPSPerAgent)
+			return nil, &CapacityError{AgentID: aid, Limit: "max_pps_per_agent", Detail: fmt.Sprintf("agent %s estimated PPS %.1f exceeds max_pps_per_agent %d", aid, plan.EstPPS, limits.MaxPPSPerAgent)}
+		}
+		// Check total replay state across all HMAC listeners on this agent.
+		totalReplay := 0
+		for _, l := range plan.Listeners {
+			if l.Def.Auth == AuthHMAC {
+				capVal := l.Def.ReplayStateTotal
+				if capVal <= 0 {
+					capVal = limits.MaxReplayStatesTotal / 2
+				}
+				totalReplay += capVal
+			}
+		}
+		if totalReplay > limits.MaxReplayStatesTotal {
+			return nil, &CapacityError{AgentID: aid, Limit: "max_replay_states_total", Detail: fmt.Sprintf("agent %s combined listener replay_state_total %d exceeds limit %d", aid, totalReplay, limits.MaxReplayStatesTotal)}
 		}
 	}
 
+	slices.Sort(dangling)
 	return &ValidatedMesh{
-		Mesh:       mesh,
-		Inventory:  inv,
-		Limits:     limits,
-		Egress:     egressEval,
-		Triggers:   compiledTriggers,
-		AgentPlans: plans,
+		Mesh:               mesh,
+		Inventory:          inv,
+		Limits:             limits,
+		Egress:             egressEval,
+		Triggers:           compiledTriggers,
+		AgentPlans:         plans,
+		DanglingReferences: dangling,
 	}, nil
 }
 

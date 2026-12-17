@@ -28,6 +28,7 @@ const (
 	CmdSetClusterEpoch    CmdType = "set_cluster_epoch"
 	CmdApplyMesh          CmdType = "apply_mesh"
 	CmdApplyInventory     CmdType = "apply_inventory"
+	CmdDeleteInvSource    CmdType = "delete_inventory_source"
 	CmdDeleteAgent        CmdType = "delete_agent"
 	CmdRotatePSK          CmdType = "rotate_psk"
 	CmdEmergencyRevokePSK CmdType = "emergency_revoke_psk"
@@ -42,6 +43,8 @@ type Command struct {
 	ClusterEpoch   string              `json:"cluster_epoch,omitempty"`
 	MeshYAML       []byte              `json:"mesh_yaml,omitempty"`
 	InventoryYAML  []byte              `json:"inventory_yaml,omitempty"`
+	Source         string              `json:"source,omitempty"`
+	SourceYAML     []byte              `json:"source_yaml,omitempty"`
 	AgentID        string              `json:"agent_id,omitempty"`
 	ExpectedGen    *uint64             `json:"expected_gen,omitempty"`
 	NewPSK         *store.EncryptedPSK `json:"new_psk,omitempty"`
@@ -343,6 +346,34 @@ func (n *Node) TransferLeadership(targetNodeID string) error {
 	return fmt.Errorf("target server %q not found in raft configuration", targetNodeID)
 }
 
+// MaxLeaderClockSkew is the release-qualification clock skew ceiling (5 s)
+// above which an elected leader hands leadership to a healthy voter.
+const MaxLeaderClockSkew = 5 * time.Second
+
+// CheckClockSkewAndHandover transfers leadership away from this node if it is
+// currently leader and its clock skew relative to quorum peers exceeds 5 s.
+func (n *Node) CheckClockSkewAndHandover(skew time.Duration) (bool, error) {
+	if skew < 0 {
+		skew = -skew
+	}
+	if skew <= MaxLeaderClockSkew || !n.IsLeader() {
+		return false, nil
+	}
+	if err := n.TransferLeadership(""); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// HandoverOnAuditFailure steps down as Raft leader when the local audit sink
+// fails (e.g. disk full) so another voter with a healthy disk can take over.
+func (n *Node) HandoverOnAuditFailure() error {
+	if !n.IsLeader() {
+		return nil
+	}
+	return n.TransferLeadership("")
+}
+
 // TakeSnapshot triggers an immediate Raft snapshot.
 func (n *Node) TakeSnapshot() (uint64, error) {
 	fut := n.raft.Snapshot()
@@ -468,12 +499,25 @@ func (f *fsm) Apply(log *raft.Log) any {
 					return err
 				}
 			}
+			srcName := cmd.Source
+			if srcName == "" {
+				srcName = "default"
+			}
+			srcBytes := cmd.SourceYAML
+			if len(srcBytes) == 0 {
+				srcBytes = cmd.InventoryYAML
+			}
+			sb := tx.Bucket(store.BucketInventorySources)
 			curYAML := cb.Get([]byte(store.KeyInventoryYAML))
-			if string(curYAML) == string(cmd.InventoryYAML) {
+			curSrc := sb.Get([]byte(srcName))
+			if string(curYAML) == string(cmd.InventoryYAML) && string(curSrc) == string(srcBytes) {
 				res.Generation = curGen
 				res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
 				res.Changed = false
 				return nil
+			}
+			if err := sb.Put([]byte(srcName), srcBytes); err != nil {
+				return err
 			}
 			newGen := curGen + 1
 			if err := cb.Put([]byte(store.KeyInventoryYAML), cmd.InventoryYAML); err != nil {
@@ -487,11 +531,44 @@ func (f *fsm) Apply(log *raft.Log) any {
 			res.Changed = true
 			return nil
 
+		case CmdDeleteInvSource:
+			curGen := store.GetU64(mb, store.KeyInventoryGen)
+			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
+				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
+				return nil
+			}
+			sb := tx.Bucket(store.BucketInventorySources)
+			if sb.Get([]byte(cmd.Source)) == nil {
+				res.Generation = curGen
+				res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
+				res.Changed = false
+				return nil
+			}
+			if err := sb.Delete([]byte(cmd.Source)); err != nil {
+				return err
+			}
+			if err := cb.Put([]byte(store.KeyInventoryYAML), cmd.InventoryYAML); err != nil {
+				return err
+			}
+			newGen := curGen + 1
+			if err := store.PutU64(mb, store.KeyInventoryGen, newGen); err != nil {
+				return err
+			}
+			res.Generation = newGen
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return nil
+
 		case CmdDeleteAgent:
 			curGen := store.GetU64(mb, store.KeyInventoryGen)
 			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
 				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
 				return nil
+			}
+			if cmd.Source != "" && len(cmd.SourceYAML) > 0 {
+				if err := tx.Bucket(store.BucketInventorySources).Put([]byte(cmd.Source), cmd.SourceYAML); err != nil {
+					return err
+				}
 			}
 			if err := cb.Put([]byte(store.KeyInventoryYAML), cmd.InventoryYAML); err != nil {
 				return err

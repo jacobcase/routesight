@@ -22,6 +22,7 @@ import (
 var (
 	BucketMeta             = []byte("meta")
 	BucketConfigs          = []byte("configs")
+	BucketInventorySources = []byte("inventory_sources")
 	BucketPSKs             = []byte("psks")
 	BucketAgentRegistry    = []byte("agent_registry")
 	BucketAgentRuntime     = []byte("agent_runtime")     // local-only (not replicated in snapshots)
@@ -107,7 +108,7 @@ func Open(path string) (*Store, error) {
 
 	err = db.Update(func(tx *bolt.Tx) error {
 		for _, b := range [][]byte{
-			BucketMeta, BucketConfigs, BucketPSKs,
+			BucketMeta, BucketConfigs, BucketInventorySources, BucketPSKs,
 			BucketAgentRegistry, BucketAgentRuntime,
 			BucketLocalRevocations, BucketLocalMeta,
 		} {
@@ -366,22 +367,58 @@ func (s *Store) ListLocalRevocations() (map[string]string, error) {
 	return out, err
 }
 
+// ListInventorySources returns a map of source name -> raw YAML bytes.
+func (s *Store) ListInventorySources() (map[string][]byte, uint64, error) {
+	out := make(map[string][]byte)
+	var gen uint64
+	err := s.View(func(tx *bolt.Tx) error {
+		gen = getU64(tx.Bucket(BucketMeta), KeyInventoryGen)
+		b := tx.Bucket(BucketInventorySources)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			out[string(k)] = append([]byte(nil), v...)
+			return nil
+		})
+	})
+	return out, gen, err
+}
+
+// GetInventorySource returns the raw YAML for one named source (or nil if absent).
+func (s *Store) GetInventorySource(source string) ([]byte, uint64, error) {
+	var out []byte
+	var gen uint64
+	err := s.View(func(tx *bolt.Tx) error {
+		gen = getU64(tx.Bucket(BucketMeta), KeyInventoryGen)
+		if b := tx.Bucket(BucketInventorySources); b != nil {
+			if v := b.Get([]byte(source)); v != nil {
+				out = append([]byte(nil), v...)
+			}
+		}
+		return nil
+	})
+	return out, gen, err
+}
+
 // ReplicatedSnapshot is the JSON-serialized format for Raft FSM snapshots
 // covering ONLY replicated buckets (never local_meta, local_revocations, or agent_runtime).
 type ReplicatedSnapshot struct {
-	Meta          map[string][]byte `json:"meta"`
-	Configs       map[string][]byte `json:"configs"`
-	PSKs          map[string][]byte `json:"psks"`
-	AgentRegistry map[string][]byte `json:"agent_registry"`
+	Meta             map[string][]byte `json:"meta"`
+	Configs          map[string][]byte `json:"configs"`
+	InventorySources map[string][]byte `json:"inventory_sources,omitempty"`
+	PSKs             map[string][]byte `json:"psks"`
+	AgentRegistry    map[string][]byte `json:"agent_registry"`
 }
 
 // ExportSnapshot serializes all replicated buckets atomically for Raft snapshots.
 func (s *Store) ExportSnapshot() ([]byte, error) {
 	snap := ReplicatedSnapshot{
-		Meta:          make(map[string][]byte),
-		Configs:       make(map[string][]byte),
-		PSKs:          make(map[string][]byte),
-		AgentRegistry: make(map[string][]byte),
+		Meta:             make(map[string][]byte),
+		Configs:          make(map[string][]byte),
+		InventorySources: make(map[string][]byte),
+		PSKs:             make(map[string][]byte),
+		AgentRegistry:    make(map[string][]byte),
 	}
 	err := s.View(func(tx *bolt.Tx) error {
 		copyBucket := func(bname []byte, dst map[string][]byte) error {
@@ -398,6 +435,9 @@ func (s *Store) ExportSnapshot() ([]byte, error) {
 			return err
 		}
 		if err := copyBucket(BucketConfigs, snap.Configs); err != nil {
+			return err
+		}
+		if err := copyBucket(BucketInventorySources, snap.InventorySources); err != nil {
 			return err
 		}
 		if err := copyBucket(BucketPSKs, snap.PSKs); err != nil {
@@ -440,6 +480,9 @@ func (s *Store) RestoreSnapshot(data []byte) error {
 			return err
 		}
 		if err := replace(BucketConfigs, snap.Configs); err != nil {
+			return err
+		}
+		if err := replace(BucketInventorySources, snap.InventorySources); err != nil {
 			return err
 		}
 		if err := replace(BucketPSKs, snap.PSKs); err != nil {

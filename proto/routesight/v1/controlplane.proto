@@ -14,8 +14,10 @@ service ControlPlane {
   rpc DiffMeshConfig(DiffMeshConfigRequest) returns (DiffMeshConfigResponse);
   rpc ApplyMeshConfig(ApplyMeshConfigRequest) returns (ApplyMeshConfigResponse);
   rpc GetInventory(GetInventoryRequest) returns (GetInventoryResponse);
+  rpc ListInventorySources(ListInventorySourcesRequest) returns (ListInventorySourcesResponse);
   rpc DiffInventory(DiffInventoryRequest) returns (DiffInventoryResponse);
   rpc ApplyInventory(ApplyInventoryRequest) returns (ApplyInventoryResponse);
+  rpc DeleteInventorySource(DeleteInventorySourceRequest) returns (DeleteInventorySourceResponse);
   rpc DeleteInventoryAgent(DeleteInventoryAgentRequest) returns (DeleteInventoryAgentResponse);
   rpc ListAgents(ListAgentsRequest) returns (ListAgentsResponse);
   rpc GetAgentBundle(GetAgentBundleRequest) returns (GetAgentBundleResponse);
@@ -89,6 +91,7 @@ message ApplyMeshConfigResponse {
 
 message GetInventoryRequest {
   uint64 if_known_generation = 1;
+  string source = 2;
 }
 
 message GetInventoryResponse {
@@ -97,8 +100,21 @@ message GetInventoryResponse {
   bytes yaml_bytes = 3;
 }
 
+message InventorySourceSummary {
+  string name = 1;
+  uint32 agent_count = 2;
+}
+
+message ListInventorySourcesRequest {}
+
+message ListInventorySourcesResponse {
+  uint64 generation = 1;
+  repeated InventorySourceSummary sources = 2;
+}
+
 message DiffInventoryRequest {
   bytes yaml_bytes = 1;
+  string source = 2;
 }
 
 message DiffInventoryResponse {
@@ -113,22 +129,37 @@ message ApplyInventoryRequest {
   bytes yaml_bytes = 1;
   optional uint64 expected_generation = 2;
   bool dry_run = 3;
+  string source = 4;
 }
 
 message ApplyInventoryResponse {
   MutationReceipt receipt = 1;
   bool changed = 2;
   uint32 agent_count = 3;
+  repeated string warnings = 4;
+}
+
+message DeleteInventorySourceRequest {
+  string source = 1;
+  optional uint64 expected_generation = 2;
+}
+
+message DeleteInventorySourceResponse {
+  MutationReceipt receipt = 1;
+  bool deleted = 2;
+  repeated string warnings = 3;
 }
 
 message DeleteInventoryAgentRequest {
   string agent_id = 1;
   optional uint64 expected_generation = 2;
+  string source = 3;
 }
 
 message DeleteInventoryAgentResponse {
   MutationReceipt receipt = 1;
   bool deleted = 2;
+  repeated string warnings = 3;
 }
 
 message AgentSummary {
@@ -188,6 +219,7 @@ message GetStatusResponse {
   uint64 applied_index = 12;
   uint32 feature_level = 13;
   uint32 registered_agents = 14;
+  repeated string dangling_references = 15;
 }
 
 message GetVersionRequest {}

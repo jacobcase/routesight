@@ -76,8 +76,10 @@ func FromError(err error) (int, string) {
 	}
 
 	switch reason {
-	case "INVALID_CONFIG", "INVALID_INVENTORY", "INVALID_HOST_POLICY", "MESH_VALIDATION_FAILED":
+	case "INVALID_CONFIG", "INVALID_INVENTORY", "INVALID_HOST_POLICY", "MESH_VALIDATION_FAILED", "SOURCE_NOT_OWNED":
 		return DataErr, reason
+	case "CAPACITY_EXCEEDED":
+		return CantCreat, reason
 	case "SAFE_MODE", "NOT_LEADER", "RAFT_APPLY_FAILED":
 		return Unavailable, reason
 	case "GENERATION_CONFLICT", "CONFIRM_REQUIRED", "REFERENCED_BY_MESH":
@@ -100,6 +102,8 @@ func FromError(err error) (int, string) {
 		return AmbiguousRetry, st.Code().String()
 	case codes.FailedPrecondition:
 		return DataErr, st.Code().String()
+	case codes.ResourceExhausted:
+		return CantCreat, st.Code().String()
 	case codes.Unimplemented:
 		return Protocol, st.Code().String()
 	default:

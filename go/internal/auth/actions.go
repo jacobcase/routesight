@@ -108,10 +108,12 @@ var RPCActionMap = map[string]Action{
 	"/routesight.v1.ControlPlane/ValidateMeshConfig":   ActionMeshRead,
 	"/routesight.v1.ControlPlane/DiffMeshConfig":       ActionMeshRead,
 	"/routesight.v1.ControlPlane/ApplyMeshConfig":      ActionMeshWrite,
-	"/routesight.v1.ControlPlane/GetInventory":         ActionInventoryRead,
-	"/routesight.v1.ControlPlane/DiffInventory":        ActionInventoryRead,
-	"/routesight.v1.ControlPlane/ApplyInventory":       ActionInventoryWrite,
-	"/routesight.v1.ControlPlane/DeleteInventoryAgent": ActionInventoryWrite,
+	"/routesight.v1.ControlPlane/GetInventory":          ActionInventoryRead,
+	"/routesight.v1.ControlPlane/ListInventorySources":  ActionInventoryRead,
+	"/routesight.v1.ControlPlane/DiffInventory":         ActionInventoryRead,
+	"/routesight.v1.ControlPlane/ApplyInventory":        ActionInventoryWrite,
+	"/routesight.v1.ControlPlane/DeleteInventorySource": ActionInventoryWrite,
+	"/routesight.v1.ControlPlane/DeleteInventoryAgent":  ActionInventoryWrite,
 	"/routesight.v1.ControlPlane/ListAgents":           ActionInventoryRead,
 	"/routesight.v1.ControlPlane/GetAgentBundle":       ActionMeshRead,
 	"/routesight.v1.ControlPlane/GetStatus":            ActionClusterRead,
@@ -178,4 +180,22 @@ func NewStatusError(code codes.Code, reason, msg string, metadata map[string]str
 		return status.Error(code, fmt.Sprintf("%s: %s", reason, msg))
 	}
 	return detailed.Err()
+}
+
+// CheckInventorySourceOwner enforces per-source ownership for RoleInventory principals.
+// Admins and host_admins may mutate any inventory source; an inventory principal
+// with identity "<src>" or "inventory/<src>" may only mutate source "<src>".
+func CheckInventorySourceOwner(p Principal, source string) error {
+	if p.Role != RoleInventory {
+		return nil
+	}
+	if source == "" {
+		source = "default"
+	}
+	if p.Identity == source || p.Identity == "inventory/"+source {
+		return nil
+	}
+	return NewStatusError(codes.PermissionDenied, "SOURCE_NOT_OWNED",
+		fmt.Sprintf("inventory principal %q does not own inventory source %q", p.Identity, source),
+		map[string]string{"principal": p.Identity, "source": source})
 }

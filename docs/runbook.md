@@ -78,3 +78,33 @@ Every anchor below maps 1-to-1 to alerts in [`dashboards/alerts/routesight.yaml`
 
 ### <a id="egress-denied-spike"></a>Egress Denied Spike (`RouteSightEgressDeniedSpike`)
 1. Run `routesight egress explain <ip>` to see which layer (`@link-local`, `@rfc1918`, explicit `deny`, or NAT64 embedded IPv4) blocked the resolved target address.
+
+## Host Metrics Cross-Join & GitOps CI Recipes
+
+### Aligning `node_exporter` `instance` with RouteSight `agent`/`node` Labels
+Add this `relabel_configs` snippet to your Prometheus / vmagent `node_exporter` scrape job so host CPU/NIC/softirq metrics join directly with `routesight_*` metrics on `agent` (or `node` for CP hosts):
+
+```yaml
+- job_name: node_exporter
+  relabel_configs:
+    - source_labels: [__meta_ec2_tag_Name] # or __address__
+      regex: '([^:]+)(?::\d+)?'
+      target_label: agent
+      replacement: '$1'
+```
+
+### GitOps CI Validation & Serialized Merge-Queue Apply
+Run offline config + trigger validation on every pull request, and serialize `apply` with optimistic concurrency in your merge queue:
+
+```bash
+# PR check (no CP access required):
+routesight validate -f mesh.yaml --inventory inventory.yaml --json
+routesight trigger test --expr 'loss_rate("1m") > 0.05 && consecutive_failures() >= 3' --json
+
+# Serialized merge-queue apply:
+routesight diff -f mesh.yaml || {
+  rc=$?
+  [ "$rc" -eq 2 ] && routesight apply -f mesh.yaml || exit "$rc"
+}
+```
+

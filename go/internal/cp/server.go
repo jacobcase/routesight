@@ -84,6 +84,13 @@ type Server struct {
 	health    *health.State
 	registry  *prometheus.Registry
 
+	// Prometheus alert metrics matching dashboards/alerts/routesight.yaml.
+	cpIsLeaderGauge     prometheus.Gauge
+	cpSafeModeGauge     *prometheus.GaugeVec
+	auditWriteErrTotal  prometheus.Counter
+	authzDeniedTotal    *prometheus.CounterVec
+	tlsCertNotAfter     prometheus.Gauge
+
 	certReload  *tlsutil.ReloadingCert
 	trustReload *tlsutil.ReloadingTrustBundle
 
@@ -200,19 +207,50 @@ func New(opts Options) (*Server, error) {
 		hState.SetSafeMode("recovery_pending", "recovery pending explicit cp recovery-complete")
 	}
 
+	reg := metrics.NewRegistry()
+	cpIsLeaderGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_cp_is_leader",
+		Help: "1 if this CP node is currently the Raft leader, 0 otherwise.",
+	})
+	cpSafeModeGauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "routesight_cp_safe_mode",
+		Help: "1 when the CP node is in safe mode for a given reason.",
+	}, []string{"reason"})
+	auditWriteErrTotal := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "routesight_audit_write_errors_total",
+		Help: "Total CP audit log durable write failures.",
+	})
+	authzDeniedTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_cp_authz_denied_total",
+		Help: "Total denied CP RPC authorization decisions by reason.",
+	}, []string{"reason"})
+	tlsCertNotAfter := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_tls_cert_not_after_seconds",
+		Help: "Unix timestamp when the active CP TLS leaf certificate expires.",
+	})
+	reg.MustRegister(cpIsLeaderGauge, cpSafeModeGauge, auditWriteErrTotal, authzDeniedTotal, tlsCertNotAfter)
+	if certRel != nil && certRel.Leaf() != nil {
+		tlsCertNotAfter.Set(float64(certRel.Leaf().NotAfter.Unix()))
+	}
+
 	s := &Server{
-		cfg:         cfg,
-		logger:      logger,
-		store:       st,
-		hpMgr:       hpMgr,
-		keyMgr:      keys.NewManager(mk, st),
-		auditLog:    auditLog,
-		health:      hState,
-		registry:    metrics.NewRegistry(),
-		certReload:  certRel,
-		trustReload: trustRel,
-		notifyCh:    make(chan struct{}),
-		releaseSem:  make(chan struct{}, 64),
+		cfg:                cfg,
+		logger:             logger,
+		store:              st,
+		hpMgr:              hpMgr,
+		keyMgr:             keys.NewManager(mk, st),
+		auditLog:           auditLog,
+		health:             hState,
+		registry:           reg,
+		cpIsLeaderGauge:    cpIsLeaderGauge,
+		cpSafeModeGauge:    cpSafeModeGauge,
+		auditWriteErrTotal: auditWriteErrTotal,
+		authzDeniedTotal:   authzDeniedTotal,
+		tlsCertNotAfter:    tlsCertNotAfter,
+		certReload:         certRel,
+		trustReload:        trustRel,
+		notifyCh:           make(chan struct{}),
+		releaseSem:         make(chan struct{}, 64),
 	}
 
 	// Optional cluster mTLS config.
@@ -378,6 +416,9 @@ func (s *Server) startListener(lc config.APIListenerConfig) error {
 		AllowedServices: lc.AllowedServices,
 		Policy:          s.hpMgr,
 		OnDecision: func(ctx context.Context, method string, p auth.Principal, allowed bool, reason string) {
+			if !allowed {
+				s.authzDeniedTotal.WithLabelValues(reason).Inc()
+			}
 			if !allowed || isReadOnlyMethod(method) {
 				_ = s.auditLog.LogAccess(ctx, audit.Record{
 					RPC:       method,
@@ -556,7 +597,7 @@ func (s *Server) loadValidatedMesh() (*config.ValidatedMesh, store.MetaSnapshot,
 			return nil, meta, err
 		}
 	}
-	vm, err := config.ValidateMesh(mesh, inv)
+	vm, err := config.ValidateMeshWithOptions(mesh, inv, true)
 	if err != nil {
 		return nil, meta, err
 	}
@@ -586,7 +627,7 @@ func (s *Server) checkMutable(ctx context.Context) error {
 func (s *Server) recordMutationAudit(ctx context.Context, method string, req proto.Message, seq uint64, outcome string, diff map[string]any) string {
 	hashHex, _ := canonical.RequestHashHex(req)
 	p, _ := auth.PrincipalFromContext(ctx)
-	_ = s.auditLog.LogMutation(ctx, audit.Record{
+	if err := s.auditLog.LogMutation(ctx, audit.Record{
 		RPC:              method,
 		Principal:        p.Identity,
 		Role:             string(p.Role),
@@ -597,7 +638,11 @@ func (s *Server) recordMutationAudit(ctx context.Context, method string, req pro
 		MutationSeq:      seq,
 		AuditRequestHash: hashHex,
 		Diff:             diff,
-	})
+	}); err != nil {
+		s.auditWriteErrTotal.Inc()
+		s.logger.Error("audit write failed; handing off leadership", "err", err)
+		go func() { _ = s.cluster.HandoverOnAuditFailure() }()
+	}
 	return hashHex
 }
 
@@ -757,6 +802,10 @@ func (s *Server) DiffMeshConfig(_ context.Context, req *v1.DiffMeshConfigRequest
 	}
 	vm, err := config.ValidateMesh(mesh, inv)
 	if err != nil {
+		var capErr *config.CapacityError
+		if errors.As(err, &capErr) {
+			return nil, auth.NewStatusError(codes.ResourceExhausted, "CAPACITY_EXCEEDED", err.Error(), nil)
+		}
 		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_CONFIG", err.Error(), nil)
 	}
 	hasChanges := string(curYAML) != string(req.GetYamlBytes())
@@ -786,6 +835,10 @@ func (s *Server) ApplyMeshConfig(ctx context.Context, req *v1.ApplyMeshConfigReq
 	}
 	vm, err := config.ValidateMesh(mesh, inv)
 	if err != nil {
+		var capErr *config.CapacityError
+		if errors.As(err, &capErr) {
+			return nil, auth.NewStatusError(codes.ResourceExhausted, "CAPACITY_EXCEEDED", err.Error(), nil)
+		}
 		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_CONFIG", err.Error(), nil)
 	}
 
@@ -836,6 +889,19 @@ func (s *Server) ApplyMeshConfig(ctx context.Context, req *v1.ApplyMeshConfigReq
 }
 
 func (s *Server) GetInventory(_ context.Context, req *v1.GetInventoryRequest) (*v1.GetInventoryResponse, error) {
+	if req.GetSource() != "" {
+		raw, gen, err := s.store.GetInventorySource(req.GetSource())
+		if err != nil {
+			return nil, err
+		}
+		if req.GetIfKnownGeneration() != 0 && req.GetIfKnownGeneration() == gen {
+			return &v1.GetInventoryResponse{Unchanged: true, Generation: gen}, nil
+		}
+		if raw == nil {
+			return nil, auth.NewStatusError(codes.NotFound, "SOURCE_NOT_FOUND", fmt.Sprintf("inventory source %q not found", req.GetSource()), nil)
+		}
+		return &v1.GetInventoryResponse{Generation: gen, YamlBytes: raw}, nil
+	}
 	_, _, iYAML, iGen, err := s.store.GetConfigs()
 	if err != nil {
 		return nil, err
@@ -846,12 +912,39 @@ func (s *Server) GetInventory(_ context.Context, req *v1.GetInventoryRequest) (*
 	return &v1.GetInventoryResponse{Generation: iGen, YamlBytes: iYAML}, nil
 }
 
+func (s *Server) ListInventorySources(_ context.Context, _ *v1.ListInventorySourcesRequest) (*v1.ListInventorySourcesResponse, error) {
+	srcs, gen, err := s.store.ListInventorySources()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(srcs))
+	for k := range srcs {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	out := make([]*v1.InventorySourceSummary, 0, len(names))
+	for _, n := range names {
+		var cnt uint32
+		if inv, err := config.ParseInventory(srcs[n]); err == nil {
+			cnt = uint32(len(inv.Agents))
+		}
+		out = append(out, &v1.InventorySourceSummary{Name: n, AgentCount: cnt})
+	}
+	return &v1.ListInventorySourcesResponse{Generation: gen, Sources: out}, nil
+}
+
 func (s *Server) DiffInventory(_ context.Context, req *v1.DiffInventoryRequest) (*v1.DiffInventoryResponse, error) {
 	proposed, err := config.ParseInventory(req.GetYamlBytes())
 	if err != nil {
 		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_INVENTORY", err.Error(), nil)
 	}
-	_, _, curYAML, curGen, err := s.store.GetConfigs()
+	var curYAML []byte
+	var curGen uint64
+	if req.GetSource() != "" {
+		curYAML, curGen, err = s.store.GetInventorySource(req.GetSource())
+	} else {
+		_, _, curYAML, curGen, err = s.store.GetConfigs()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -883,23 +976,109 @@ func (s *Server) DiffInventory(_ context.Context, req *v1.DiffInventoryRequest) 
 	}, nil
 }
 
+func (s *Server) mergeInventoryWithOverride(source string, override *config.Inventory, deleteSource bool) (*config.Inventory, []byte, error) {
+	srcs, _, err := s.store.ListInventorySources()
+	if err != nil {
+		return nil, nil, err
+	}
+	merged := &config.Inventory{
+		Kind:          config.KindInventory,
+		SchemaVersion: 1,
+		Agents:        make(map[string]config.AgentEntry),
+	}
+	owners := make(map[string]string)
+
+	names := make([]string, 0, len(srcs)+1)
+	for k := range srcs {
+		if k == source {
+			continue
+		}
+		names = append(names, k)
+	}
+	if !deleteSource && override != nil {
+		names = append(names, source)
+	}
+	slices.Sort(names)
+
+	for _, n := range names {
+		var inv *config.Inventory
+		if n == source && override != nil {
+			inv = override
+		} else {
+			parsed, err := config.ParseInventory(srcs[n])
+			if err != nil {
+				return nil, nil, err
+			}
+			inv = parsed
+		}
+		for aid, entry := range inv.Agents {
+			if prev, dup := owners[aid]; dup {
+				return nil, nil, fmt.Errorf("agent %q defined in multiple inventory sources (%q and %q)", aid, prev, n)
+			}
+			owners[aid] = n
+			merged.Agents[aid] = entry
+		}
+	}
+	mergedYAML, err := yaml.Marshal(merged)
+	if err != nil {
+		return nil, nil, err
+	}
+	return merged, mergedYAML, nil
+}
+
 func (s *Server) ApplyInventory(ctx context.Context, req *v1.ApplyInventoryRequest) (*v1.ApplyInventoryResponse, error) {
 	if err := s.checkMutable(ctx); err != nil {
 		return nil, err
 	}
-	inv, err := config.ParseInventory(req.GetYamlBytes())
+	source := req.GetSource()
+	if source == "" {
+		source = "default"
+	}
+	if err := config.ValidateIdentifier("inventory.source", source); err != nil {
+		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_INVENTORY", err.Error(), nil)
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if err := auth.CheckInventorySourceOwner(p, source); err != nil {
+			_ = s.auditLog.LogAccess(ctx, audit.Record{
+				RPC:       "/routesight.v1.ControlPlane/ApplyInventory",
+				Principal: p.Identity,
+				Role:      string(p.Role),
+				AuthType:  p.AuthType,
+				Listener:  p.Listener,
+				Allowed:   false,
+				Outcome:   "SOURCE_NOT_OWNED",
+			})
+			return nil, err
+		}
+	}
+
+	srcInv, err := config.ParseInventory(req.GetYamlBytes())
 	if err != nil {
 		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_INVENTORY", err.Error(), nil)
 	}
+	mergedInv, mergedYAML, err := s.mergeInventoryWithOverride(source, srcInv, false)
+	if err != nil {
+		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_INVENTORY", err.Error(), nil)
+	}
+
+	var warnings []string
 	mYAML, _, _, _, err := s.store.GetConfigs()
 	if err != nil {
 		return nil, err
 	}
 	if len(mYAML) > 0 {
 		if mesh, err := config.ParseMeshConfig(mYAML); err == nil {
-			if _, err := config.ValidateMesh(mesh, inv); err != nil {
-				return nil, auth.NewStatusError(codes.InvalidArgument, "MESH_VALIDATION_FAILED", err.Error(), nil)
+			// Allow dangling references on inventory update (recorded as warnings),
+			// but fail loudly with exit 73 on capacity ceiling violations.
+			vm, verr := config.ValidateMeshWithOptions(mesh, mergedInv, true)
+			if verr != nil {
+				var capErr *config.CapacityError
+				if errors.As(verr, &capErr) {
+					return nil, auth.NewStatusError(codes.ResourceExhausted, "CAPACITY_EXCEEDED", verr.Error(), nil)
+				}
+				return nil, auth.NewStatusError(codes.InvalidArgument, "MESH_VALIDATION_FAILED", verr.Error(), nil)
 			}
+			warnings = vm.DanglingReferences
 		}
 	}
 
@@ -907,18 +1086,21 @@ func (s *Server) ApplyInventory(ctx context.Context, req *v1.ApplyInventoryReque
 		meta, _ := s.store.Meta()
 		hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyInventory", req, meta.MutationSeq, "DRY_RUN", map[string]any{
 			"dry_run":     true,
-			"agent_count": len(inv.Agents),
+			"agent_count": len(mergedInv.Agents),
 		})
 		return &v1.ApplyInventoryResponse{
 			Receipt:    &v1.MutationReceipt{MutationSeq: meta.MutationSeq, AuditRequestHash: hash, Generation: meta.InventoryGen},
 			Changed:    true,
-			AgentCount: uint32(len(inv.Agents)),
+			AgentCount: uint32(len(mergedInv.Agents)),
+			Warnings:   warnings,
 		}, nil
 	}
 
 	res, err := s.cluster.Apply(ctx, cluster.Command{
 		Type:          cluster.CmdApplyInventory,
-		InventoryYAML: req.GetYamlBytes(),
+		Source:        source,
+		SourceYAML:    req.GetYamlBytes(),
+		InventoryYAML: mergedYAML,
 		ExpectedGen:   req.ExpectedGeneration,
 	})
 	if err != nil {
@@ -929,12 +1111,70 @@ func (s *Server) ApplyInventory(ctx context.Context, req *v1.ApplyInventoryReque
 	}
 	hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/ApplyInventory", req, res.MutationSeq, "OK", map[string]any{
 		"generation":  res.Generation,
-		"agent_count": len(inv.Agents),
+		"agent_count": len(mergedInv.Agents),
 	})
 	return &v1.ApplyInventoryResponse{
 		Receipt:    &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
 		Changed:    res.Changed,
-		AgentCount: uint32(len(inv.Agents)),
+		AgentCount: uint32(len(mergedInv.Agents)),
+		Warnings:   warnings,
+	}, nil
+}
+
+func (s *Server) DeleteInventorySource(ctx context.Context, req *v1.DeleteInventorySourceRequest) (*v1.DeleteInventorySourceResponse, error) {
+	if err := s.checkMutable(ctx); err != nil {
+		return nil, err
+	}
+	source := req.GetSource()
+	if source == "" {
+		return nil, auth.NewStatusError(codes.InvalidArgument, "INVALID_ARGUMENT", "source is required", nil)
+	}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if err := auth.CheckInventorySourceOwner(p, source); err != nil {
+			_ = s.auditLog.LogAccess(ctx, audit.Record{
+				RPC:       "/routesight.v1.ControlPlane/DeleteInventorySource",
+				Principal: p.Identity,
+				Role:      string(p.Role),
+				AuthType:  p.AuthType,
+				Listener:  p.Listener,
+				Allowed:   false,
+				Outcome:   "SOURCE_NOT_OWNED",
+			})
+			return nil, err
+		}
+	}
+	mergedInv, mergedYAML, err := s.mergeInventoryWithOverride(source, nil, true)
+	if err != nil {
+		return nil, err
+	}
+	var warnings []string
+	if mYAML, _, _, _, err := s.store.GetConfigs(); err == nil && len(mYAML) > 0 {
+		if mesh, err := config.ParseMeshConfig(mYAML); err == nil {
+			if vm, verr := config.ValidateMeshWithOptions(mesh, mergedInv, true); verr == nil {
+				warnings = vm.DanglingReferences
+			}
+		}
+	}
+	res, err := s.cluster.Apply(ctx, cluster.Command{
+		Type:          cluster.CmdDeleteInvSource,
+		Source:        source,
+		InventoryYAML: mergedYAML,
+		ExpectedGen:   req.ExpectedGeneration,
+	})
+	if err != nil {
+		return nil, auth.NewStatusError(codes.Unavailable, "RAFT_APPLY_FAILED", err.Error(), nil)
+	}
+	if res.Err != nil {
+		return nil, auth.NewStatusError(codes.FailedPrecondition, "GENERATION_CONFLICT", res.Err.Error(), nil)
+	}
+	hash := s.recordMutationAudit(ctx, "/routesight.v1.ControlPlane/DeleteInventorySource", req, res.MutationSeq, "OK", map[string]any{
+		"generation": res.Generation,
+		"reason":     source,
+	})
+	return &v1.DeleteInventorySourceResponse{
+		Receipt:  &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
+		Deleted:  res.Changed,
+		Warnings: warnings,
 	}, nil
 }
 
@@ -942,36 +1182,77 @@ func (s *Server) DeleteInventoryAgent(ctx context.Context, req *v1.DeleteInvento
 	if err := s.checkMutable(ctx); err != nil {
 		return nil, err
 	}
-	mYAML, _, iYAML, _, err := s.store.GetConfigs()
-	if err != nil {
-		return nil, err
+	source := req.GetSource()
+	if source == "" {
+		source = "default"
 	}
-	if len(iYAML) == 0 {
-		return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_FOUND", "inventory is empty", nil)
-	}
-	inv, err := config.ParseInventory(iYAML)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := inv.Agents[req.GetAgentId()]; !ok {
-		return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_FOUND", fmt.Sprintf("agent %q not in inventory", req.GetAgentId()), nil)
-	}
-	delete(inv.Agents, req.GetAgentId())
-	if len(mYAML) > 0 {
-		if mesh, err := config.ParseMeshConfig(mYAML); err == nil {
-			if _, err := config.ValidateMesh(mesh, inv); err != nil {
-				return nil, auth.NewStatusError(codes.FailedPrecondition, "REFERENCED_BY_MESH", err.Error(), nil)
-			}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		if err := auth.CheckInventorySourceOwner(p, source); err != nil {
+			_ = s.auditLog.LogAccess(ctx, audit.Record{
+				RPC:       "/routesight.v1.ControlPlane/DeleteInventoryAgent",
+				Principal: p.Identity,
+				Role:      string(p.Role),
+				AuthType:  p.AuthType,
+				Listener:  p.Listener,
+				Allowed:   false,
+				Outcome:   "SOURCE_NOT_OWNED",
+			})
+			return nil, err
 		}
 	}
-	newYAML, err := yaml.Marshal(inv)
+	srcYAML, _, err := s.store.GetInventorySource(source)
 	if err != nil {
 		return nil, err
 	}
+	if len(srcYAML) == 0 {
+		// Backward-compat fallback when inventory was written without source bucket.
+		_, _, srcYAML, _, err = s.store.GetConfigs()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(srcYAML) == 0 {
+		return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_FOUND", "inventory is empty", nil)
+	}
+	srcInv, err := config.ParseInventory(srcYAML)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := srcInv.Agents[req.GetAgentId()]; !ok {
+		return nil, auth.NewStatusError(codes.NotFound, "AGENT_NOT_FOUND", fmt.Sprintf("agent %q not in inventory source %q", req.GetAgentId(), source), nil)
+	}
+	delete(srcInv.Agents, req.GetAgentId())
+	newSrcYAML, err := yaml.Marshal(srcInv)
+	if err != nil {
+		return nil, err
+	}
+	mergedInv, mergedYAML, err := s.mergeInventoryWithOverride(source, srcInv, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var warnings []string
+	mYAML, _, _, _, err := s.store.GetConfigs()
+	if err == nil && len(mYAML) > 0 {
+		if mesh, err := config.ParseMeshConfig(mYAML); err == nil {
+			vm, verr := config.ValidateMeshWithOptions(mesh, mergedInv, true)
+			if verr != nil {
+				var capErr *config.CapacityError
+				if errors.As(verr, &capErr) {
+					return nil, auth.NewStatusError(codes.ResourceExhausted, "CAPACITY_EXCEEDED", verr.Error(), nil)
+				}
+				return nil, auth.NewStatusError(codes.FailedPrecondition, "REFERENCED_BY_MESH", verr.Error(), nil)
+			}
+			warnings = vm.DanglingReferences
+		}
+	}
+
 	res, err := s.cluster.Apply(ctx, cluster.Command{
 		Type:          cluster.CmdDeleteAgent,
+		Source:        source,
+		SourceYAML:    newSrcYAML,
 		AgentID:       req.GetAgentId(),
-		InventoryYAML: newYAML,
+		InventoryYAML: mergedYAML,
 		ExpectedGen:   req.ExpectedGeneration,
 	})
 	if err != nil {
@@ -985,8 +1266,9 @@ func (s *Server) DeleteInventoryAgent(ctx context.Context, req *v1.DeleteInvento
 		"generation": res.Generation,
 	})
 	return &v1.DeleteInventoryAgentResponse{
-		Receipt: &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
-		Deleted: true,
+		Receipt:  &v1.MutationReceipt{MutationSeq: res.MutationSeq, AuditRequestHash: hash, Generation: res.Generation},
+		Deleted:  true,
+		Warnings: warnings,
 	}, nil
 }
 
@@ -1086,6 +1368,10 @@ func (s *Server) GetStatus(_ context.Context, _ *v1.GetStatusRequest) (*v1.GetSt
 	meta, _ := s.store.Meta()
 	regs, _ := s.store.ListAgentRegistrations()
 	_, hpSerial, _ := s.hpMgr.Snapshot()
+	var dangling []string
+	if vm, _, err := s.loadValidatedMesh(); err == nil && vm != nil {
+		dangling = vm.DanglingReferences
+	}
 	return &v1.GetStatusResponse{
 		NodeId:              sv.NodeID,
 		RaftState:           sv.RaftState,
@@ -1101,6 +1387,7 @@ func (s *Server) GetStatus(_ context.Context, _ *v1.GetStatusRequest) (*v1.GetSt
 		AppliedIndex:        sv.AppliedIndex,
 		FeatureLevel:        meta.FeatureLevel,
 		RegisteredAgents:    uint32(len(regs)),
+		DanglingReferences:  dangling,
 	}, nil
 }
 

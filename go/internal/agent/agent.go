@@ -7,6 +7,7 @@ package agent
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -88,13 +89,20 @@ type Runtime struct {
 	cpClient FetchClient
 	cpConn   *grpc.ClientConn
 
-	// Metrics
-	rttHist      *prometheus.HistogramVec
-	probeTotal   *prometheus.CounterVec
-	totalSent    atomic.Uint64
-	totalTrigs   atomic.Uint64
-	cpConnected  atomic.Bool
-	usingCached  atomic.Bool
+	// Metrics matching dashboards/alerts/routesight.yaml
+	rttHist              *prometheus.HistogramVec
+	probeTotal           *prometheus.CounterVec
+	cpConnectedGauge     prometheus.Gauge
+	usingCachedGauge     prometheus.Gauge
+	triggerFiresTotal    *prometheus.CounterVec
+	triggerBudgetTotal   *prometheus.CounterVec
+	dnsUnresolvedTotal   prometheus.Counter
+	egressDeniedTotal    prometheus.Counter
+	tlsCertNotAfterGauge prometheus.Gauge
+	totalSent            atomic.Uint64
+	totalTrigs           atomic.Uint64
+	cpConnected          atomic.Bool
+	usingCached          atomic.Bool
 
 	mu            sync.RWMutex
 	lastCPErr     string
@@ -177,31 +185,74 @@ func New(opts Options) (*Runtime, error) {
 		Name: "routesight_probe_samples_total",
 		Help: "Total probe executions by outcome.",
 	}, []string{"test_set", "probe", "target", "type", "outcome"})
-	reg.MustRegister(rttHist, probeTotal)
+	cpConnectedGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_agent_cp_connected",
+		Help: "1 if the agent currently has a healthy CP FetchConfig session.",
+	})
+	usingCachedGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_agent_using_cached_bundle",
+		Help: "1 if the agent is running on last_reconciled.bundle without live CP sync.",
+	})
+	triggerFiresTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_trigger_fires_total",
+		Help: "Total cross-probe trigger fires by trigger_id.",
+	}, []string{"trigger_id"})
+	triggerBudgetTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "routesight_trigger_budget_exhausted_total",
+		Help: "Total cross-probe trigger fires suppressed by hourly budget.",
+	}, []string{"trigger_id"})
+	dnsUnresolvedTotal := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "routesight_dns_unresolved_total",
+		Help: "Total target DNS resolution failures.",
+	})
+	egressDeniedTotal := prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "routesight_egress_denied_total",
+		Help: "Total live probe destinations denied by egress policy.",
+	})
+	tlsCertNotAfterGauge := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "routesight_tls_cert_not_after_seconds",
+		Help: "Unix timestamp when the active agent TLS leaf certificate expires.",
+	})
+	reg.MustRegister(rttHist, probeTotal, cpConnectedGauge, usingCachedGauge,
+		triggerFiresTotal, triggerBudgetTotal, dnsUnresolvedTotal, egressDeniedTotal, tlsCertNotAfterGauge)
 
 	rt := &Runtime{
-		cfg:           cfg,
-		logger:        logger,
-		stateDir:      stateDir,
-		runDir:        runDir,
-		senderSt:      ss,
-		dnsCache:      dns.NewCache(platform.NewDNSResolver(), platform.DNSQueryOpts{}),
-		demuxer:       icmperr.NewDemuxer(emitter, reg, icmperr.DefaultQueueDepth),
-		keyRing:       listeners.NewKeyRing(nil),
-		registry:      reg,
-		emitter:       emitter,
-		logWriter:     logWriter,
-		health:        health.New(),
-		cpClient:      opts.FetchClient,
-		rttHist:       rttHist,
-		probeTotal:    probeTotal,
-		activeListens: make(map[string]*runningListener),
+		cfg:                  cfg,
+		logger:               logger,
+		stateDir:             stateDir,
+		runDir:               runDir,
+		senderSt:             ss,
+		dnsCache:             dns.NewCache(platform.NewDNSResolver(), platform.DNSQueryOpts{}),
+		demuxer:              icmperr.NewDemuxer(emitter, reg, icmperr.DefaultQueueDepth),
+		keyRing:              listeners.NewKeyRing(nil),
+		registry:             reg,
+		emitter:              emitter,
+		logWriter:            logWriter,
+		health:               health.New(),
+		cpClient:             opts.FetchClient,
+		rttHist:              rttHist,
+		probeTotal:           probeTotal,
+		cpConnectedGauge:     cpConnectedGauge,
+		usingCachedGauge:     usingCachedGauge,
+		triggerFiresTotal:    triggerFiresTotal,
+		triggerBudgetTotal:   triggerBudgetTotal,
+		dnsUnresolvedTotal:   dnsUnresolvedTotal,
+		egressDeniedTotal:    egressDeniedTotal,
+		tlsCertNotAfterGauge: tlsCertNotAfterGauge,
+		activeListens:        make(map[string]*runningListener),
 	}
 
 	if cfg.CertPath != "" && cfg.KeyPath != "" {
-		rt.certRel, err = tlsutil.NewReloadingCert(cfg.CertPath, cfg.KeyPath, "", logger, nil)
+		rt.certRel, err = tlsutil.NewReloadingCert(cfg.CertPath, cfg.KeyPath, "", logger, func(leaf *x509.Certificate) {
+			if leaf != nil {
+				tlsCertNotAfterGauge.Set(float64(leaf.NotAfter.Unix()))
+			}
+		})
 		if err != nil {
 			return nil, fmt.Errorf("load agent cert: %w", err)
+		}
+		if rt.certRel.Leaf() != nil {
+			tlsCertNotAfterGauge.Set(float64(rt.certRel.Leaf().NotAfter.Unix()))
 		}
 	}
 	if cfg.TrustBundlePath != "" {
@@ -247,6 +298,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	// Hydrate cached last_reconciled.bundle so agent survives CP outage on boot.
 	if cached, err := r.loadCachedBundle(); err == nil && cached != nil {
 		r.usingCached.Store(true)
+		r.usingCachedGauge.Set(1)
 		if rerr := r.ReconcileBundle(runCtx, cached); rerr != nil {
 			r.logger.Warn("cached bundle reconciliation failed", "err", rerr)
 		}
@@ -397,6 +449,7 @@ func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error 
 		r.emitter,
 		func(tctx context.Context, tr *v1.TriggerSpec, pinned netip.Addr, depth int) {
 			r.totalTrigs.Add(1)
+			r.triggerFiresTotal.WithLabelValues(tr.GetName()).Inc()
 			r.runTriggeredProbe(tctx, tr, pinned, depth)
 		},
 	)
@@ -565,6 +618,7 @@ func (r *Runtime) resolveAndCheckEgress(ctx context.Context, spec *v1.ProbeSpec)
 			addrs, err = r.dnsCache.Resolve(ctx, addrStr, true)
 		}
 		if err != nil || len(addrs) == 0 {
+			r.dnsUnresolvedTotal.Inc()
 			r.emitter.Emit(ctx, events.DNSUnresolved, map[string]any{
 				"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
 				"host":           addrStr,
@@ -578,6 +632,7 @@ func (r *Runtime) resolveAndCheckEgress(ctx context.Context, spec *v1.ProbeSpec)
 	ev := r.egressEval
 	r.mu.RUnlock()
 	if ev != nil && !ev.Allow(dst) {
+		r.egressDeniedTotal.Inc()
 		r.emitter.Emit(ctx, events.EgressDenied, map[string]any{
 			"probe_instance": probes.FormatInstanceKey(spec.GetTestSetName(), spec.GetProbeName(), spec.GetTargetName()),
 			"dst":            dst.String(),
@@ -648,7 +703,9 @@ func (r *Runtime) pollLoop(ctx context.Context) {
 
 		backoff = 200 * time.Millisecond
 		r.cpConnected.Store(true)
+		r.cpConnectedGauge.Set(1)
 		r.usingCached.Store(false)
+		r.usingCachedGauge.Set(0)
 		r.setLastCPErr("")
 
 		if !resp.GetUnchanged() && resp.GetBundle() != nil {

@@ -19,20 +19,22 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ControlPlane_FetchConfig_FullMethodName          = "/routesight.v1.ControlPlane/FetchConfig"
-	ControlPlane_GetMeshConfig_FullMethodName        = "/routesight.v1.ControlPlane/GetMeshConfig"
-	ControlPlane_ValidateMeshConfig_FullMethodName   = "/routesight.v1.ControlPlane/ValidateMeshConfig"
-	ControlPlane_DiffMeshConfig_FullMethodName       = "/routesight.v1.ControlPlane/DiffMeshConfig"
-	ControlPlane_ApplyMeshConfig_FullMethodName      = "/routesight.v1.ControlPlane/ApplyMeshConfig"
-	ControlPlane_GetInventory_FullMethodName         = "/routesight.v1.ControlPlane/GetInventory"
-	ControlPlane_DiffInventory_FullMethodName        = "/routesight.v1.ControlPlane/DiffInventory"
-	ControlPlane_ApplyInventory_FullMethodName       = "/routesight.v1.ControlPlane/ApplyInventory"
-	ControlPlane_DeleteInventoryAgent_FullMethodName = "/routesight.v1.ControlPlane/DeleteInventoryAgent"
-	ControlPlane_ListAgents_FullMethodName           = "/routesight.v1.ControlPlane/ListAgents"
-	ControlPlane_GetAgentBundle_FullMethodName       = "/routesight.v1.ControlPlane/GetAgentBundle"
-	ControlPlane_GetStatus_FullMethodName            = "/routesight.v1.ControlPlane/GetStatus"
-	ControlPlane_GetVersion_FullMethodName           = "/routesight.v1.ControlPlane/GetVersion"
-	ControlPlane_ExplainEgress_FullMethodName        = "/routesight.v1.ControlPlane/ExplainEgress"
+	ControlPlane_FetchConfig_FullMethodName           = "/routesight.v1.ControlPlane/FetchConfig"
+	ControlPlane_GetMeshConfig_FullMethodName         = "/routesight.v1.ControlPlane/GetMeshConfig"
+	ControlPlane_ValidateMeshConfig_FullMethodName    = "/routesight.v1.ControlPlane/ValidateMeshConfig"
+	ControlPlane_DiffMeshConfig_FullMethodName        = "/routesight.v1.ControlPlane/DiffMeshConfig"
+	ControlPlane_ApplyMeshConfig_FullMethodName       = "/routesight.v1.ControlPlane/ApplyMeshConfig"
+	ControlPlane_GetInventory_FullMethodName          = "/routesight.v1.ControlPlane/GetInventory"
+	ControlPlane_ListInventorySources_FullMethodName  = "/routesight.v1.ControlPlane/ListInventorySources"
+	ControlPlane_DiffInventory_FullMethodName         = "/routesight.v1.ControlPlane/DiffInventory"
+	ControlPlane_ApplyInventory_FullMethodName        = "/routesight.v1.ControlPlane/ApplyInventory"
+	ControlPlane_DeleteInventorySource_FullMethodName = "/routesight.v1.ControlPlane/DeleteInventorySource"
+	ControlPlane_DeleteInventoryAgent_FullMethodName  = "/routesight.v1.ControlPlane/DeleteInventoryAgent"
+	ControlPlane_ListAgents_FullMethodName            = "/routesight.v1.ControlPlane/ListAgents"
+	ControlPlane_GetAgentBundle_FullMethodName        = "/routesight.v1.ControlPlane/GetAgentBundle"
+	ControlPlane_GetStatus_FullMethodName             = "/routesight.v1.ControlPlane/GetStatus"
+	ControlPlane_GetVersion_FullMethodName            = "/routesight.v1.ControlPlane/GetVersion"
+	ControlPlane_ExplainEgress_FullMethodName         = "/routesight.v1.ControlPlane/ExplainEgress"
 )
 
 // ControlPlaneClient is the client API for ControlPlane service.
@@ -47,8 +49,10 @@ type ControlPlaneClient interface {
 	DiffMeshConfig(ctx context.Context, in *DiffMeshConfigRequest, opts ...grpc.CallOption) (*DiffMeshConfigResponse, error)
 	ApplyMeshConfig(ctx context.Context, in *ApplyMeshConfigRequest, opts ...grpc.CallOption) (*ApplyMeshConfigResponse, error)
 	GetInventory(ctx context.Context, in *GetInventoryRequest, opts ...grpc.CallOption) (*GetInventoryResponse, error)
+	ListInventorySources(ctx context.Context, in *ListInventorySourcesRequest, opts ...grpc.CallOption) (*ListInventorySourcesResponse, error)
 	DiffInventory(ctx context.Context, in *DiffInventoryRequest, opts ...grpc.CallOption) (*DiffInventoryResponse, error)
 	ApplyInventory(ctx context.Context, in *ApplyInventoryRequest, opts ...grpc.CallOption) (*ApplyInventoryResponse, error)
+	DeleteInventorySource(ctx context.Context, in *DeleteInventorySourceRequest, opts ...grpc.CallOption) (*DeleteInventorySourceResponse, error)
 	DeleteInventoryAgent(ctx context.Context, in *DeleteInventoryAgentRequest, opts ...grpc.CallOption) (*DeleteInventoryAgentResponse, error)
 	ListAgents(ctx context.Context, in *ListAgentsRequest, opts ...grpc.CallOption) (*ListAgentsResponse, error)
 	GetAgentBundle(ctx context.Context, in *GetAgentBundleRequest, opts ...grpc.CallOption) (*GetAgentBundleResponse, error)
@@ -125,6 +129,16 @@ func (c *controlPlaneClient) GetInventory(ctx context.Context, in *GetInventoryR
 	return out, nil
 }
 
+func (c *controlPlaneClient) ListInventorySources(ctx context.Context, in *ListInventorySourcesRequest, opts ...grpc.CallOption) (*ListInventorySourcesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListInventorySourcesResponse)
+	err := c.cc.Invoke(ctx, ControlPlane_ListInventorySources_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *controlPlaneClient) DiffInventory(ctx context.Context, in *DiffInventoryRequest, opts ...grpc.CallOption) (*DiffInventoryResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(DiffInventoryResponse)
@@ -139,6 +153,16 @@ func (c *controlPlaneClient) ApplyInventory(ctx context.Context, in *ApplyInvent
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ApplyInventoryResponse)
 	err := c.cc.Invoke(ctx, ControlPlane_ApplyInventory_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlPlaneClient) DeleteInventorySource(ctx context.Context, in *DeleteInventorySourceRequest, opts ...grpc.CallOption) (*DeleteInventorySourceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DeleteInventorySourceResponse)
+	err := c.cc.Invoke(ctx, ControlPlane_DeleteInventorySource_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -217,8 +241,10 @@ type ControlPlaneServer interface {
 	DiffMeshConfig(context.Context, *DiffMeshConfigRequest) (*DiffMeshConfigResponse, error)
 	ApplyMeshConfig(context.Context, *ApplyMeshConfigRequest) (*ApplyMeshConfigResponse, error)
 	GetInventory(context.Context, *GetInventoryRequest) (*GetInventoryResponse, error)
+	ListInventorySources(context.Context, *ListInventorySourcesRequest) (*ListInventorySourcesResponse, error)
 	DiffInventory(context.Context, *DiffInventoryRequest) (*DiffInventoryResponse, error)
 	ApplyInventory(context.Context, *ApplyInventoryRequest) (*ApplyInventoryResponse, error)
+	DeleteInventorySource(context.Context, *DeleteInventorySourceRequest) (*DeleteInventorySourceResponse, error)
 	DeleteInventoryAgent(context.Context, *DeleteInventoryAgentRequest) (*DeleteInventoryAgentResponse, error)
 	ListAgents(context.Context, *ListAgentsRequest) (*ListAgentsResponse, error)
 	GetAgentBundle(context.Context, *GetAgentBundleRequest) (*GetAgentBundleResponse, error)
@@ -253,11 +279,17 @@ func (UnimplementedControlPlaneServer) ApplyMeshConfig(context.Context, *ApplyMe
 func (UnimplementedControlPlaneServer) GetInventory(context.Context, *GetInventoryRequest) (*GetInventoryResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetInventory not implemented")
 }
+func (UnimplementedControlPlaneServer) ListInventorySources(context.Context, *ListInventorySourcesRequest) (*ListInventorySourcesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListInventorySources not implemented")
+}
 func (UnimplementedControlPlaneServer) DiffInventory(context.Context, *DiffInventoryRequest) (*DiffInventoryResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DiffInventory not implemented")
 }
 func (UnimplementedControlPlaneServer) ApplyInventory(context.Context, *ApplyInventoryRequest) (*ApplyInventoryResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ApplyInventory not implemented")
+}
+func (UnimplementedControlPlaneServer) DeleteInventorySource(context.Context, *DeleteInventorySourceRequest) (*DeleteInventorySourceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteInventorySource not implemented")
 }
 func (UnimplementedControlPlaneServer) DeleteInventoryAgent(context.Context, *DeleteInventoryAgentRequest) (*DeleteInventoryAgentResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteInventoryAgent not implemented")
@@ -406,6 +438,24 @@ func _ControlPlane_GetInventory_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ControlPlane_ListInventorySources_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListInventorySourcesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlPlaneServer).ListInventorySources(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ControlPlane_ListInventorySources_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlPlaneServer).ListInventorySources(ctx, req.(*ListInventorySourcesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ControlPlane_DiffInventory_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(DiffInventoryRequest)
 	if err := dec(in); err != nil {
@@ -438,6 +488,24 @@ func _ControlPlane_ApplyInventory_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ControlPlaneServer).ApplyInventory(ctx, req.(*ApplyInventoryRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ControlPlane_DeleteInventorySource_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteInventorySourceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlPlaneServer).DeleteInventorySource(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ControlPlane_DeleteInventorySource_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlPlaneServer).DeleteInventorySource(ctx, req.(*DeleteInventorySourceRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -582,12 +650,20 @@ var ControlPlane_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ControlPlane_GetInventory_Handler,
 		},
 		{
+			MethodName: "ListInventorySources",
+			Handler:    _ControlPlane_ListInventorySources_Handler,
+		},
+		{
 			MethodName: "DiffInventory",
 			Handler:    _ControlPlane_DiffInventory_Handler,
 		},
 		{
 			MethodName: "ApplyInventory",
 			Handler:    _ControlPlane_ApplyInventory_Handler,
+		},
+		{
+			MethodName: "DeleteInventorySource",
+			Handler:    _ControlPlane_DeleteInventorySource_Handler,
 		},
 		{
 			MethodName: "DeleteInventoryAgent",

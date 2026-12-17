@@ -432,11 +432,11 @@ func newApplyCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 	invCmd := &cobra.Command{Use: "inventory", Short: "Manage fleet agent Inventory"}
 
-	var applyFile string
+	var applyFile, applySource string
 	var dryRun bool
 	applyCmd := &cobra.Command{
 		Use:   "apply",
-		Short: "Apply Inventory YAML to the Control Plane",
+		Short: "Apply Inventory YAML to the Control Plane (optionally scoped to a named --source)",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			raw, err := os.ReadFile(applyFile)
 			if err != nil {
@@ -449,7 +449,7 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer done()
 			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
 			defer cancel()
-			resp, err := cl.ApplyInventory(ctx, &v1.ApplyInventoryRequest{YamlBytes: raw, DryRun: dryRun})
+			resp, err := cl.ApplyInventory(ctx, &v1.ApplyInventoryRequest{Source: applySource, YamlBytes: raw, DryRun: dryRun})
 			if err != nil {
 				return err
 			}
@@ -458,14 +458,18 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			}
 			out.Printf("applied inventory generation=%d changed=%v agents=%d mutation_seq=%d\n",
 				resp.GetReceipt().GetGeneration(), resp.GetChanged(), resp.GetAgentCount(), resp.GetReceipt().GetMutationSeq())
+			for _, w := range resp.GetWarnings() {
+				out.Errf("warning: %s\n", w)
+			}
 			return nil
 		},
 	}
 	applyCmd.Flags().StringVarP(&applyFile, "file", "f", "", "Inventory YAML file")
+	applyCmd.Flags().StringVar(&applySource, "source", "", "Named inventory source (defaults to \"default\")")
 	applyCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Validate without committing")
 	_ = applyCmd.MarkFlagRequired("file")
 
-	var diffFile string
+	var diffFile, diffSource string
 	diffCmd := &cobra.Command{
 		Use:   "diff",
 		Short: "Diff Inventory YAML against live Control Plane state",
@@ -481,7 +485,7 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer done()
 			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
 			defer cancel()
-			resp, err := cl.DiffInventory(ctx, &v1.DiffInventoryRequest{YamlBytes: raw})
+			resp, err := cl.DiffInventory(ctx, &v1.DiffInventoryRequest{Source: diffSource, YamlBytes: raw})
 			if err != nil {
 				return err
 			}
@@ -499,8 +503,10 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 		},
 	}
 	diffCmd.Flags().StringVarP(&diffFile, "file", "f", "", "Inventory YAML file")
+	diffCmd.Flags().StringVar(&diffSource, "source", "", "Named inventory source")
 	_ = diffCmd.MarkFlagRequired("file")
 
+	var delSource string
 	delCmd := &cobra.Command{
 		Use:   "delete <agent_id>",
 		Short: "Remove an agent from Inventory",
@@ -513,7 +519,7 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer done()
 			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
 			defer cancel()
-			resp, err := cl.DeleteInventoryAgent(ctx, &v1.DeleteInventoryAgentRequest{AgentId: args[0]})
+			resp, err := cl.DeleteInventoryAgent(ctx, &v1.DeleteInventoryAgentRequest{Source: delSource, AgentId: args[0]})
 			if err != nil {
 				return err
 			}
@@ -521,11 +527,39 @@ func newInventoryCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				return out.WriteJSON(resp)
 			}
 			out.Printf("deleted agent %s (generation=%d)\n", args[0], resp.GetReceipt().GetGeneration())
+			for _, w := range resp.GetWarnings() {
+				out.Errf("warning: %s\n", w)
+			}
+			return nil
+		},
+	}
+	delCmd.Flags().StringVar(&delSource, "source", "", "Named inventory source")
+
+	delSrcCmd := &cobra.Command{
+		Use:   "delete-source <source>",
+		Short: "Delete an entire named inventory source",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.DeleteInventorySource(ctx, &v1.DeleteInventorySourceRequest{Source: args[0]})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			out.Printf("deleted inventory source %s (deleted=%v generation=%d)\n", args[0], resp.GetDeleted(), resp.GetReceipt().GetGeneration())
 			return nil
 		},
 	}
 
-	invCmd.AddCommand(applyCmd, diffCmd, delCmd)
+	invCmd.AddCommand(applyCmd, diffCmd, delCmd, delSrcCmd)
 	return invCmd
 }
 
@@ -876,6 +910,7 @@ func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 		},
 	}
 
+	var invSource string
 	invCmd := &cobra.Command{
 		Use:   "inventory",
 		Short: "Print active Inventory YAML from Control Plane",
@@ -887,7 +922,7 @@ func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			defer done()
 			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
 			defer cancel()
-			resp, err := cl.GetInventory(ctx, &v1.GetInventoryRequest{})
+			resp, err := cl.GetInventory(ctx, &v1.GetInventoryRequest{Source: invSource})
 			if err != nil {
 				return err
 			}
@@ -898,8 +933,145 @@ func newInspectCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 			return nil
 		},
 	}
+	invCmd.Flags().StringVar(&invSource, "source", "", "Optional named inventory source")
 
-	ins.AddCommand(statusCmd, agentsCmd, bundleCmd, meshCmd, invCmd)
+	invSourcesCmd := &cobra.Command{
+		Use:   "inventory-sources",
+		Short: "List named inventory sources and their agent counts",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			resp, err := cl.ListInventorySources(ctx, &v1.ListInventorySourcesRequest{})
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(resp)
+			}
+			rows := make([][]string, 0, len(resp.GetSources()))
+			for _, s := range resp.GetSources() {
+				rows = append(rows, []string{s.GetName(), strconv.FormatUint(uint64(s.GetAgentCount()), 10)})
+			}
+			out.Table([]string{"SOURCE", "AGENTS"}, rows)
+			return nil
+		},
+	}
+
+	listenersCmd := &cobra.Command{
+		Use:   "listeners",
+		Short: "Inspect active listener catalog from MeshConfig",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			mResp, err := cl.GetMeshConfig(ctx, &v1.GetMeshConfigRequest{})
+			if err != nil {
+				return err
+			}
+			mesh, err := config.ParseMeshConfig(mResp.GetYamlBytes())
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(mesh.Listeners)
+			}
+			rows := make([][]string, 0, len(mesh.Listeners))
+			for name, l := range mesh.Listeners {
+				rows = append(rows, []string{name, l.Protocol, l.Bind, strconv.Itoa(int(l.Port)), string(l.Auth)})
+			}
+			out.Table([]string{"LISTENER", "PROTO", "BIND", "PORT", "AUTH"}, rows)
+			return nil
+		},
+	}
+
+	triggersCmd := &cobra.Command{
+		Use:   "triggers",
+		Short: "Inspect configured cross-probe trigger graph",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			mResp, err := cl.GetMeshConfig(ctx, &v1.GetMeshConfigRequest{})
+			if err != nil {
+				return err
+			}
+			mesh, err := config.ParseMeshConfig(mResp.GetYamlBytes())
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(mesh.Triggers)
+			}
+			rows := make([][]string, 0, len(mesh.Triggers))
+			for name, tr := range mesh.Triggers {
+				rows = append(rows, []string{name, tr.SourceProbe, tr.TargetProbe, tr.Cooldown.String(), tr.Condition})
+			}
+			out.Table([]string{"TRIGGER", "SOURCE", "TARGET", "COOLDOWN", "CONDITION"}, rows)
+			return nil
+		},
+	}
+
+	topologyCmd := &cobra.Command{
+		Use:   "topology",
+		Short: "Inspect resolved per-agent probe fan-out topology",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			cl, done, err := client.NewControlPlaneClient(opts.Dial)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx, cancel := context.WithTimeout(context.Background(), client.DefaultRPCTimeout)
+			defer cancel()
+			mResp, err := cl.GetMeshConfig(ctx, &v1.GetMeshConfigRequest{})
+			if err != nil {
+				return err
+			}
+			iResp, err := cl.GetInventory(ctx, &v1.GetInventoryRequest{})
+			if err != nil {
+				return err
+			}
+			mesh, err := config.ParseMeshConfig(mResp.GetYamlBytes())
+			if err != nil {
+				return err
+			}
+			inv, err := config.ParseInventory(iResp.GetYamlBytes())
+			if err != nil {
+				return err
+			}
+			vm, err := config.ValidateMeshWithOptions(mesh, inv, true)
+			if err != nil {
+				return err
+			}
+			if out.JSON {
+				return out.WriteJSON(map[string]any{
+					"agents":              len(vm.AgentPlans),
+					"dangling_references": vm.DanglingReferences,
+					"plans":               vm.AgentPlans,
+				})
+			}
+			rows := make([][]string, 0, len(vm.AgentPlans))
+			for aid, p := range vm.AgentPlans {
+				rows = append(rows, []string{aid, strconv.Itoa(len(p.Instances)), strconv.Itoa(len(p.Listeners)), fmt.Sprintf("%.1f", p.EstPPS)})
+			}
+			out.Table([]string{"AGENT", "INSTANCES", "LISTENERS", "EST_PPS"}, rows)
+			return nil
+		},
+	}
+
+	ins.AddCommand(statusCmd, agentsCmd, bundleCmd, meshCmd, invCmd, invSourcesCmd, listenersCmd, triggersCmd, topologyCmd)
 	return ins
 }
 
