@@ -333,7 +333,7 @@ func exchangeUDP(ctx context.Context, ns netip.Addr, req []byte, timeout time.Du
 	if err != nil {
 		return nil, false, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	dl := time.Now().Add(timeout)
 	if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(dl) {
 		dl = ctxDL
@@ -365,7 +365,7 @@ func exchangeTCP(ctx context.Context, ns netip.Addr, req []byte, timeout time.Du
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	dl := time.Now().Add(timeout)
 	if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(dl) {
 		dl = ctxDL

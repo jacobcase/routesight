@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -239,19 +238,8 @@ func SetICMPFilter(raw syscall.RawConn, ipv6 bool) error {
 			ctrlErr = unix.SetsockoptICMPv6Filter(int(fd), unix.IPPROTO_ICMPV6, unix.ICMPV6_FILTER, &f)
 			return
 		}
-		var mask uint32 = ^uint32((1 << 0) | (1 << 3) | (1 << 5) | (1 << 11) | (1 << 12))
-		_, _, errno := syscall.Syscall6(
-			syscall.SYS_SETSOCKOPT,
-			fd,
-			unix.SOL_RAW,
-			unix.ICMP_FILTER,
-			uintptr(unsafe.Pointer(&mask)),
-			unsafe.Sizeof(mask),
-			0,
-		)
-		if errno != 0 {
-			ctrlErr = errno
-		}
+		mask := ^int32((1 << 0) | (1 << 3) | (1 << 5) | (1 << 11) | (1 << 12))
+		ctrlErr = unix.SetsockoptInt(int(fd), unix.SOL_RAW, unix.ICMP_FILTER, int(mask))
 	}); err != nil {
 		return err
 	}
@@ -305,7 +293,7 @@ func NotifySystemd(state string) error {
 	if err != nil {
 		return err
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	_, err = c.Write([]byte(state))
 	return err
 }
