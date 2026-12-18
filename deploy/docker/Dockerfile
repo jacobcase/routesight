@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.27-alpine AS builder
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 ARG VERSION=dev
 ARG REVISION=unknown
 WORKDIR /src
@@ -11,7 +11,7 @@ RUN cd go && CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -ldflags="-s -w -X github.com/jacobcase/routesight/go/internal/cp.VersionString=${VERSION} -X github.com/jacobcase/routesight/go/internal/cp.GitCommit=${REVISION} -X github.com/jacobcase/routesight/go/internal/agent.VersionString=${VERSION} -X github.com/jacobcase/routesight/go/internal/agent.GitCommit=${REVISION}" \
     -o /out/routesight ./cmd/routesight
 
-FROM alpine:3.21
+FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 RUN apk add --no-cache ca-certificates setpriv \
     && (getent group 65532 >/dev/null || addgroup -g 65532 -S routesight-cp) \
     && adduser -u 65532 -S -G "$(getent group 65532 | cut -d: -f1)" -H -s /sbin/nologin routesight-cp \
