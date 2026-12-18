@@ -19,23 +19,28 @@ import (
 
 // StatusSnapshot is supplied by the agent runtime to serve AgentAdmin.GetStatus.
 type StatusSnapshot struct {
-	AgentID            string
-	SenderAgentID      uint32
-	KeyEpoch           uint32
-	BundleVersionToken string
-	ConfigGeneration   uint64
-	InventoryGen       uint64
-	PSKGeneration      uint64
-	ActiveProbes       uint32
-	ActiveListeners    uint32
-	CPConnected        bool
-	UsingCachedBundle  bool
-	LastCPError        string
-	TotalProbesSent    uint64
-	TotalTriggersFired uint64
+	AgentID                 string
+	SenderAgentID           uint32
+	KeyEpoch                uint32
+	BundleVersionToken      string
+	ConfigGeneration        uint64
+	InventoryGen            uint64
+	PSKGeneration           uint64
+	ActiveProbes            uint32
+	ActiveListeners         uint32
+	CPConnected             bool
+	UsingCachedBundle       bool
+	LastCPError             string
+	TotalProbesSent         uint64
+	TotalTriggersFired      uint64
+	PSKKeysInWindowSender   uint32
+	PSKKeysInWindowReceiver uint32
+	Listeners               []*v1.AgentListenerStatus
+	DNSCache                []*v1.AgentDNSStatus
+	PSKWindows              []*v1.AgentPSKWindowStatus
 }
 
-// Server serves AgentAdmin over a mode-0660 local Unix socket.
+// Server serves AgentAdmin over a mode-0600 local Unix socket.
 type Server struct {
 	v1.UnimplementedAgentAdminServer
 
@@ -124,6 +129,9 @@ func (s *Server) GetStatus(_ context.Context, _ *v1.AgentAdminGetStatusRequest) 
 		LastCpError:         st.LastCPError,
 		TotalProbesSent:     st.TotalProbesSent,
 		TotalTriggersFired:  st.TotalTriggersFired,
+		Listeners:           st.Listeners,
+		DnsCache:            st.DNSCache,
+		PskWindows:          st.PSKWindows,
 	}, nil
 }
 
