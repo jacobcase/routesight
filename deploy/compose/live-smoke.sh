@@ -199,9 +199,11 @@ trust_bundle_path: /etc/routesight-cp/ca.pem
 metrics_push:
   endpoint: "https://$VM_IP:8428/api/v1/write"
   flush_interval: 1s
+  trust_bundle: /etc/routesight-cp/ca.pem
 audit_log:
   dir: /var/lib/routesight-cp/audit
   forward_endpoint: "https://$VL_IP:9428/insert/jsonline"
+  trust_bundle: /etc/routesight-cp/ca.pem
 api_listeners:
   - name: public-mtls
     network: tcp
@@ -298,9 +300,11 @@ trust_bundle_path: /etc/routesight-agent/ca.pem
 metrics_push:
   endpoint: "https://$VM_IP:8428/api/v1/write"
   flush_interval: 1s
+  trust_bundle: /etc/routesight-agent/ca.pem
 event_log:
   path: /var/lib/routesight-agent/events.jsonl
   forward_endpoint: "https://$VL_IP:9428/insert/jsonline"
+  trust_bundle: /etc/routesight-agent/ca.pem
 EOF
   "$CTR" exec "$cname" sh -c "
     set -eu
