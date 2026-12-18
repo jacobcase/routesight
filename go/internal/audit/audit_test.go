@@ -42,9 +42,9 @@ func TestAuditGroupCommitCoalescerAndRecovery(t *testing.T) {
 		t.Fatalf("LogMutation: %v", err)
 	}
 
-	// Burst of 5 identical denials within coalesce window -> only 1 record written immediately,
-	// and the 4 suppressed denials are flushed as a coalesced summary on Close().
-	for i := 0; i < 5; i++ {
+	// Burst of 14 identical denials within coalesce window -> 10 records written immediately
+	// (per security-spec.md 10-line/window threshold), and 4 suppressed denials flushed on Close().
+	for i := 0; i < 14; i++ {
 		if err := logger.LogAccess(ctx, audit.Record{
 			RPC:       "/routesight.v1.PSKService/RotatePSK",
 			Principal: "dns:intruder.example",
@@ -61,8 +61,8 @@ func TestAuditGroupCommitCoalescerAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect before close: %v", err)
 	}
-	if len(preClose) != 2 {
-		t.Fatalf("expected 2 audit records before close (1 mutation + 1 initial deny), got %d", len(preClose))
+	if len(preClose) != 11 {
+		t.Fatalf("expected 11 audit records before close (1 mutation + 10 initial denies), got %d", len(preClose))
 	}
 
 	if err := logger.Close(); err != nil {
@@ -73,20 +73,23 @@ func TestAuditGroupCommitCoalescerAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect: %v", err)
 	}
-	if len(recs) != 3 {
-		t.Fatalf("expected 3 audit records (1 mutation + 1 initial deny + 1 flushed coalesced summary), got %d", len(recs))
+	if len(recs) != 12 {
+		t.Fatalf("expected 12 audit records (1 mutation + 10 denies + 1 flushed coalesced summary), got %d", len(recs))
 	}
-	if recs[0].Seq != 1 || recs[1].Seq != 2 || recs[2].Seq != 3 {
-		t.Fatalf("expected monotonic seq 1,2,3 got %d,%d,%d", recs[0].Seq, recs[1].Seq, recs[2].Seq)
+	if recs[0].Seq != 1 || recs[11].Seq != 12 {
+		t.Fatalf("expected monotonic seq 1..12 got %d..%d", recs[0].Seq, recs[11].Seq)
 	}
-	if recs[2].CoalescedCount != 4 {
-		t.Fatalf("expected flushed coalesced_count=4, got %d", recs[2].CoalescedCount)
+	if recs[11].CoalescedCount != 4 {
+		t.Fatalf("expected flushed coalesced_count=4, got %d", recs[11].CoalescedCount)
+	}
+	if recs[0].Service != "audit" {
+		t.Fatalf("expected service=\"audit\", got %q", recs[0].Service)
 	}
 	if recs[0].Diff["raw_psk_key"] != "[REDACTED]" || recs[0].Diff["unknown_note"] != "[REDACTED]" {
 		t.Fatalf("expected secret/non-allowlisted diff fields redacted, got %+v", recs[0].Diff)
 	}
 
-	// Re-open must continue monotonic sequence from 3 -> 4.
+	// Re-open must continue monotonic sequence from 12 -> 13.
 	logger2, err := audit.Open(audit.Config{Dir: dir, NodeID: "cp-1"})
 	if err != nil {
 		t.Fatalf("re-open: %v", err)
@@ -102,9 +105,9 @@ func TestAuditGroupCommitCoalescerAndRecovery(t *testing.T) {
 	}
 	_ = logger2.Close()
 
-	recs2, err := audit.Inspect(dir, audit.InspectFilter{SinceSeq: 3})
-	if err != nil || len(recs2) != 1 || recs2[0].Seq != 4 {
-		t.Fatalf("expected seq=4 after reopen, got %+v err=%v", recs2, err)
+	recs2, err := audit.Inspect(dir, audit.InspectFilter{SinceSeq: 12})
+	if err != nil || len(recs2) != 1 || recs2[0].Seq != 13 {
+		t.Fatalf("expected seq=13 after reopen, got %+v err=%v", recs2, err)
 	}
 
 	archiveDir := filepath.Join(t.TempDir(), "arch")

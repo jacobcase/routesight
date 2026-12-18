@@ -28,40 +28,66 @@ import (
 type CmdType string
 
 const (
-	CmdSetClusterEpoch    CmdType = "set_cluster_epoch"
-	CmdApplyMesh          CmdType = "apply_mesh"
-	CmdApplyInventory     CmdType = "apply_inventory"
-	CmdDeleteInvSource    CmdType = "delete_inventory_source"
-	CmdDeleteAgent        CmdType = "delete_agent"
-	CmdRotatePSK          CmdType = "rotate_psk"
-	CmdEmergencyRevokePSK CmdType = "emergency_revoke_psk"
-	CmdUpgradeFeature     CmdType = "upgrade_feature"
-	CmdEnsureAgent        CmdType = "ensure_agent"
-	CmdBumpAgentEpoch     CmdType = "bump_agent_epoch"
+	CmdSetClusterEpoch     CmdType = "set_cluster_epoch"
+	CmdApplyMesh           CmdType = "apply_mesh"
+	CmdApplyInventory      CmdType = "apply_inventory"
+	CmdDeleteInvSource     CmdType = "delete_inventory_source"
+	CmdDeleteAgent         CmdType = "delete_agent"
+	CmdRotatePSK           CmdType = "rotate_psk"
+	CmdEmergencyRevokePSK  CmdType = "emergency_revoke_psk"
+	CmdUpgradeFeature      CmdType = "upgrade_feature"
+	CmdEnsureAgent         CmdType = "ensure_agent"
+	CmdBumpAgentEpoch      CmdType = "bump_agent_epoch"
+	CmdApplyHostPolicy     CmdType = "apply_host_policy"
+	CmdRevokeEntry         CmdType = "revoke_entry"
+	CmdSetRecoveryFlags    CmdType = "set_recovery_flags"
+	CmdCompleteRecovery    CmdType = "complete_recovery"
+	CmdPruneAuditIntents   CmdType = "prune_audit_intents"
+	CmdLiveState           CmdType = "live_state"
+	CmdRegisterPendingJoin CmdType = "register_pending_join"
+	CmdPromoteMember       CmdType = "promote_member"
+	CmdRemoveMember        CmdType = "remove_member"
 )
 
 // Command is replicated via Raft log and applied deterministically to state.db.
 type Command struct {
-	Type          CmdType             `json:"type"`
-	ClusterEpoch  string              `json:"cluster_epoch,omitempty"`
-	MeshYAML      []byte              `json:"mesh_yaml,omitempty"`
-	InventoryYAML []byte              `json:"inventory_yaml,omitempty"`
-	Source        string              `json:"source,omitempty"`
-	SourceYAML    []byte              `json:"source_yaml,omitempty"`
-	AgentID       string              `json:"agent_id,omitempty"`
-	ExpectedGen   *uint64             `json:"expected_gen,omitempty"`
-	NewPSK        *store.EncryptedPSK `json:"new_psk,omitempty"`
-	RevokedKeyID  uint32              `json:"revoked_key_id,omitempty"`
-	FeatureLevel  uint32              `json:"feature_level,omitempty"`
+	Type               CmdType                  `json:"type"`
+	LeaderTimeNS       int64                    `json:"leader_time_ns,omitempty"`
+	ClusterEpoch       string                   `json:"cluster_epoch,omitempty"`
+	KeyCheck           *store.KeyCheckRecord    `json:"key_check,omitempty"`
+	MeshYAML           []byte                   `json:"mesh_yaml,omitempty"`
+	InventoryYAML      []byte                   `json:"inventory_yaml,omitempty"`
+	HostPolicyYAML     []byte                   `json:"host_policy_yaml,omitempty"`
+	Source             string                   `json:"source,omitempty"`
+	SourceYAML         []byte                   `json:"source_yaml,omitempty"`
+	AgentID            string                   `json:"agent_id,omitempty"`
+	ExpectedGen        *uint64                  `json:"expected_gen,omitempty"`
+	NewPSK             *store.EncryptedPSK      `json:"new_psk,omitempty"`
+	OverlapWindowNS    int64                    `json:"overlap_window_ns,omitempty"`
+	MaxDriftGraceNS    int64                    `json:"max_drift_grace_ns,omitempty"`
+	RevokedKeyID       uint32                   `json:"revoked_key_id,omitempty"`
+	FeatureLevel       uint32                   `json:"feature_level,omitempty"`
+	RevokeEntry        string                   `json:"revoke_entry,omitempty"`
+	RevokeReason       string                   `json:"revoke_reason,omitempty"`
+	Unrevoke           []string                 `json:"unrevoke,omitempty"`
+	HostPolicyRequired *bool                    `json:"host_policy_required,omitempty"`
+	RecoveryHold       *bool                    `json:"recovery_hold,omitempty"`
+	AuditIntent        *store.AuditIntentRecord `json:"audit_intent,omitempty"`
+	PruneIntentSeqs    []uint64                 `json:"prune_intent_seqs,omitempty"`
+	MemberPin          *store.ClusterMemberPin  `json:"member_pin,omitempty"`
+	PendingJoin        *store.PendingJoinRecord `json:"pending_join,omitempty"`
+	RemoveNodeID       string                   `json:"remove_node_id,omitempty"`
 }
 
 // ApplyResult is returned from FSM.Apply for every committed Raft log entry.
 type ApplyResult struct {
-	MutationSeq uint64
-	Generation  uint64
-	Changed     bool
-	AgentReg    store.AgentRegRecord
-	Err         error
+	MutationSeq      uint64
+	Generation       uint64
+	GenerationBefore uint64
+	Changed          bool
+	AgentReg         store.AgentRegRecord
+	PSK              store.EncryptedPSK
+	Err              error
 }
 
 // StatusView summarizes cluster consensus state without exposing hashicorp/raft types.
@@ -88,17 +114,23 @@ type MemberView struct {
 
 // Config configures one embedded Raft Node.
 type Config struct {
-	NodeID           string
-	StateDir         string
-	ClusterBind      string
-	ClusterAdvertise string
-	ClusterTLS       *tls.Config
-	InmemTransport   raft.Transport // optional test-only override
-	Store            *store.Store
-	Health           *health.State
-	OnStateChange    func()
-	OnLeaderChange   func(isLeader bool)
-	Logger           *slog.Logger
+	NodeID              string
+	StateDir            string
+	ClusterBind         string
+	ClusterAdvertise    string
+	ClusterIdentity     string
+	ClusterTLS          *tls.Config
+	InmemTransport      raft.Transport // optional test-only override
+	Store               *store.Store
+	Health              *health.State
+	OnStateChange       func()
+	OnHostPolicyApplied func(rawYAML []byte, gen uint64)
+	OnFollowerApplied   func(intent store.AuditIntentRecord)
+	OnHWMWriteFailure   func(err error)
+	OnLeaderTimeSample  func(leaderTimeNS int64)
+	OnFatalCommand      func(err error) // optional test override; defaults to os.Exit(1)
+	OnLeaderChange      func(isLeader bool)
+	Logger              *slog.Logger
 }
 
 // Node wraps embedded hashicorp/raft, custom bbolt raft.db, external snapshots,
@@ -130,6 +162,16 @@ func NewNode(cfg Config) (*Node, error) {
 		return nil, err
 	}
 
+	// Check incomplete crash-interrupted fresh join (security-spec.md §783):
+	// if `joining` stands on a non-empty store, move the partial store aside and fail startup for clean rejoin.
+	if joining, jerr := cfg.Store.GetLocalFlag(store.LocalKeyJoining); jerr == nil && joining {
+		if meta, merr := cfg.Store.Meta(); merr == nil && (meta.AppliedIndex > 0 || meta.TotalGeneration() > 0) {
+			_ = cfg.Store.Close()
+			_, _ = store.MoveAside(cfg.StateDir)
+			return nil, errors.New("incomplete fresh join detected (joining flag on non-empty store); moved partial store aside for clean restart")
+		}
+	}
+
 	// Enforce startup HWM anti-rollback check BEFORE starting Raft so a rolled-back
 	// state.db cannot participate in consensus, vote, win elections, or catch up and
 	// silently self-clear safe mode.
@@ -137,42 +179,61 @@ func NewNode(cfg Config) (*Node, error) {
 		if cfg.Health == nil {
 			return nil, fmt.Errorf("startup HWM violation: %w", err)
 		}
-		cfg.Health.SetSafeMode("hwm_violation", err.Error())
-		return &Node{cfg: cfg, shutdownCh: make(chan struct{})}, nil
+		if errors.Is(err, store.ErrHWMWrite) {
+			if cfg.OnHWMWriteFailure != nil {
+				cfg.OnHWMWriteFailure(err)
+			}
+		} else {
+			cfg.Health.SetSafeMode("hwm_violation", err.Error())
+			return &Node{cfg: cfg, shutdownCh: make(chan struct{})}, nil
+		}
 	}
 
+	n := &Node{cfg: cfg, shutdownCh: make(chan struct{})}
+	if err := n.initRaftLocked(); err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+func (n *Node) initRaftLocked() error {
+	cfg := n.cfg
 	rStore, err := OpenBoltRaftStore(filepath.Join(cfg.StateDir, "raft.db"))
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	snapDir := filepath.Join(cfg.StateDir, "snapshots")
 	if err := os.MkdirAll(snapDir, 0o700); err != nil {
 		_ = rStore.Close()
-		return nil, err
+		return err
 	}
 	snapStore, err := raft.NewFileSnapshotStore(snapDir, 3, io.Discard)
 	if err != nil {
 		_ = rStore.Close()
-		return nil, err
+		return err
 	}
 
 	var trans raft.Transport
+	var closeTrans func()
 	if cfg.InmemTransport != nil {
 		trans = cfg.InmemTransport
 	} else if cfg.ClusterBind != "" && cfg.ClusterTLS != nil {
 		sl, err := NewMTLSStreamLayer(cfg.ClusterBind, cfg.ClusterAdvertise, cfg.ClusterTLS)
 		if err != nil {
 			_ = rStore.Close()
-			return nil, fmt.Errorf("cluster mTLS stream layer: %w", err)
+			return fmt.Errorf("cluster mTLS stream layer: %w", err)
 		}
-		trans = raft.NewNetworkTransport(sl, 4, 10*time.Second, io.Discard)
+		nt := raft.NewNetworkTransport(sl, 4, 10*time.Second, io.Discard)
+		trans = nt
+		closeTrans = func() { _ = nt.Close() }
 	} else {
 		_, trans = raft.NewInmemTransport(raft.ServerAddress(cfg.NodeID))
 	}
 
 	rc := raft.DefaultConfig()
 	rc.LocalID = raft.ServerID(cfg.NodeID)
+	rc.NoSnapshotRestoreOnStart = true
 	rc.SnapshotThreshold = 2048
 	rc.TrailingLogs = 256
 	rc.SnapshotInterval = 2 * time.Minute
@@ -184,30 +245,50 @@ func NewNode(cfg Config) (*Node, error) {
 	}
 
 	f := &fsm{
-		store:         cfg.Store,
-		health:        cfg.Health,
-		onStateChange: cfg.OnStateChange,
+		node:                n,
+		store:               cfg.Store,
+		health:              cfg.Health,
+		onStateChange:       cfg.OnStateChange,
+		onHostPolicyApplied: cfg.OnHostPolicyApplied,
+		onFollowerApplied:   cfg.OnFollowerApplied,
+		onHWMWriteFailure:   cfg.OnHWMWriteFailure,
+		onLeaderTimeSample:  cfg.OnLeaderTimeSample,
+		onFatalCommand:      cfg.OnFatalCommand,
+		logger:              cfg.Logger,
 	}
 
 	r, err := raft.NewRaft(rc, f, rStore, rStore, snapStore, trans)
 	if err != nil {
+		if closeTrans != nil {
+			closeTrans()
+		}
 		_ = rStore.Close()
-		return nil, fmt.Errorf("raft.NewRaft: %w", err)
+		return fmt.Errorf("raft.NewRaft: %w", err)
 	}
 
-	n := &Node{
-		cfg:        cfg,
-		raftCfg:    rc,
-		raft:       r,
-		raftStore:  rStore,
-		snapStore:  snapStore,
-		transport:  trans,
-		fsm:        f,
-		shutdownCh: make(chan struct{}),
-	}
+	n.raftCfg = rc
+	n.raft = r
+	n.raftStore = rStore
+	n.snapStore = snapStore
+	n.transport = trans
+	n.fsm = f
 	n.startLeaderWatcherLocked(r)
+	return nil
+}
 
-	return n, nil
+// StartRaftAfterHWMReset starts embedded Raft on a node that was previously held
+// in hwm_violation safe mode, enabling crash-safe ResetHWM ordering (start Raft ->
+// elect leader -> commit recovery_hold/host_policy_required -> rewrite HWM file).
+func (n *Node) StartRaftAfterHWMReset() error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return errors.New("cluster node is closed")
+	}
+	if n.raft != nil {
+		return nil
+	}
+	return n.initRaftLocked()
 }
 
 func (n *Node) startLeaderWatcherLocked(r *raft.Raft) {
@@ -396,13 +477,19 @@ func (n *Node) LeaderAddress() (string, string) {
 }
 
 // Apply proposes cmd through Raft consensus and returns the deterministic ApplyResult.
+// Only hwm_violation blocks Raft commands here; recovery_hold and host_policy_required
+// safe-mode gating is enforced at the RPC layer so recovery mutations can commit before
+// CompleteRecovery (fixing C1 recovery deadlock).
 func (n *Node) Apply(ctx context.Context, cmd Command) (ApplyResult, error) {
-	if n.cfg.Health != nil && n.cfg.Health.InSafeMode() {
-		return ApplyResult{}, errors.New("cluster node is in safe mode; mutations blocked")
+	if n.cfg.Health != nil && n.cfg.Health.HasSafeModeReason("hwm_violation") && cmd.Type != CmdSetRecoveryFlags {
+		return ApplyResult{}, errors.New("cluster node is in safe mode (hwm_violation); mutations blocked")
 	}
 	if !n.IsLeader() {
 		lid, laddr := n.LeaderAddress()
 		return ApplyResult{}, fmt.Errorf("not leader (leader=%s addr=%s)", lid, laddr)
+	}
+	if cmd.LeaderTimeNS == 0 {
+		cmd.LeaderTimeNS = time.Now().UnixNano()
 	}
 	raw, err := json.Marshal(cmd)
 	if err != nil {
@@ -440,6 +527,108 @@ func (n *Node) Apply(ctx context.Context, cmd Command) (ApplyResult, error) {
 		return ApplyResult{}, errors.New("unexpected FSM response type")
 	}
 	return res, nil
+}
+
+// AddNonvoter adds nodeID at address as a non-voting Raft member (Join stage 2).
+func (n *Node) AddNonvoter(nodeID, address string) error {
+	r := n.raftHandle()
+	if r == nil {
+		return errors.New("raft is disabled while node is in HWM safe mode")
+	}
+	return r.AddNonvoter(raft.ServerID(nodeID), raft.ServerAddress(address), 0, 10*time.Second).Error()
+}
+
+// LastContact returns the time this node last heard from the leader.
+func (n *Node) LastContact() time.Time {
+	r := n.raftHandle()
+	if r == nil {
+		return time.Time{}
+	}
+	return r.LastContact()
+}
+
+// RecoverClusterOffline performs offline quorum recovery on a stopped CP's stateDir,
+// rewriting Raft membership to the named voters and writing a local recovery record
+// that suppresses auto-rejoin and holds TCP closed until cp recovery-complete
+// (docs/security-spec.md §Anti-rollback).
+func RecoverClusterOffline(stateDir, nodeID, advertiseAddr string, voters []string, localUID uint32, reason string) error {
+	if stateDir == "" || nodeID == "" {
+		return errors.New("stateDir and nodeID are required")
+	}
+	st, err := store.Open(filepath.Join(stateDir, "state.db"))
+	if err != nil {
+		return fmt.Errorf("open state.db (ensure CP is stopped): %w", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	rStore, err := OpenBoltRaftStore(filepath.Join(stateDir, "raft.db"))
+	if err != nil {
+		return fmt.Errorf("open raft.db (ensure CP is stopped): %w", err)
+	}
+	defer func() { _ = rStore.Close() }()
+
+	snapDir := filepath.Join(stateDir, "snapshots")
+	if err := os.MkdirAll(snapDir, 0o700); err != nil {
+		return err
+	}
+	snapStore, err := raft.NewFileSnapshotStore(snapDir, 3, io.Discard)
+	if err != nil {
+		return err
+	}
+
+	if len(voters) == 0 {
+		voters = []string{nodeID}
+	}
+	if !slices.Contains(voters, nodeID) {
+		return fmt.Errorf("voter list %v must include this node %q", voters, nodeID)
+	}
+	addr := advertiseAddr
+	if addr == "" {
+		addr = nodeID
+	}
+	// Resolve known addresses from stored cluster members when available.
+	addrByNode := map[string]string{nodeID: addr}
+	if pins, perr := st.ListClusterMembers(); perr == nil {
+		for _, p := range pins {
+			if p.NodeID != nodeID && p.Address != "" {
+				addrByNode[p.NodeID] = p.Address
+			}
+		}
+	}
+	var servers []raft.Server
+	for _, v := range voters {
+		a := addrByNode[v]
+		if a == "" {
+			a = v
+		}
+		servers = append(servers, raft.Server{
+			ID:       raft.ServerID(v),
+			Address:  raft.ServerAddress(a),
+			Suffrage: raft.Voter,
+		})
+	}
+	rc := raft.DefaultConfig()
+	rc.LocalID = raft.ServerID(nodeID)
+	rc.NoSnapshotRestoreOnStart = true
+	rc.LogOutput = io.Discard
+	_, trans := raft.NewInmemTransport(raft.ServerAddress(addr))
+	f := &fsm{store: st}
+	if err := raft.RecoverCluster(rc, f, rStore, rStore, snapStore, trans, raft.Configuration{Servers: servers}); err != nil {
+		return fmt.Errorf("raft.RecoverCluster: %w", err)
+	}
+	if err := st.WriteLocalRecoveryRecord(store.OfflineRecoveryRecord{
+		LocalUID:  localUID,
+		Voters:    voters,
+		Reason:    reason,
+		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		return fmt.Errorf("write local recovery record: %w", err)
+	}
+	return st.Update(func(tx *bolt.Tx) error {
+		mb := tx.Bucket(store.BucketMeta)
+		_ = store.PutU64(mb, store.KeyRecoveryHold, 1)
+		return store.PutU64(mb, store.KeyHostPolicyRequired, 1)
+	})
 }
 
 // Barrier waits until all committed log entries up to now have been applied locally.
@@ -576,7 +765,7 @@ func (n *Node) Status() StatusView {
 	return sv
 }
 
-// Shutdown cleanly stops the Raft node and closes raft.db.
+// Shutdown cleanly stops the Raft node, closes network transport, and closes raft.db.
 func (n *Node) Shutdown() error {
 	n.mu.Lock()
 	if n.closed {
@@ -588,6 +777,8 @@ func (n *Node) Shutdown() error {
 	r := n.raft
 	wc := n.watchCancel
 	n.watchCancel = nil
+	trans := n.transport
+	rStore := n.raftStore
 	n.mu.Unlock()
 
 	if wc != nil {
@@ -597,17 +788,27 @@ func (n *Node) Shutdown() error {
 	if r != nil {
 		err = r.Shutdown().Error()
 	}
-	if n.raftStore != nil {
-		_ = n.raftStore.Close()
+	if nt, ok := trans.(*raft.NetworkTransport); ok && nt != nil {
+		_ = nt.Close()
+	}
+	if rStore != nil {
+		_ = rStore.Close()
 	}
 	return err
 }
 
 // fsm implements raft.FSM deterministically against state.db.
 type fsm struct {
-	store         *store.Store
-	health        *health.State
-	onStateChange func()
+	node                *Node
+	store               *store.Store
+	health              *health.State
+	onStateChange       func()
+	onHostPolicyApplied func(rawYAML []byte, gen uint64)
+	onFollowerApplied   func(intent store.AuditIntentRecord)
+	onHWMWriteFailure   func(err error)
+	onLeaderTimeSample  func(leaderTimeNS int64)
+	onFatalCommand      func(err error)
+	logger              *slog.Logger
 }
 
 func (f *fsm) Apply(log *raft.Log) any {
@@ -615,11 +816,78 @@ func (f *fsm) Apply(log *raft.Log) any {
 	if err := json.Unmarshal(log.Data, &cmd); err != nil {
 		return ApplyResult{Err: fmt.Errorf("unmarshal fsm command: %w", err)}
 	}
-	var res ApplyResult
+	if cmd.LeaderTimeNS > 0 && f.onLeaderTimeSample != nil {
+		f.onLeaderTimeSample(cmd.LeaderTimeNS)
+	}
+
+	var (
+		res           ApplyResult
+		hpAppliedYAML []byte
+		hpAppliedGen  uint64
+		appliedIntent *store.AuditIntentRecord
+		unknownCmdErr error
+		skippedReplay bool
+	)
 	err := f.store.Update(func(tx *bolt.Tx) error {
 		mb := tx.Bucket(store.BucketMeta)
 		cb := tx.Bucket(store.BucketConfigs)
+
+		// Replay idempotency guard (C9): skip log entries already persisted in state.db.
+		persistedIdx := store.GetU64(mb, store.KeyAppliedIndex)
+		if persistedIdx > 0 && log.Index <= persistedIdx {
+			skippedReplay = true
+			res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
+			res.Changed = false
+			return nil
+		}
 		_ = store.PutU64(mb, store.KeyAppliedIndex, log.Index)
+
+		if cmd.LeaderTimeNS > 0 {
+			if curMax := int64(store.GetU64(mb, store.KeyMaxLeaderTimeNS)); cmd.LeaderTimeNS > curMax {
+				_ = store.PutU64(mb, store.KeyMaxLeaderTimeNS, uint64(cmd.LeaderTimeNS))
+			}
+		}
+
+		// Piggybacked batched audit-intent pruning (security-spec.md §744).
+		if len(cmd.PruneIntentSeqs) > 0 {
+			if ab := tx.Bucket(store.BucketAuditIntents); ab != nil {
+				for _, seq := range cmd.PruneIntentSeqs {
+					_ = ab.Delete([]byte(strconv.FormatUint(seq, 10)))
+				}
+			}
+		}
+
+		loadCurrentHP := func() *config.HostPolicy {
+			if hpb := tx.Bucket(store.BucketHostPolicy); hpb != nil {
+				if raw := hpb.Get([]byte(store.KeyHostPolicyYAML)); len(raw) > 0 {
+					if parsed, perr := config.ParseHostPolicy(raw); perr == nil {
+						return parsed
+					}
+				}
+			}
+			return nil
+		}
+
+		recordIntent := func() error {
+			if cmd.AuditIntent == nil || !res.Changed || res.Err != nil {
+				return nil
+			}
+			intent := *cmd.AuditIntent
+			intent.MutationSeq = res.MutationSeq
+			intent.GenerationBefore = res.GenerationBefore
+			intent.GenerationAfter = res.Generation
+			rawIntent, merr := json.Marshal(intent)
+			if merr != nil {
+				return merr
+			}
+			if ab := tx.Bucket(store.BucketAuditIntents); ab != nil {
+				if err := ab.Put([]byte(strconv.FormatUint(intent.MutationSeq, 10)), rawIntent); err != nil {
+					return err
+				}
+			}
+			appliedIntent = &intent
+			return nil
+		}
 
 		switch cmd.Type {
 		case CmdSetClusterEpoch:
@@ -629,11 +897,26 @@ func (f *fsm) Apply(log *raft.Log) any {
 				}
 				res.Changed = true
 			}
+			if cmd.KeyCheck != nil {
+				if kcb := tx.Bucket(store.BucketKeyCheck); kcb != nil && kcb.Get([]byte(store.KeyKeyCheckRecord)) == nil {
+					if rawKC, merr := json.Marshal(cmd.KeyCheck); merr == nil {
+						_ = kcb.Put([]byte(store.KeyKeyCheckRecord), rawKC)
+					}
+				}
+			}
+			if cmd.MemberPin != nil {
+				if cmb := tx.Bucket(store.BucketClusterMembers); cmb != nil {
+					if rawPin, merr := json.Marshal(cmd.MemberPin); merr == nil {
+						_ = cmb.Put([]byte(cmd.MemberPin.NodeID), rawPin)
+					}
+				}
+			}
 			res.MutationSeq = bumpMutationSeq(mb)
-			return nil
+			return recordIntent()
 
 		case CmdApplyMesh:
 			curGen := store.GetU64(mb, store.KeyMeshGen)
+			res.GenerationBefore = curGen
 			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
 				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
 				return nil
@@ -643,6 +926,20 @@ func (f *fsm) Apply(log *raft.Log) any {
 				res.Generation = curGen
 				res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
 				res.Changed = false
+				return nil
+			}
+			// Authoritative FSM-side validation against current Inventory + HostPolicy (fixes C12 race).
+			parsedMesh, merr := config.ParseMeshConfig(cmd.MeshYAML)
+			if merr != nil {
+				res.Err = merr
+				return nil
+			}
+			var curInv *config.Inventory
+			if iYAML := cb.Get([]byte(store.KeyInventoryYAML)); len(iYAML) > 0 {
+				curInv, _ = config.ParseInventory(iYAML)
+			}
+			if _, verr := config.ValidateMeshWithHostPolicy(parsedMesh, curInv, loadCurrentHP(), true); verr != nil {
+				res.Err = verr
 				return nil
 			}
 			newGen := curGen + 1
@@ -655,10 +952,11 @@ func (f *fsm) Apply(log *raft.Log) any {
 			res.Generation = newGen
 			res.MutationSeq = bumpMutationSeq(mb)
 			res.Changed = true
-			return nil
+			return recordIntent()
 
 		case CmdApplyInventory:
 			curGen := store.GetU64(mb, store.KeyInventoryGen)
+			res.GenerationBefore = curGen
 			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
 				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
 				return nil
@@ -676,8 +974,6 @@ func (f *fsm) Apply(log *raft.Log) any {
 				res.Err = err
 				return nil
 			}
-			// Merge authoritatively inside FSM.Apply across BucketInventorySources so
-			// concurrent named-source writes never race or overwrite each other.
 			mergedInv, mergedYAML, err := mergeInventorySourcesTx(tx, srcName, srcInv, false)
 			if err != nil {
 				res.Err = err
@@ -685,14 +981,13 @@ func (f *fsm) Apply(log *raft.Log) any {
 			}
 			if mYAML := cb.Get([]byte(store.KeyMeshYAML)); len(mYAML) > 0 {
 				if mesh, merr := config.ParseMeshConfig(mYAML); merr == nil {
-					if _, verr := config.ValidateMeshWithOptions(mesh, mergedInv, true); verr != nil {
+					if _, verr := config.ValidateMeshWithHostPolicy(mesh, mergedInv, loadCurrentHP(), true); verr != nil {
 						res.Err = verr
 						return nil
 					}
 				}
 			}
 
-			// Detect previously-deleted agents being re-added so their key_epoch bumps monotonically.
 			var prevActive map[string]struct{}
 			if curYAML := cb.Get([]byte(store.KeyInventoryYAML)); len(curYAML) > 0 {
 				if prevInv, perr := config.ParseInventory(curYAML); perr == nil {
@@ -702,7 +997,6 @@ func (f *fsm) Apply(log *raft.Log) any {
 					}
 				}
 			}
-			// Deterministic sorted agent registration order across all Raft replicas!
 			agentIDs := make([]string, 0, len(mergedInv.Agents))
 			for aid := range mergedInv.Agents {
 				agentIDs = append(agentIDs, aid)
@@ -746,10 +1040,11 @@ func (f *fsm) Apply(log *raft.Log) any {
 			res.Generation = newGen
 			res.MutationSeq = bumpMutationSeq(mb)
 			res.Changed = true
-			return nil
+			return recordIntent()
 
 		case CmdDeleteInvSource:
 			curGen := store.GetU64(mb, store.KeyInventoryGen)
+			res.GenerationBefore = curGen
 			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
 				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
 				return nil
@@ -779,10 +1074,11 @@ func (f *fsm) Apply(log *raft.Log) any {
 			res.Generation = newGen
 			res.MutationSeq = bumpMutationSeq(mb)
 			res.Changed = true
-			return nil
+			return recordIntent()
 
 		case CmdDeleteAgent:
 			curGen := store.GetU64(mb, store.KeyInventoryGen)
+			res.GenerationBefore = curGen
 			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
 				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
 				return nil
@@ -819,7 +1115,7 @@ func (f *fsm) Apply(log *raft.Log) any {
 			}
 			if mYAML := cb.Get([]byte(store.KeyMeshYAML)); len(mYAML) > 0 {
 				if mesh, merr := config.ParseMeshConfig(mYAML); merr == nil {
-					if _, verr := config.ValidateMeshWithOptions(mesh, mergedInv, true); verr != nil {
+					if _, verr := config.ValidateMeshWithHostPolicy(mesh, mergedInv, loadCurrentHP(), true); verr != nil {
 						res.Err = verr
 						return nil
 					}
@@ -838,45 +1134,214 @@ func (f *fsm) Apply(log *raft.Log) any {
 			res.Generation = newGen
 			res.MutationSeq = bumpMutationSeq(mb)
 			res.Changed = true
+			return recordIntent()
+
+		case CmdApplyHostPolicy:
+			curGen := store.GetU64(mb, store.KeyHostPolicyGen)
+			res.GenerationBefore = curGen
+			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
+				res.Err = fmt.Errorf("generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
+				return nil
+			}
+			hpb := tx.Bucket(store.BucketHostPolicy)
+			curRaw := hpb.Get([]byte(store.KeyHostPolicyYAML))
+			hpReq := store.GetU64(mb, store.KeyHostPolicyRequired) == 1
+			if !hpReq && string(curRaw) == string(cmd.HostPolicyYAML) {
+				res.Generation = curGen
+				res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
+				res.Changed = false
+				return nil
+			}
+			if err := hpb.Put([]byte(store.KeyHostPolicyYAML), cmd.HostPolicyYAML); err != nil {
+				return err
+			}
+			newGen := curGen + 1
+			if err := store.PutU64(mb, store.KeyHostPolicyGen, newGen); err != nil {
+				return err
+			}
+			if hpReq {
+				_ = store.PutU64(mb, store.KeyHostPolicyRequired, 0)
+			}
+			hpAppliedYAML = append([]byte(nil), cmd.HostPolicyYAML...)
+			hpAppliedGen = newGen
+			res.Generation = newGen
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return recordIntent()
+
+		case CmdRevokeEntry:
+			curGen := store.GetU64(mb, store.KeyHostPolicyGen)
+			res.GenerationBefore = curGen
+			hpb := tx.Bucket(store.BucketHostPolicy)
+			curRaw := hpb.Get([]byte(store.KeyHostPolicyYAML))
+			if len(curRaw) > 0 {
+				if hp, perr := config.ParseHostPolicy(curRaw); perr == nil {
+					found := false
+					for i := range hp.DenyList {
+						if hp.DenyList[i].Entry == cmd.RevokeEntry {
+							hp.DenyList[i].Reason = cmd.RevokeReason
+							found = true
+							break
+						}
+					}
+					if !found && (len(cmd.RevokeEntry) > 0) {
+						if err := config.ValidateDenyListEntry(config.DenyListEntry{Entry: cmd.RevokeEntry, Reason: cmd.RevokeReason}); err == nil {
+							hp.DenyList = append(hp.DenyList, config.DenyListEntry{Entry: cmd.RevokeEntry, Reason: cmd.RevokeReason})
+						}
+					}
+					if updated, merr := yaml.Marshal(hp); merr == nil {
+						_ = hpb.Put([]byte(store.KeyHostPolicyYAML), updated)
+						hpAppliedYAML = updated
+					}
+				}
+			}
+			// Always persist entry in BucketLocalRevocations too (supports legacy hex serials as well).
+			if lrb := tx.Bucket(store.BucketLocalRevocations); lrb != nil && cmd.RevokeEntry != "" {
+				_ = lrb.Put([]byte(cmd.RevokeEntry), []byte(cmd.RevokeReason))
+			}
+			newGen := curGen + 1
+			if err := store.PutU64(mb, store.KeyHostPolicyGen, newGen); err != nil {
+				return err
+			}
+			hpAppliedGen = newGen
+			res.Generation = newGen
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return recordIntent()
+
+		case CmdSetRecoveryFlags:
+			if cmd.HostPolicyRequired != nil {
+				v := uint64(0)
+				if *cmd.HostPolicyRequired {
+					v = 1
+				}
+				_ = store.PutU64(mb, store.KeyHostPolicyRequired, v)
+			}
+			if cmd.RecoveryHold != nil {
+				v := uint64(0)
+				if *cmd.RecoveryHold {
+					v = 1
+				}
+				_ = store.PutU64(mb, store.KeyRecoveryHold, v)
+			}
+			if cmd.KeyCheck != nil {
+				if kcb := tx.Bucket(store.BucketKeyCheck); kcb != nil && kcb.Get([]byte(store.KeyKeyCheckRecord)) == nil {
+					if rawKC, merr := json.Marshal(cmd.KeyCheck); merr == nil {
+						_ = kcb.Put([]byte(store.KeyKeyCheckRecord), rawKC)
+					}
+				}
+			}
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return recordIntent()
+
+		case CmdCompleteRecovery:
+			_ = store.PutU64(mb, store.KeyRecoveryHold, 0)
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return recordIntent()
+
+		case CmdPruneAuditIntents, CmdLiveState:
+			res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
+			res.Changed = false
 			return nil
+
+		case CmdRegisterPendingJoin:
+			if cmd.PendingJoin != nil {
+				if pjb := tx.Bucket(store.BucketPendingJoins); pjb != nil {
+					if raw, merr := json.Marshal(cmd.PendingJoin); merr == nil {
+						_ = pjb.Put([]byte(cmd.PendingJoin.NodeID), raw)
+					}
+				}
+			}
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return recordIntent()
+
+		case CmdPromoteMember:
+			if cmd.MemberPin != nil {
+				if cmb := tx.Bucket(store.BucketClusterMembers); cmb != nil {
+					if raw, merr := json.Marshal(cmd.MemberPin); merr == nil {
+						_ = cmb.Put([]byte(cmd.MemberPin.NodeID), raw)
+					}
+				}
+				if pjb := tx.Bucket(store.BucketPendingJoins); pjb != nil {
+					_ = pjb.Delete([]byte(cmd.MemberPin.NodeID))
+				}
+			}
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return recordIntent()
+
+		case CmdRemoveMember:
+			if cmd.RemoveNodeID != "" {
+				if cmb := tx.Bucket(store.BucketClusterMembers); cmb != nil {
+					_ = cmb.Delete([]byte(cmd.RemoveNodeID))
+				}
+				if pjb := tx.Bucket(store.BucketPendingJoins); pjb != nil {
+					_ = pjb.Delete([]byte(cmd.RemoveNodeID))
+				}
+			}
+			res.MutationSeq = bumpMutationSeq(mb)
+			res.Changed = true
+			return recordIntent()
 
 		case CmdRotatePSK:
 			curGen := store.GetU64(mb, store.KeyPSKGen)
-			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
-				res.Err = fmt.Errorf("psk generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
-				return nil
-			}
+			res.GenerationBefore = curGen
 			if cmd.NewPSK == nil {
 				res.Err = errors.New("missing NewPSK")
 				return nil
 			}
-			newGen, err := store.ApplyRotatePSKTx(tx, *cmd.NewPSK)
+			// Allow idempotent retry even if expected_gen mismatches when token matches newest.
+			if cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen && cmd.NewPSK.IdempotencyToken == "" {
+				res.Err = fmt.Errorf("psk generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
+				return nil
+			}
+			newGen, pskRec, changed, err := store.ApplyRotatePSKTx(tx, *cmd.NewPSK, time.Duration(cmd.OverlapWindowNS), time.Duration(cmd.MaxDriftGraceNS), cmd.LeaderTimeNS)
 			if err != nil {
 				res.Err = err
 				return nil
 			}
+			if changed && cmd.ExpectedGen != nil && *cmd.ExpectedGen != curGen {
+				res.Err = fmt.Errorf("psk generation conflict: expected %d, current %d", *cmd.ExpectedGen, curGen)
+				return nil
+			}
 			res.Generation = newGen
-			res.MutationSeq = bumpMutationSeq(mb)
-			res.Changed = true
+			res.PSK = pskRec
+			res.Changed = changed
+			if changed {
+				res.MutationSeq = bumpMutationSeq(mb)
+				return recordIntent()
+			}
+			res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
 			return nil
 
 		case CmdEmergencyRevokePSK:
+			curGen := store.GetU64(mb, store.KeyPSKGen)
+			res.GenerationBefore = curGen
 			if cmd.NewPSK == nil {
 				res.Err = errors.New("missing replacement NewPSK")
 				return nil
 			}
-			newGen, err := store.ApplyEmergencyRevokePSKTx(tx, cmd.RevokedKeyID, *cmd.NewPSK)
+			newGen, pskRec, changed, err := store.ApplyEmergencyRevokePSKTx(tx, cmd.RevokedKeyID, *cmd.NewPSK, cmd.LeaderTimeNS)
 			if err != nil {
 				res.Err = err
 				return nil
 			}
 			res.Generation = newGen
-			res.MutationSeq = bumpMutationSeq(mb)
-			res.Changed = true
+			res.PSK = pskRec
+			res.Changed = changed
+			if changed {
+				res.MutationSeq = bumpMutationSeq(mb)
+				return recordIntent()
+			}
+			res.MutationSeq = store.GetU64(mb, store.KeyMutationSeq)
 			return nil
 
 		case CmdUpgradeFeature:
 			cur := uint32(store.GetU64(mb, store.KeyFeatureLevel))
+			res.GenerationBefore = uint64(cur)
 			if cmd.FeatureLevel < cur {
 				res.Err = fmt.Errorf("cannot downgrade feature_level %d -> %d", cur, cmd.FeatureLevel)
 				return nil
@@ -887,7 +1352,7 @@ func (f *fsm) Apply(log *raft.Log) any {
 			res.Generation = uint64(cmd.FeatureLevel)
 			res.MutationSeq = bumpMutationSeq(mb)
 			res.Changed = cmd.FeatureLevel > cur
-			return nil
+			return recordIntent()
 
 		case CmdEnsureAgent:
 			rec, err := store.EnsureRegisteredTx(tx, cmd.AgentID)
@@ -907,18 +1372,48 @@ func (f *fsm) Apply(log *raft.Log) any {
 			res.AgentReg = rec
 			res.MutationSeq = bumpMutationSeq(mb)
 			res.Changed = true
-			return nil
+			return recordIntent()
 
 		default:
-			res.Err = fmt.Errorf("unknown fsm command %q", cmd.Type)
-			return nil
+			unknownCmdErr = fmt.Errorf("unsupported fsm command %q at raft index %d", cmd.Type, log.Index)
+			return unknownCmdErr
 		}
 	})
+	if unknownCmdErr != nil {
+		// Per docs/security-spec.md §835: stop applying and exit non-zero on unsupported FSM command.
+		if f.logger != nil {
+			f.logger.Error("fatal unsupported raft FSM command; halting node", "err", unknownCmdErr)
+		}
+		if f.onFatalCommand != nil {
+			f.onFatalCommand(unknownCmdErr)
+			return ApplyResult{Err: unknownCmdErr}
+		}
+		os.Exit(1)
+	}
 	if err != nil {
 		return ApplyResult{Err: err}
 	}
-	if _, hwmErr := f.store.CheckAndUpdateHWM(); hwmErr != nil && f.health != nil {
-		f.health.SetSafeMode("hwm_violation", hwmErr.Error())
+	if skippedReplay {
+		return res
+	}
+	// Do not touch external HWM during CmdSetRecoveryFlags (ResetHWM rewrites HWM AFTER audit fsync).
+	if cmd.Type != CmdSetRecoveryFlags {
+		if _, hwmErr := f.store.CheckAndUpdateHWM(); hwmErr != nil {
+			if errors.Is(hwmErr, store.ErrHWMWrite) {
+				if f.onHWMWriteFailure != nil {
+					f.onHWMWriteFailure(hwmErr)
+				}
+				res.Err = hwmErr
+			} else if f.health != nil {
+				f.health.SetSafeMode("hwm_violation", hwmErr.Error())
+			}
+		}
+	}
+	if len(hpAppliedYAML) > 0 && f.onHostPolicyApplied != nil {
+		f.onHostPolicyApplied(hpAppliedYAML, hpAppliedGen)
+	}
+	if appliedIntent != nil && f.onFollowerApplied != nil && (f.node == nil || !f.node.IsLeader()) {
+		f.onFollowerApplied(*appliedIntent)
 	}
 	if res.Changed && f.onStateChange != nil {
 		f.onStateChange()
@@ -943,8 +1438,21 @@ func (f *fsm) Restore(rc io.ReadCloser) error {
 	if err := f.store.RestoreSnapshot(data); err != nil {
 		return err
 	}
-	if _, hwmErr := f.store.CheckAndUpdateHWM(); hwmErr != nil && f.health != nil {
-		f.health.SetSafeMode("hwm_violation", hwmErr.Error())
+	if _, hwmErr := f.store.CheckAndUpdateHWM(); hwmErr != nil {
+		if errors.Is(hwmErr, store.ErrHWMWrite) {
+			if f.onHWMWriteFailure != nil {
+				f.onHWMWriteFailure(hwmErr)
+			}
+			return hwmErr
+		}
+		if f.health != nil {
+			f.health.SetSafeMode("hwm_violation", hwmErr.Error())
+		}
+	}
+	// Clear crash-safe joining flag only after snapshot + HWM update succeed (security-spec.md §783).
+	_ = f.store.SetLocalFlag(store.LocalKeyJoining, false)
+	if rawHP, gen, err := f.store.GetHostPolicy(); err == nil && len(rawHP) > 0 && f.onHostPolicyApplied != nil {
+		f.onHostPolicyApplied(rawHP, gen)
 	}
 	if f.onStateChange != nil {
 		f.onStateChange()

@@ -25,10 +25,11 @@ func TestControlPlaneEndToEndLifecycle(t *testing.T) {
 schema_version: 1
 serial: 1
 host_admin_uids: [0, 501]
+egress_relaxable: ["10.0.0.0/8"]
 principals:
   admins: ["dns:admin.example"]
   operators: ["dns:ops.example"]
-  agents: ["dns:*.agents.example"]
+  agents: ["dns:{name}.agents.example"]
 `
 	if err := os.WriteFile(hpPath, []byte(hpYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -40,17 +41,15 @@ principals:
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
 
-	bTrue := config.StrictBool(true)
 	srv, err := cp.New(cp.Options{
 		Config: &config.CPConfig{
-			Kind:                config.KindCPConfig,
-			SchemaVersion:       1,
-			NodeID:              "cp-1",
-			StateDir:            filepath.Join(dir, "state"),
-			RuntimeDir:          runDir,
-			MasterKeyPath:       mkPath,
-			HostPolicyPath:      hpPath,
-			BootstrapSingleNode: &bTrue,
+			Kind:           config.KindCPConfig,
+			SchemaVersion:  1,
+			NodeID:         "cp-1",
+			StateDir:       filepath.Join(dir, "state"),
+			RuntimeDir:     runDir,
+			MasterKeyPath:  mkPath,
+			HostPolicyPath: hpPath,
 		},
 	})
 	if err != nil {
@@ -62,6 +61,11 @@ principals:
 		t.Fatalf("srv.Start: %v", err)
 	}
 	defer srv.Stop()
+
+	hostAdminCtx := auth.WithPrincipal(ctx, auth.Principal{Role: auth.RoleHostAdmin, Identity: "uid:0", AuthType: "local_uid"})
+	if _, err := srv.BootstrapCluster(hostAdminCtx, &v1.BootstrapClusterRequest{Reason: "test bootstrap"}); err != nil {
+		t.Fatalf("BootstrapCluster: %v", err)
+	}
 
 	adminCtx := auth.WithPrincipal(ctx, auth.Principal{Role: auth.RoleAdmin, Identity: "admin.example", AuthType: "tls"})
 

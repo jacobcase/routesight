@@ -74,6 +74,14 @@ func (s *State) InSafeMode() bool {
 	return len(s.safeReasons) > 0
 }
 
+// HasSafeModeReason reports whether the specific safe-mode reason currently holds.
+func (s *State) HasSafeModeReason(reason string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.safeReasons[reason]
+	return ok
+}
+
 // StartWatchdog pings systemd WATCHDOG=1 every interval and sends RESTART_RESET=1
 // once after 10 continuous minutes outside safe-mode and shutdown, continuing
 // through graceful stop until ctx cancels. Safe to call more than once.
