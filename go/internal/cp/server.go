@@ -1395,9 +1395,7 @@ func (s *Server) backgroundLoop(runCtx context.Context) {
 				s.logger.Error("CP server certificate expired; stepping down and closing TCP listeners")
 				s.stopLeaderTCPListeners()
 				s.health.SetServing(false)
-				if err := s.cluster.TransferLeadership(""); err == nil {
-					s.cpLeadershipTransfersTotal.WithLabelValues("server_cert_expired").Inc()
-				}
+				_, _ = s.checkLeaderFitness(time.Now())
 			}
 		case <-hwmRetryTick.C:
 			if s.hwmWriteFailed.Load() && s.store != nil {
@@ -1408,6 +1406,7 @@ func (s *Server) backgroundLoop(runCtx context.Context) {
 					s.logger.Info("HWM write recovered; mutations unblocked")
 				}
 			}
+			_, _ = s.checkLeaderFitness(time.Now())
 			if s.clockSkewFunc != nil && s.cluster != nil && s.cluster.IsLeader() {
 				skew := s.clockSkewFunc()
 				s.lastSkewSec.Store(skew.Milliseconds())
@@ -2067,6 +2066,7 @@ func (s *Server) Stop() error {
 		if len(sv.Members) > 1 {
 			if err := s.cluster.TransferLeadership(""); err == nil {
 				s.cpLeadershipTransfersTotal.WithLabelValues("shutdown").Inc()
+				s.recordLeadershipTransferred("shutdown")
 			}
 		}
 	}
@@ -2111,6 +2111,79 @@ func (s *Server) Stop() error {
 	}
 	_ = writeLifecycleMarker(s.cfg.StateDir, "clean")
 	return closeErr
+}
+
+func (s *Server) recordLeadershipTransferred(reason string) {
+	if s.auditLog == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.auditLog.LogMutation(ctx, audit.Record{
+		RPC:       "/routesight.v1.HostAdmin/TransferLeadership",
+		Action:    "cp:cluster:leadership_transferred",
+		Principal: "cp_daemon",
+		Role:      string(auth.RoleHostAdmin),
+		AuthType:  "internal",
+		Allowed:   true,
+		Outcome:   "OK",
+		Attrs: map[string]any{
+			"node_id": s.cfg.NodeID,
+			"reason":  reason,
+		},
+		Msg: "cp:cluster:leadership_transferred",
+	})
+}
+
+const (
+	fitnessApplyWedgedSeconds = 120.0
+	fitnessTransferCooldown   = 10 * time.Minute
+)
+
+// checkLeaderFitness evaluates the periodic leader-fitness predicate
+// (docs/security-spec.md §Startup and runtime invariants): transfers leadership
+// to a healthy voter (subject to a 10-minute cooldown, never on a single-node
+// cluster, never touching the watchdog or stopping the process) when the leader's
+// server cert is expired, its oldest in-flight Apply is > 120 s (apply_wedged),
+// its audit sink has failed (audit_sink_failed), or its audit retention budget
+// is exhausted (audit_retention_blocked).
+func (s *Server) checkLeaderFitness(now time.Time) (bool, string) {
+	if s.cluster == nil || !s.cluster.IsLeader() {
+		return false, ""
+	}
+	var reason string
+	switch {
+	case s.serverCertExpired():
+		reason = "server_cert_expired"
+	case s.applyQ != nil && s.applyQ.OldestAgeSeconds() > fitnessApplyWedgedSeconds:
+		reason = "apply_wedged"
+	case s.auditLog != nil && s.auditLog.SinkFailed():
+		reason = "audit_sink_failed"
+	case s.auditLog != nil && s.auditLog.RetentionBlocked():
+		reason = "audit_retention_blocked"
+	default:
+		return false, ""
+	}
+
+	// Single-node installs never transfer leadership.
+	sv := s.cluster.Status()
+	if len(sv.Members) <= 1 {
+		return false, reason
+	}
+
+	// Enforce 10-minute cooldown between fitness-driven transfers.
+	nowNS := now.UnixNano()
+	last := s.lastHandoverNS.Load()
+	if last != 0 && nowNS-last < int64(fitnessTransferCooldown) {
+		return false, reason
+	}
+	if err := s.cluster.TransferLeadership(""); err != nil {
+		return false, reason
+	}
+	s.lastHandoverNS.Store(nowNS)
+	s.cpLeadershipTransfersTotal.WithLabelValues(reason).Inc()
+	s.recordLeadershipTransferred(reason)
+	return true, reason
 }
 
 func (s *Server) broadcastStateChange() {

@@ -8,7 +8,7 @@ data:
     kind: CPConfig
     schema_version: 1
     node_id: routesight-cp-0
-    state_dir: /var/lib/routesight-cp
+    state_dir: /var/lib/routesight-cp/state
     runtime_dir: /run/routesight-cp
     master_key_path: /etc/routesight-cp/master-key/master.key
     host_policy_path: /etc/routesight-cp/config/host-policy.yaml
@@ -22,7 +22,7 @@ data:
     #   trust_bundle: /etc/routesight-cp/tls/ca.crt
     # Optional: forward CP audit logs to VictoriaLogs
     # audit_log:
-    #   dir: /var/lib/routesight-cp/audit
+    #   dir: /var/lib/routesight-cp/state/audit
     #   forward_endpoint: https://victorialogs.monitoring.svc.cluster.local:9428/insert/jsonline
     #   trust_bundle: /etc/routesight-cp/tls/ca.crt
     api_listeners:

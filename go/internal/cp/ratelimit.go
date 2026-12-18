@@ -254,6 +254,7 @@ func (l *principalRateLimiter) Acquire(principal string) (release func(), ok boo
 // admin/host_admin callers over inventory callers, tracking oldest in-flight age.
 type applyQueue struct {
 	mu          sync.Mutex
+	timeout     time.Duration
 	busy        bool
 	activeStart time.Time
 	adminWait   []*applyWaiter
@@ -267,13 +268,17 @@ type applyWaiter struct {
 }
 
 func newApplyQueue() *applyQueue {
-	return &applyQueue{}
+	return &applyQueue{timeout: applyQueueTimeout}
 }
 
 // Acquire waits for the apply turn with priority (admin before inventory) up to
 // applyQueueTimeout or ctx cancellation.
 func (q *applyQueue) Acquire(ctx context.Context, isAdmin bool) (func(), error) {
-	waitCtx, cancel := context.WithTimeout(ctx, applyQueueTimeout)
+	timeout := q.timeout
+	if timeout <= 0 {
+		timeout = applyQueueTimeout
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	q.mu.Lock()

@@ -31,10 +31,33 @@ jobs:
             go/go.sum
             go/tools.sum
 
+      - name: Pre-build supply-chain environment check
+        run: |
+          set -euo pipefail
+          test "$(go env GOSUMDB)" = "sum.golang.org"
+          test "$(go env GOPROXY)" = "https://proxy.golang.org,direct"
+          test "$(go env GOTOOLCHAIN)" = "local"
+          case " ${GOFLAGS:-} " in *" -mod=readonly "*) ;; *) echo "GOFLAGS must include -mod=readonly"; exit 1 ;; esac
+          test -z "$(go env GOINSECURE)"
+          test -z "$(go env GONOSUMDB)"
+          test -z "$(go env GONOPROXY)"
+          test -z "$(go env GOPRIVATE)"
+          test -z "${GOINSECURE:-}"
+          test -z "${GONOSUMDB:-}"
+          test -z "${GONOPROXY:-}"
+          test -z "${GOPRIVATE:-}"
+          ! git grep -nE '[@]latest($|[^A-Za-z0-9])' -- 'go/Makefile' '.github/workflows/'
+          ! git grep -nE 'semgrep --config [p]/' -- 'go/Makefile' '.github/workflows/'
+          awk '/^[[:space:]]*FROM[[:space:]]+/ && $0 !~ /@sha256:[0-9a-f]{64}/ { print FILENAME ":" NR ":" $0; bad=1 } END { exit bad }' deploy/docker/Dockerfile
+          awk '/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+/ && $0 !~ /@[0-9a-f]{40}([[:space:]]|#|$)/ { print FILENAME ":" NR ":" $0; bad=1 } END { exit bad }' .github/workflows/*.yml
+
       - name: Verify modules & run release gates
         working-directory: go
         run: |
           go mod verify
+          go mod verify -modfile=tools.mod
+          go tool -modfile=tools.mod govulncheck ./...
+          GOFLAGS="-mod=readonly -modfile=tools.mod" go tool -modfile=tools.mod govulncheck tool
           make test-zero-alloc
           go test -race -count=1 ./...
 
@@ -54,20 +77,34 @@ jobs:
           done
           (cd ../dist && sha256sum routesight_* > SHA256SUMS)
 
+      - name: Generate CycloneDX SBOM for release binaries
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: dist
+          format: cyclonedx-json
+          output-file: routesight_${{ github.ref_name }}.sbom.cdx.json
+          upload-artifact: false
+
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      - name: Sign checksums with keyless OIDC
-        working-directory: dist
+      - name: Sign checksums and SBOM with keyless OIDC
         run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"
+          mv "routesight_${VERSION}.sbom.cdx.json" "dist/routesight_${VERSION}.sbom.cdx.json"
+          cd dist
           cosign sign-blob --yes \
             --bundle SHA256SUMS.sigstore.json \
             SHA256SUMS
+          cosign sign-blob --yes \
+            --bundle "routesight_${VERSION}.sbom.cdx.json.sigstore.json" \
+            "routesight_${VERSION}.sbom.cdx.json"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: 'dist/routesight_*'
+          subject-path: 'dist/routesight_*_*_*'
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
@@ -75,7 +112,9 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: |
-            dist/routesight_*
+            dist/routesight_*_*_*
+            dist/routesight_*.sbom.cdx.json
+            dist/routesight_*.sbom.cdx.json.sigstore.json
             dist/SHA256SUMS
             dist/SHA256SUMS.sigstore.json
 
@@ -93,6 +132,28 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build local image for Trivy vulnerability scan
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: routesight-scan:${{ github.sha }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            REVISION=${{ github.sha }}
+
+      - name: Scan container image for OS and library CVEs (Trivy)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: routesight-scan:${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
 
       - name: Build and push multi-arch container image
         id: push

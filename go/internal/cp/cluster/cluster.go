@@ -130,7 +130,41 @@ type Config struct {
 	OnLeaderTimeSample  func(leaderTimeNS int64)
 	OnFatalCommand      func(err error) // optional test override; defaults to os.Exit(1)
 	OnLeaderChange      func(isLeader bool)
+	SnapshotThreshold   uint64 // optional test override; defaults to 2048
+	TrailingLogs        uint64 // optional test override; defaults to 256
 	Logger              *slog.Logger
+}
+
+// InmemHub connects multiple in-memory Raft transports for multi-node tests
+// outside internal/cp/cluster without leaking github.com/hashicorp/raft imports.
+type InmemHub struct {
+	mu    sync.Mutex
+	addrs map[string]raft.ServerAddress
+	trans map[string]*raft.InmemTransport
+}
+
+// NewInmemHub creates a new in-memory Raft transport hub for testing.
+func NewInmemHub() *InmemHub {
+	return &InmemHub{
+		addrs: make(map[string]raft.ServerAddress),
+		trans: make(map[string]*raft.InmemTransport),
+	}
+}
+
+// Attach creates an in-memory transport for nodeID, attaches it to cfg, and
+// interconnects it with all previously attached nodes in the hub.
+func (h *InmemHub) Attach(cfg *Config) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	addr, tr := raft.NewInmemTransport(raft.ServerAddress(cfg.NodeID))
+	for id, other := range h.trans {
+		tr.Connect(h.addrs[id], other)
+		other.Connect(addr, tr)
+	}
+	h.addrs[cfg.NodeID] = addr
+	h.trans[cfg.NodeID] = tr
+	cfg.InmemTransport = tr
+	return string(addr)
 }
 
 // Node wraps embedded hashicorp/raft, custom bbolt raft.db, external snapshots,
@@ -208,7 +242,7 @@ func (n *Node) initRaftLocked() error {
 		_ = rStore.Close()
 		return err
 	}
-	snapStore, err := raft.NewFileSnapshotStore(snapDir, 3, io.Discard)
+	snapStore, err := raft.NewFileSnapshotStore(snapDir, 2, io.Discard)
 	if err != nil {
 		_ = rStore.Close()
 		return err
@@ -236,6 +270,12 @@ func (n *Node) initRaftLocked() error {
 	rc.NoSnapshotRestoreOnStart = true
 	rc.SnapshotThreshold = 2048
 	rc.TrailingLogs = 256
+	if cfg.SnapshotThreshold > 0 {
+		rc.SnapshotThreshold = cfg.SnapshotThreshold
+	}
+	if cfg.TrailingLogs > 0 {
+		rc.TrailingLogs = cfg.TrailingLogs
+	}
 	rc.SnapshotInterval = 2 * time.Minute
 	rc.LogOutput = io.Discard
 	if cfg.InmemTransport != nil {
@@ -571,7 +611,7 @@ func RecoverClusterOffline(stateDir, nodeID, advertiseAddr string, voters []stri
 	if err := os.MkdirAll(snapDir, 0o700); err != nil {
 		return err
 	}
-	snapStore, err := raft.NewFileSnapshotStore(snapDir, 3, io.Discard)
+	snapStore, err := raft.NewFileSnapshotStore(snapDir, 2, io.Discard)
 	if err != nil {
 		return err
 	}
@@ -613,6 +653,37 @@ func RecoverClusterOffline(stateDir, nodeID, advertiseAddr string, voters []stri
 	rc.LogOutput = io.Discard
 	_, trans := raft.NewInmemTransport(raft.ServerAddress(addr))
 	f := &fsm{store: st}
+
+	// After `cp store restore` (which removes stale raft.db/snapshots/), state.db
+	// holds restored replicated state while raft.db and snapshots/ are empty. Seed
+	// a baseline snapshot at max(AppliedIndex, 1) so raft.RecoverCluster can
+	// rewrite cluster membership without trying to replay missing logs from index 1
+	// (an empty state.db is still refused).
+	if hasState, herr := raft.HasExistingState(rStore, rStore, snapStore); herr == nil && !hasState {
+		meta, _ := st.Meta()
+		if meta.AppliedIndex > 0 || meta.TotalGeneration() > 0 || meta.ClusterEpoch != "" {
+			seedIdx := meta.AppliedIndex
+			if seedIdx == 0 {
+				seedIdx = 1
+			}
+			snapBytes, serr := st.ExportSnapshot()
+			if serr != nil {
+				return fmt.Errorf("export restored state.db snapshot: %w", serr)
+			}
+			sink, serr := snapStore.Create(raft.SnapshotVersionMax, seedIdx, 1, raft.Configuration{Servers: servers}, 1, trans)
+			if serr != nil {
+				return fmt.Errorf("create baseline raft snapshot: %w", serr)
+			}
+			if _, werr := sink.Write(snapBytes); werr != nil {
+				_ = sink.Cancel()
+				return fmt.Errorf("write baseline raft snapshot: %w", werr)
+			}
+			if cerr := sink.Close(); cerr != nil {
+				return fmt.Errorf("close baseline raft snapshot: %w", cerr)
+			}
+		}
+	}
+
 	if err := raft.RecoverCluster(rc, f, rStore, rStore, snapStore, trans, raft.Configuration{Servers: servers}); err != nil {
 		return fmt.Errorf("raft.RecoverCluster: %w", err)
 	}

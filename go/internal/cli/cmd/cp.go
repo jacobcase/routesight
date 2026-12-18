@@ -380,12 +380,8 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 				return exitcode.Wrap(exitcode.Unavailable, "NOT_LEADER", fmt.Errorf("node %s is %s (leader=%s)", resp.GetNodeId(), resp.GetRaftState(), resp.GetLeaderId()))
 			}
 			if wantReady {
-				// H4: --ready requires elected leader AND serving AND !safe_mode AND !audit_blocked AND !cert_expired.
-				if resp.GetLeaderId() == "" || !resp.GetServing() || resp.GetSafeMode() || resp.GetAuditMutationsBlocked() || resp.GetServerCertExpired() {
-					return exitcode.Wrap(exitcode.Unavailable, "NOT_READY",
-						fmt.Errorf("node %s not ready (leader=%q serving=%v safe_mode=%v audit_blocked=%v cert_expired=%v)",
-							resp.GetNodeId(), resp.GetLeaderId(), resp.GetServing(), resp.GetSafeMode(),
-							resp.GetAuditMutationsBlocked(), resp.GetServerCertExpired()))
+				if err := CheckClusterReady(resp); err != nil {
+					return err
 				}
 			}
 			return nil
@@ -796,4 +792,52 @@ func newCPCmd(opts *RootOptions, out *output.Streams) *cobra.Command {
 
 	cpCmd.AddCommand(hostCmd, revokeCmd, hwmCmd, recCompleteCmd, clCmd, storeCmd, audCmd, mkCmd)
 	return cpCmd
+}
+
+// CheckClusterReady enforces the `cp cluster status --ready` predicate
+// (docs/security-spec.md §Startup and runtime invariants; docs/checks.md §Cluster lifecycle):
+// exits 69 (Unavailable/NOT_READY) on safe mode, blocked audit mutations, expired
+// server cert, no elected leader, a non-serving leader, a non-voter, a follower
+// whose last leader contact is > 5s (or never contacted), or a lagging follower.
+func CheckClusterReady(resp *v1.GetClusterStatusResponse) error {
+	if resp == nil {
+		return exitcode.Wrap(exitcode.Unavailable, "NOT_READY", errors.New("empty cluster status response"))
+	}
+	if resp.GetLeaderId() == "" || resp.GetSafeMode() || resp.GetAuditMutationsBlocked() || resp.GetServerCertExpired() {
+		return exitcode.Wrap(exitcode.Unavailable, "NOT_READY",
+			fmt.Errorf("node %s not ready (state=%s leader=%q serving=%v safe_mode=%v audit_blocked=%v cert_expired=%v)",
+				resp.GetNodeId(), resp.GetRaftState(), resp.GetLeaderId(), resp.GetServing(), resp.GetSafeMode(),
+				resp.GetAuditMutationsBlocked(), resp.GetServerCertExpired()))
+	}
+	if resp.GetRaftState() == "Leader" {
+		if !resp.GetServing() {
+			return exitcode.Wrap(exitcode.Unavailable, "NOT_READY",
+				fmt.Errorf("leader %s is not serving", resp.GetNodeId()))
+		}
+		return nil
+	}
+	if resp.GetRaftState() != "Follower" {
+		return exitcode.Wrap(exitcode.Unavailable, "NOT_READY",
+			fmt.Errorf("node %s not ready (state=%s)", resp.GetNodeId(), resp.GetRaftState()))
+	}
+	isVoter := false
+	for _, m := range resp.GetMembers() {
+		if m.GetNodeId() == resp.GetNodeId() && m.GetSuffrage() == "voter" {
+			isVoter = true
+			break
+		}
+	}
+	if !isVoter {
+		return exitcode.Wrap(exitcode.Unavailable, "NOT_READY",
+			fmt.Errorf("node %s is not a voting cluster member", resp.GetNodeId()))
+	}
+	if resp.GetLeaderLastContactMs() < 0 || resp.GetLeaderLastContactMs() > 5000 {
+		return exitcode.Wrap(exitcode.Unavailable, "NOT_READY",
+			fmt.Errorf("follower %s stale leader contact (%dms)", resp.GetNodeId(), resp.GetLeaderLastContactMs()))
+	}
+	if resp.GetLastIndex() > 0 && resp.GetAppliedIndex() < resp.GetLastIndex() {
+		return exitcode.Wrap(exitcode.Unavailable, "NOT_READY",
+			fmt.Errorf("follower %s lagging (applied=%d last=%d)", resp.GetNodeId(), resp.GetAppliedIndex(), resp.GetLastIndex()))
+	}
+	return nil
 }

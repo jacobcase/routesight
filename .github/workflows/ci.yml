@@ -34,6 +34,7 @@ jobs:
           test "$(go env GOSUMDB)" = "sum.golang.org"
           test "$(go env GOPROXY)" = "https://proxy.golang.org,direct"
           test "$(go env GOTOOLCHAIN)" = "local"
+          case " ${GOFLAGS:-} " in *" -mod=readonly "*) ;; *) echo "GOFLAGS must include -mod=readonly"; exit 1 ;; esac
           test -z "$(go env GOINSECURE)"
           test -z "$(go env GONOSUMDB)"
           test -z "$(go env GONOPROXY)"
@@ -44,6 +45,8 @@ jobs:
           test -z "${GOPRIVATE:-}"
           ! git grep -nE '[@]latest($|[^A-Za-z0-9])' -- 'go/Makefile' '.github/workflows/'
           ! git grep -nE 'semgrep --config [p]/' -- 'go/Makefile' '.github/workflows/'
+          awk '/^[[:space:]]*FROM[[:space:]]+/ && $0 !~ /@sha256:[0-9a-f]{64}/ { print FILENAME ":" NR ":" $0; bad=1 } END { exit bad }' deploy/docker/Dockerfile
+          awk '/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+/ && $0 !~ /@[0-9a-f]{40}([[:space:]]|#|$)/ { print FILENAME ":" NR ":" $0; bad=1 } END { exit bad }' .github/workflows/*.yml
 
       - name: Verify protobuf schema
         working-directory: go
@@ -53,6 +56,7 @@ jobs:
         working-directory: go
         run: |
           go mod verify
+          go mod verify -modfile=tools.mod
           go mod tidy -diff
 
       - name: Zero-allocation hot-path gates
@@ -76,3 +80,4 @@ jobs:
           out="$(go tool -modfile=tools.mod gofumpt -l .)"
           if [ -n "$out" ]; then echo "gofumpt unformatted files:"; echo "$out"; exit 1; fi
           go tool -modfile=tools.mod govulncheck ./...
+          GOFLAGS="-mod=readonly -modfile=tools.mod" go tool -modfile=tools.mod govulncheck tool
