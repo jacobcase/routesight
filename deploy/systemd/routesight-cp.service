@@ -23,7 +23,7 @@ ConfigurationDirectoryMode=0750
 StateDirectory=routesight-cp
 StateDirectoryMode=0700
 RuntimeDirectory=routesight-cp
-RuntimeDirectoryMode=0750
+RuntimeDirectoryMode=0700
 UMask=0077
 
 # Strict kernel & filesystem hardening (zero capabilities required for CP).
