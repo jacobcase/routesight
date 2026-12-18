@@ -16,7 +16,10 @@ import (
 	"github.com/jacobcase/routesight/go/internal/cli/exitcode"
 	"github.com/jacobcase/routesight/go/internal/config"
 	"github.com/jacobcase/routesight/go/internal/cp"
+	"github.com/jacobcase/routesight/go/internal/cp/cluster"
+	"github.com/jacobcase/routesight/go/internal/cp/store"
 	"github.com/jacobcase/routesight/go/internal/crypto"
+	"github.com/jacobcase/routesight/go/internal/platform"
 	v1 "github.com/jacobcase/routesight/go/internal/proto/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -867,4 +870,392 @@ principals:
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("cp-2 did not become ready after restart with DNS-named cluster_advertise")
+}
+
+// TestWholeClusterSnapshotRestoreAndRejoinE2E exercises docs/checks.md line 354:
+//   - Take a live `cp cluster snapshot` (written mode 0600 with audit line)
+//   - Restore onto a brand-new stopped node via `store.RestoreFile` (`cp store restore`)
+//     and `cluster.RecoverClusterOffline` (`cp cluster recover`)
+//   - Start restored node -> held in safe mode (`host_policy_required` + `recovery_hold`)
+//   - Run recovery tail (`ApplyHostPolicy` -> `RotatePSK` -> `CompleteRecovery`) ->
+//     node serves restored MeshConfig + Inventory, and 2 fresh empty nodes join as ready voters.
+func TestWholeClusterSnapshotRestoreAndRejoinE2E(t *testing.T) {
+	baseDir := t.TempDir()
+	runDir, err := os.MkdirTemp("/tmp", "rsrest-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(runDir) })
+
+	mkPath := filepath.Join(baseDir, "master.key")
+	if err := crypto.GenerateMasterKey(mkPath, -1, -1); err != nil {
+		t.Fatal(err)
+	}
+	clusterCA := newTestCA(t, baseDir, "cluster")
+	apiCA := newTestCA(t, baseDir, "api")
+	uid := os.Geteuid()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. Run original seed cluster, apply host policy + inventory + mesh config, then take snapshot.
+	origCluster := pickFreeAddr(t)
+	origAPI := pickFreeAddr(t)
+	origSock := filepath.Join(runDir, "orig.sock")
+	origState := filepath.Join(baseDir, "orig-state")
+	origHP := filepath.Join(baseDir, "orig-hp.yaml")
+
+	origHPYAML := fmt.Sprintf(`kind: HostPolicy
+schema_version: 1
+serial: 1
+host_admin_uids: [0, %d]
+egress_relaxable: ["10.0.0.0/8"]
+cluster_peers:
+  - node_id: orig-1
+    address: %q
+    san: "dns:orig-1.cluster.example"
+principals:
+  admins: ["dns:admin.example"]
+`, uid, origCluster)
+	if err := os.WriteFile(origHP, []byte(origHPYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origClCert, origClKey := clusterCA.issueLeaf(t, baseDir, "orig-1-cluster", 10,
+		[]string{"orig-1.cluster.example"}, nil, []net.IP{net.ParseIP("127.0.0.1")})
+	origAPICert, origAPIKey := apiCA.issueLeaf(t, baseDir, "orig-1-api", 11,
+		[]string{"cp.routesight.example"}, nil, []net.IP{net.ParseIP("127.0.0.1")})
+	adminCert, adminKey := apiCA.issueLeaf(t, baseDir, "admin", 12, []string{"admin.example"}, nil, nil)
+
+	origSrv, err := cp.New(cp.Options{
+		Config: &config.CPConfig{
+			Kind:             config.KindCPConfig,
+			SchemaVersion:    1,
+			NodeID:           "orig-1",
+			StateDir:         origState,
+			RuntimeDir:       runDir,
+			MasterKeyPath:    mkPath,
+			HostPolicyPath:   origHP,
+			ClusterBind:      origCluster,
+			ClusterAdvertise: origCluster,
+			ClusterCertPath:  origClCert,
+			ClusterKeyPath:   origClKey,
+			ClusterTrustPath: clusterCA.pemPath,
+			CertPath:         origAPICert,
+			KeyPath:          origAPIKey,
+			TrustBundlePath:  apiCA.pemPath,
+			APIListeners: []config.APIListenerConfig{
+				{
+					Name:            "host-admin",
+					Network:         "unix",
+					Address:         origSock,
+					AuthMode:        "local_uid",
+					AllowedServices: []string{"routesight.v1.HostAdmin", "routesight.v1.ControlPlane", "routesight.v1.PSKService"},
+					SocketMode:      "0600",
+				},
+				{
+					Name:            "api-mtls",
+					Network:         "tcp",
+					Address:         origAPI,
+					AuthMode:        "mtls",
+					AllowedServices: []string{"routesight.v1.ControlPlane", "routesight.v1.PSKService"},
+				},
+			},
+		},
+		SkipWatchdog: true,
+	})
+	if err != nil {
+		t.Fatalf("cp.New(orig): %v", err)
+	}
+	if err := origSrv.Start(ctx); err != nil {
+		t.Fatalf("origSrv.Start: %v", err)
+	}
+	origStopped := false
+	t.Cleanup(func() {
+		if !origStopped {
+			_ = origSrv.Stop()
+		}
+	})
+
+	_, haOrig := dialUnixHostAdmin(t, origSock)
+	if _, err := haOrig.BootstrapCluster(ctx, &v1.BootstrapClusterRequest{}); err != nil {
+		t.Fatalf("BootstrapCluster(orig): %v", err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		st, err := haOrig.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+		if err == nil && cmd.CheckClusterReady(st) == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	origConn := dialMTLS(t, origAPI, adminCert, adminKey, apiCA.pemPath, "cp.routesight.example")
+	origCP := v1.NewControlPlaneClient(origConn)
+	invYAML := "kind: Inventory\nschema_version: 1\nagents:\n  edge-restore:\n    labels: {role: edge}\n    advertised_endpoints: {default: {address: \"10.9.0.1\"}}\n"
+	if _, err := origCP.ApplyInventory(ctx, &v1.ApplyInventoryRequest{YamlBytes: []byte(invYAML), Reason: "seed-inv"}); err != nil {
+		t.Fatalf("ApplyInventory: %v", err)
+	}
+	meshYAML := `kind: MeshConfig
+schema_version: 1
+egress_policy:
+  egress_denylist_exclude: ["10.0.0.0/8"]
+  allow: ["@all"]
+probes:
+  p_restore:
+    type: icmp
+    interval: 30s
+    timeout: 500ms
+test_sets:
+  ts_restore:
+    sources: ["edge-restore"]
+    target_selector: {role: edge}
+    probes: ["p_restore"]
+`
+	if _, err := origCP.ApplyMeshConfig(ctx, &v1.ApplyMeshConfigRequest{YamlBytes: []byte(meshYAML), Reason: "seed-mesh"}); err != nil {
+		t.Fatalf("ApplyMeshConfig: %v", err)
+	}
+
+	// Take snapshot and write mode 0600 archive file.
+	snapResp, err := haOrig.TakeSnapshot(ctx, &v1.TakeSnapshotRequest{Reason: "backup-before-loss"})
+	if err != nil {
+		t.Fatalf("TakeSnapshot: %v", err)
+	}
+	if len(snapResp.GetArchiveBytes()) == 0 {
+		t.Fatal("TakeSnapshot returned empty ArchiveBytes")
+	}
+	snapPath := filepath.Join(baseDir, "cluster-backup.snap")
+	if err := platform.WriteFileAtomic(snapPath, snapResp.GetArchiveBytes(), 0o600); err != nil {
+		t.Fatalf("WriteFileAtomic snapshot: %v", err)
+	}
+	fi, err := os.Stat(snapPath)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("snapshot file mode = %#o (err=%v), want 0600", fi.Mode().Perm(), err)
+	}
+
+	// Shut down original cluster (simulating total loss).
+	if err := origSrv.Stop(); err != nil {
+		t.Fatalf("Stop orig: %v", err)
+	}
+	origStopped = true
+
+	// Verify TakeSnapshot audit line was written on original node.
+	origAudit, err := os.ReadFile(filepath.Join(origState, "audit", "audit.jsonl"))
+	if err != nil || !strings.Contains(string(origAudit), "/routesight.v1.HostAdmin/TakeSnapshot") {
+		t.Fatalf("expected TakeSnapshot audit line in orig audit.jsonl (err=%v)", err)
+	}
+
+	// 2. Restore snapshot onto brand-new 3-node cluster (cp-r1 restored, cp-r2 & cp-r3 empty).
+	rClusters := []string{pickFreeAddr(t), pickFreeAddr(t), pickFreeAddr(t)}
+	rAPIs := []string{pickFreeAddr(t), pickFreeAddr(t), pickFreeAddr(t)}
+	rSocks := []string{
+		filepath.Join(runDir, "cp-r1.sock"),
+		filepath.Join(runDir, "cp-r2.sock"),
+		filepath.Join(runDir, "cp-r3.sock"),
+	}
+	rStates := []string{
+		filepath.Join(baseDir, "cp-r1-state"),
+		filepath.Join(baseDir, "cp-r2-state"),
+		filepath.Join(baseDir, "cp-r3-state"),
+	}
+
+	// Offline restore + offline recover on cp-r1 before starting it.
+	if err := store.RestoreFile(snapPath, rStates[0]); err != nil {
+		t.Fatalf("store.RestoreFile: %v", err)
+	}
+	if err := cluster.RecoverClusterOffline(rStates[0], "cp-r1", rClusters[0], nil, uint32(uid), "whole-cluster snapshot restore"); err != nil {
+		t.Fatalf("RecoverClusterOffline: %v", err)
+	}
+
+	newHPYAML := fmt.Sprintf(`kind: HostPolicy
+schema_version: 1
+serial: 2
+host_admin_uids: [0, %d]
+egress_relaxable: ["10.0.0.0/8"]
+cluster_peers:
+  - node_id: cp-r1
+    address: %q
+    san: "dns:cp-r1.cluster.example"
+  - node_id: cp-r2
+    address: %q
+    san: "dns:cp-r2.cluster.example"
+  - node_id: cp-r3
+    address: %q
+    san: "dns:cp-r3.cluster.example"
+principals:
+  admins: ["dns:admin.example"]
+`, uid, rClusters[0], rClusters[1], rClusters[2])
+
+	joinHPPath := filepath.Join(baseDir, "join-hp.yaml")
+	if err := os.WriteFile(joinHPPath, []byte(newHPYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	startRestoredNode := func(i int) *cp.Server {
+		t.Helper()
+		id := fmt.Sprintf("cp-r%d", i+1)
+		clCert, clKey := clusterCA.issueLeaf(t, baseDir, id+"-cluster", int64(50+i),
+			[]string{id + ".cluster.example"}, nil, []net.IP{net.ParseIP("127.0.0.1")})
+		apiCert, apiKey := apiCA.issueLeaf(t, baseDir, id+"-api", int64(60+i),
+			[]string{"cp.routesight.example"}, nil, []net.IP{net.ParseIP("127.0.0.1")})
+		var hpPath string
+		if i > 0 {
+			hpPath = joinHPPath
+		}
+		srv, err := cp.New(cp.Options{
+			Config: &config.CPConfig{
+				Kind:             config.KindCPConfig,
+				SchemaVersion:    1,
+				NodeID:           id,
+				StateDir:         rStates[i],
+				RuntimeDir:       runDir,
+				MasterKeyPath:    mkPath,
+				HostPolicyPath:   hpPath,
+				ClusterBind:      rClusters[i],
+				ClusterAdvertise: rClusters[i],
+				ClusterCertPath:  clCert,
+				ClusterKeyPath:   clKey,
+				ClusterTrustPath: clusterCA.pemPath,
+				CertPath:         apiCert,
+				KeyPath:          apiKey,
+				TrustBundlePath:  apiCA.pemPath,
+				APIListeners: []config.APIListenerConfig{
+					{
+						Name:            "host-admin",
+						Network:         "unix",
+						Address:         rSocks[i],
+						AuthMode:        "local_uid",
+						AllowedServices: []string{"routesight.v1.HostAdmin", "routesight.v1.ControlPlane", "routesight.v1.PSKService"},
+						SocketMode:      "0600",
+					},
+					{
+						Name:            "api-mtls",
+						Network:         "tcp",
+						Address:         rAPIs[i],
+						AuthMode:        "mtls",
+						AllowedServices: []string{"routesight.v1.ControlPlane", "routesight.v1.PSKService"},
+					},
+				},
+			},
+			SkipWatchdog: true,
+		})
+		if err != nil {
+			t.Fatalf("cp.New(%s): %v", id, err)
+		}
+		if err := srv.Start(ctx); err != nil {
+			t.Fatalf("cp.Start(%s): %v", id, err)
+		}
+		t.Cleanup(func() { _ = srv.Stop() })
+		return srv
+	}
+
+	_ = startRestoredNode(0)
+	_, haR1 := dialUnixHostAdmin(t, rSocks[0])
+
+	// Verify cp-r1 starts held in hwm_violation + host_policy_required + recovery_hold safe mode
+	// (because applied-index.high-water is absent beside the restored state.db).
+	stSafe, err := haR1.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+	if err != nil || !stSafe.GetSafeMode() || stSafe.GetServing() {
+		t.Fatalf("expected restored cp-r1 held in safe mode (serving=false), got st=%+v err=%v", stSafe, err)
+	}
+	if _, ok := stSafe.GetSafeModeReasons()["hwm_violation"]; !ok {
+		t.Fatalf("expected hwm_violation safe-mode reason before ResetHWM, got %v", stSafe.GetSafeModeReasons())
+	}
+
+	// Recovery tail (docs/checks.md line 354):
+	// cp hwm-reset -> cp host apply (serial=2) -> emergency PSK rotation -> cp recovery-complete.
+	if _, err := haR1.ResetHWM(ctx, &v1.ResetHWMRequest{Confirm: true, Reason: "whole-cluster restore"}); err != nil {
+		t.Fatalf("ResetHWM on restored cp-r1: %v", err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		st, err := haR1.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+		if err == nil && st.GetRaftState() == "Leader" && st.GetSafeMode() {
+			if _, hasHWM := st.GetSafeModeReasons()["hwm_violation"]; !hasHWM {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// Recovery tail: ApplyHostPolicy (serial=2) -> RotatePSK -> CompleteRecovery.
+	if _, err := haR1.ApplyHostPolicy(ctx, &v1.ApplyHostPolicyRequest{YamlBytes: []byte(newHPYAML), Reason: "restore-hp"}); err != nil {
+		t.Fatalf("ApplyHostPolicy on restored cp-r1: %v", err)
+	}
+	r1UnixConn, err := grpc.NewClient("unix://"+rSocks[0], grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r1UnixConn.Close() })
+	if _, err := v1.NewPSKServiceClient(r1UnixConn).RotatePSK(ctx, &v1.RotatePSKRequest{Reason: "post-restore emergency rotation"}); err != nil {
+		t.Fatalf("RotatePSK during recovery tail: %v", err)
+	}
+	if _, err := haR1.CompleteRecovery(ctx, &v1.CompleteRecoveryRequest{Reason: "restored snapshot verified"}); err != nil {
+		t.Fatalf("CompleteRecovery: %v", err)
+	}
+
+	// Wait for cp-r1 to serve and confirm restored MeshConfig & Inventory survived intact!
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		st, err := haR1.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+		if err == nil && cmd.CheckClusterReady(st) == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	r1APIConn := dialMTLS(t, rAPIs[0], adminCert, adminKey, apiCA.pemPath, "cp.routesight.example")
+	r1CP := v1.NewControlPlaneClient(r1APIConn)
+	gotMesh, err := r1CP.GetMeshConfig(ctx, &v1.GetMeshConfigRequest{})
+	if err != nil || !strings.Contains(string(gotMesh.GetYamlBytes()), "p_restore") {
+		t.Fatalf("restored MeshConfig missing p_restore: err=%v yaml=%s", err, string(gotMesh.GetYamlBytes()))
+	}
+	gotInv, err := r1CP.GetInventory(ctx, &v1.GetInventoryRequest{})
+	if err != nil || !strings.Contains(string(gotInv.GetYamlBytes()), "edge-restore") {
+		t.Fatalf("restored Inventory missing edge-restore: err=%v yaml=%s", err, string(gotInv.GetYamlBytes()))
+	}
+
+	// 3. Join two fresh empty nodes (cp-r2, cp-r3) as voters -> all 3 nodes ready!
+	_ = startRestoredNode(1)
+	_ = startRestoredNode(2)
+	for i := 1; i < 3; i++ {
+		if _, err := haR1.JoinVoter(ctx, &v1.JoinVoterRequest{NodeId: fmt.Sprintf("cp-r%d", i+1), Address: rClusters[i]}); err != nil {
+			st1, _ := haR1.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+			_, haPeer := dialUnixHostAdmin(t, rSocks[i])
+			stPeer, _ := haPeer.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+			t.Fatalf("JoinVoter cp-r%d: %v (cp-r1=%+v peer=%+v)", i+1, err, st1, stPeer)
+		}
+		_, haPeer := dialUnixHostAdmin(t, rSocks[i])
+		deadline = time.Now().Add(10 * time.Second)
+		var peerReady bool
+		var lastPeerSt *v1.GetClusterStatusResponse
+		for time.Now().Before(deadline) {
+			st, serr := haPeer.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+			lastPeerSt = st
+			if serr == nil && cmd.CheckClusterReady(st) == nil {
+				peerReady = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !peerReady {
+			st1, _ := haR1.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+			t.Fatalf("joined peer cp-r%d did not become ready (cp-r1=%+v peer=%+v)", i+1, st1, lastPeerSt)
+		}
+	}
+	for i := range 3 {
+		_, ha := dialUnixHostAdmin(t, rSocks[i])
+		deadline = time.Now().Add(10 * time.Second)
+		var ready bool
+		for time.Now().Before(deadline) {
+			st, err := ha.GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
+			if err == nil && cmd.CheckClusterReady(st) == nil {
+				ready = true
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if !ready {
+			t.Fatalf("restored cluster member cp-r%d did not become ready", i+1)
+		}
+	}
 }

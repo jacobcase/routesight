@@ -335,6 +335,10 @@ func (s *Server) CompleteRecovery(ctx context.Context, req *v1.CompleteRecoveryR
 	_ = s.store.SetLocalFlag(store.LocalKeyRecoveryPending, false)
 	s.health.ClearSafeMode("recovery_hold")
 	s.health.ClearSafeMode("recovery_pending")
+	// Compact a fresh post-recovery Raft snapshot so newly joining empty nodes
+	// receive the updated HostPolicy (and cleared recovery flags) instead of a
+	// stale pre-recovery snapshot containing old cluster_peers.
+	_, _ = s.cluster.TakeSnapshot()
 	s.evaluateTCPServing()
 	s.syncStatusMetrics()
 	s.broadcastStateChange()
