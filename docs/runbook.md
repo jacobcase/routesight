@@ -126,7 +126,7 @@ Run offline config + trigger validation on every pull request, and serialize `ap
 ```bash
 # PR check (no CP access required):
 routesight validate -f mesh.yaml --inventory inventory.yaml --json
-routesight trigger test --expr 'loss_rate("1m") > 0.05 && consecutive_failures() >= 3' --json
+routesight trigger test --expr 'loss_ratio("1m") > 0.05 && consecutive_losses >= 3' --json
 
 # Serialized merge-queue apply with optimistic concurrency:
 GEN=$(routesight inspect status --json | jq -r '.mesh_generation')
@@ -139,4 +139,47 @@ routesight diff -f mesh.yaml --detailed-exitcode || {
   fi
 }
 ```
+
+### Release Artifact & Container Image Cosign Verification
+Verify every release binary and container image against all four pinned Sigstore identity constants (`docs/security-spec.md §Build and supply chain`):
+
+- **OIDC issuer:** `https://token.actions.githubusercontent.com`
+- **Signing identity:** `https://github.com/jacobcase/routesight/.github/workflows/release.yml@refs/tags/${VERSION}`
+- **Source Repository Identifier (OID `1.3.6.1.4.1.57264.1.15`):** `1501093113`
+- **Source Repository Owner Identifier (OID `1.3.6.1.4.1.57264.1.17`):** `5490736`
+
+```bash
+VERSION="v0.1.0-alpha.1" # replace with the exact release tag being installed
+ISSUER="https://token.actions.githubusercontent.com"
+IDENTITY="https://github.com/jacobcase/routesight/.github/workflows/release.yml@refs/tags/${VERSION}"
+REPO_ID="1501093113"
+OWNER_ID="5490736"
+
+# 1. Verify release SHA256SUMS bundle & pin GitHub numeric repository + owner IDs:
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-oidc-issuer "$ISSUER" \
+  --certificate-identity "$IDENTITY" \
+  SHA256SUMS
+
+# Extract Fulcio leaf cert from the Sigstore bundle and assert both numeric GitHub OIDs:
+jq -r '.verificationMaterial.certificate.rawBytes // .verificationMaterial.x509CertificateChain.certificates[0].rawBytes' \
+  SHA256SUMS.sigstore.json | base64 -d | openssl x509 -inform DER -text -noout > /tmp/rs-release.cert.txt
+grep -A1 '1.3.6.1.4.1.57264.1.15:' /tmp/rs-release.cert.txt | grep -q "$REPO_ID"
+grep -A1 '1.3.6.1.4.1.57264.1.17:' /tmp/rs-release.cert.txt | grep -q "$OWNER_ID"
+rm -f /tmp/rs-release.cert.txt
+
+# Verify binary checksum against the verified SHA256SUMS:
+sha256sum -c --ignore-missing SHA256SUMS
+
+# 2. Verify container image digest (always pin by @sha256:...):
+IMAGE_DIGEST="ghcr.io/jacobcase/routesight@sha256:<digest>"
+cosign verify \
+  --certificate-oidc-issuer "$ISSUER" \
+  --certificate-identity "$IDENTITY" \
+  "$IMAGE_DIGEST" | jq -e \
+    --arg repo "$REPO_ID" --arg owner "$OWNER_ID" \
+    'all(.[]; .optional.Issuer == "https://token.actions.githubusercontent.com" and .optional["1.3.6.1.4.1.57264.1.15"] == $repo and .optional["1.3.6.1.4.1.57264.1.17"] == $owner)'
+```
+
 
