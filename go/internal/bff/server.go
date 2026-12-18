@@ -136,7 +136,7 @@ func New(cfg Config, logger *slog.Logger) (*Server, error) {
 		}
 	}
 
-	httpClient, err := newOutboundHTTPClient(cfg.ObservabilityCA)
+	httpClient, err := newOutboundHTTPClient(cfg.ObservabilityCA, true)
 	if err != nil {
 		reloadCancel()
 		_ = aud.Close()
@@ -387,6 +387,23 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	res := s.auth.authenticate(r)
 	user := res.user
 	ok := res.ok
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"authenticated": false,
+			"auth_mode":     s.cfg.AuthMode,
+			"deny_reason":   res.denyReason,
+			"capabilities": map[string]any{
+				"can_write":      false,
+				"read_only_mode": s.cfg.ReadOnly,
+				"has_host_admin": false,
+				"has_vm":         false,
+				"has_vl":         false,
+				"demo_mode":      s.cfg.DemoMode,
+			},
+			"cp_endpoint": "",
+		})
+		return
+	}
 	var ver *v1.BuildVersion
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
@@ -395,12 +412,12 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		ver = vr.GetVersion()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"authenticated": ok,
+		"authenticated": true,
 		"user":          user,
 		"auth_mode":     s.cfg.AuthMode,
 		"deny_reason":   res.denyReason,
 		"capabilities": map[string]any{
-			"can_write":      ok && !s.cfg.ReadOnly && user.Role == "admin",
+			"can_write":      !s.cfg.ReadOnly && user.Role == "admin",
 			"read_only_mode": s.cfg.ReadOnly,
 			"has_host_admin": hasHA,
 			"has_vm":         s.cfg.VMEndpoint != "",
@@ -412,14 +429,14 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func setAuthCookie(w http.ResponseWriter, r *http.Request, nativeTLS bool, name, val, cookiePath string, maxAge int) {
+func (s *Server) setAuthCookie(w http.ResponseWriter, r *http.Request, name, val, cookiePath string, maxAge int) {
 	//nolint:gosec // G124: Secure is dynamically set true over TLS/HTTPS and false only on local HTTP dev loopback; HttpOnly & SameSite=Lax are always enforced.
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
 		Value:    val,
 		Path:     cookiePath,
 		HttpOnly: true,
-		Secure:   isSecureRequest(r, nativeTLS),
+		Secure:   s.auth.isSecureRequest(r, s.cfg.TLSCertPath != ""),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAge,
 	})
@@ -467,7 +484,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "SESSION_ERROR", err.Error(), nil)
 		return
 	}
-	setAuthCookie(w, r, s.cfg.TLSCertPath != "", sessionCookieName, sealed, "/", int((12 * time.Hour).Seconds()))
+	s.setAuthCookie(w, r, sessionCookieName, sealed, "/", int((12 * time.Hour).Seconds()))
 	s.auditEvent(r, "login", u.Username, u.Role, http.StatusOK, nil, "token")
 	writeJSON(w, http.StatusOK, map[string]any{"authenticated": true, "user": u})
 }
@@ -479,7 +496,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := s.auth.authenticate(r)
-	setAuthCookie(w, r, s.cfg.TLSCertPath != "", sessionCookieName, "", "/", -1)
+	s.setAuthCookie(w, r, sessionCookieName, "", "/", -1)
 	s.auditEvent(r, "logout", res.user.Username, res.user.Role, http.StatusOK, nil, "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -501,7 +518,7 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "SESSION_ERROR", err.Error(), nil)
 		return
 	}
-	setAuthCookie(w, r, s.cfg.TLSCertPath != "", oidcTxnCookieName, sealed, "/api/v1/session/oidc", int(oidcTxnTTL.Seconds()))
+	s.setAuthCookie(w, r, oidcTxnCookieName, sealed, "/api/v1/session/oidc", int(oidcTxnTTL.Seconds()))
 	//nolint:gosec // G710: authURL is built exclusively from operator-configured OIDC discovery authorization_endpoint (never user input).
 	http.Redirect(w, r, authURL, http.StatusFound)
 }
@@ -512,7 +529,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Always clear transaction cookie immediately (single-use).
-	setAuthCookie(w, r, s.cfg.TLSCertPath != "", oidcTxnCookieName, "", "/api/v1/session/oidc", -1)
+	s.setAuthCookie(w, r, oidcTxnCookieName, "", "/api/v1/session/oidc", -1)
 
 	if idpErr := r.URL.Query().Get("error"); idpErr != "" {
 		s.auditEvent(r, "auth_denied", "", "", http.StatusUnauthorized, nil, "OIDC_IDP_ERROR:"+idpErr)
@@ -565,7 +582,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "SESSION_ERROR", err.Error(), nil)
 		return
 	}
-	setAuthCookie(w, r, s.cfg.TLSCertPath != "", sessionCookieName, sealed, "/", int(oidcSessionMaxLife.Seconds()))
+	s.setAuthCookie(w, r, sessionCookieName, sealed, "/", int(oidcSessionMaxLife.Seconds()))
 	s.auditEvent(r, "login", u.Username, u.Role, http.StatusOK, nil, "oidc")
 	http.Redirect(w, r, sanitizeRelativeRedirect(txn.RedirectTo), http.StatusFound)
 }
@@ -606,7 +623,8 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		parsedInv, _ = config.ParseInventory(invMerged.GetYamlBytes())
 	}
 	if parsedMesh != nil {
-		if vm, verr := config.ValidateMeshWithOptions(parsedMesh, parsedInv, true); verr == nil {
+		hp := s.fetchParsedHostPolicy(ctx, cpCli)
+		if vm, verr := config.ValidateMeshWithHostPolicy(parsedMesh, parsedInv, hp, true); verr == nil {
 			plan = buildPlanSummary(vm)
 		}
 	}
@@ -778,9 +796,17 @@ func (s *Server) handleInspectStore(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	hpEntries := []*v1.StoreBucketEntry{}
+	if hpResp, herr := cpCli.GetHostPolicy(ctx, &v1.GetHostPolicyRequest{}); herr == nil && len(hpResp.GetYamlBytes()) > 0 {
+		hpEntries = append(hpEntries, &v1.StoreBucketEntry{
+			Key: "host_policy_yaml", ValueKind: "yaml", ValueText: string(hpResp.GetYamlBytes()), SizeBytes: uint64(len(hpResp.GetYamlBytes())),
+		})
+	}
+
 	buckets := []*v1.StoreBucketView{
 		{Name: "meta", Replicated: true, KeyCount: uint32(len(metaEntries)), Entries: metaEntries},
 		{Name: "configs", Replicated: true, KeyCount: uint32(len(cfgEntries)), Entries: cfgEntries},
+		{Name: "host_policy", Replicated: true, KeyCount: uint32(len(hpEntries)), Entries: hpEntries},
 		{Name: "inventory_sources", Replicated: true, KeyCount: uint32(len(invSrcEntries)), Entries: invSrcEntries},
 		{Name: "psks", Replicated: true, KeyCount: uint32(len(pskEntries)), Entries: pskEntries},
 		{Name: "agent_registry", Replicated: true, KeyCount: uint32(len(regEntries)), Entries: regEntries},
@@ -981,7 +1007,8 @@ func (s *Server) handleGetMesh(w http.ResponseWriter, r *http.Request) {
 			if invResp != nil && len(invResp.GetYamlBytes()) > 0 {
 				inv, _ = config.ParseInventory(invResp.GetYamlBytes())
 			}
-			if vm, verr := config.ValidateMeshWithOptions(m, inv, true); verr == nil {
+			hp := s.fetchParsedHostPolicy(ctx, cpCli)
+			if vm, verr := config.ValidateMeshWithHostPolicy(m, inv, hp, true); verr == nil {
 				plan = buildPlanSummary(vm)
 			}
 		}
@@ -1056,7 +1083,8 @@ func (s *Server) handleValidateMesh(w http.ResponseWriter, r *http.Request) {
 		if invResp != nil && len(invResp.GetYamlBytes()) > 0 {
 			inv, _ = config.ParseInventory(invResp.GetYamlBytes())
 		}
-		if vm, verr := config.ValidateMeshWithOptions(parsed, inv, true); verr == nil {
+		hp := s.fetchParsedHostPolicy(ctx, cpCli)
+		if vm, verr := config.ValidateMeshWithHostPolicy(parsed, inv, hp, true); verr == nil {
 			plan = buildPlanSummary(vm)
 		}
 	}
@@ -1123,9 +1151,11 @@ func (s *Server) handleApplyMesh(w http.ResponseWriter, r *http.Request) {
 		writeGRPCError(w, err)
 		return
 	}
-	u, _ := userFromContext(r.Context())
-	s.auditEvent(r, "mutation", u.Username, u.Role, http.StatusOK, resp.GetReceipt(), "ApplyMeshConfig")
-	s.broadcastSSE("mesh_updated")
+	if !body.DryRun {
+		u, _ := userFromContext(r.Context())
+		s.auditEvent(r, "mutation", u.Username, u.Role, http.StatusOK, resp.GetReceipt(), "ApplyMeshConfig")
+		s.broadcastSSE("mesh_updated")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"receipt":         resp.GetReceipt(),
 		"changed":         resp.GetChanged(),
@@ -1292,9 +1322,11 @@ func (s *Server) handleApplyInventory(w http.ResponseWriter, r *http.Request) {
 		writeGRPCError(w, err)
 		return
 	}
-	u, _ := userFromContext(r.Context())
-	s.auditEvent(r, "mutation", u.Username, u.Role, http.StatusOK, resp.GetReceipt(), "ApplyInventory:"+source)
-	s.broadcastSSE("inventory_updated")
+	if !body.DryRun {
+		u, _ := userFromContext(r.Context())
+		s.auditEvent(r, "mutation", u.Username, u.Role, http.StatusOK, resp.GetReceipt(), "ApplyInventory:"+source)
+		s.broadcastSSE("inventory_updated")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"receipt":     resp.GetReceipt(),
 		"changed":     resp.GetChanged(),
@@ -1449,6 +1481,7 @@ func (s *Server) handleExplainEgress(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Address   string   `json:"address"`
 		Addresses []string `json:"addresses"`
+		Probe     string   `json:"probe"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
@@ -1480,7 +1513,7 @@ func (s *Server) handleExplainEgress(w http.ResponseWriter, r *http.Request) {
 		if addr == "" {
 			continue
 		}
-		resp, err := s.cp().ExplainEgress(ctx, &v1.ExplainEgressRequest{Address: addr})
+		resp, err := s.cp().ExplainEgress(ctx, &v1.ExplainEgressRequest{Address: addr, ProbeName: strings.TrimSpace(body.Probe)})
 		if err != nil {
 			results = append(results, result{Address: addr, Error: err.Error()})
 		} else {
@@ -1524,33 +1557,43 @@ func (s *Server) handleRevokeCert(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		CertSerialHex string `json:"cert_serial_hex"`
+		Entry         string `json:"entry"`
 		Reason        string `json:"reason"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error(), nil)
 		return
 	}
-	if strings.TrimSpace(body.CertSerialHex) == "" || strings.TrimSpace(body.Reason) == "" {
-		writeError(w, http.StatusBadRequest, "INVALID_ARGS", "cert_serial_hex and reason are required", nil)
+	entry := strings.TrimSpace(body.Entry)
+	serial := strings.TrimSpace(body.CertSerialHex)
+	reason := strings.TrimSpace(body.Reason)
+	if (entry == "" && serial == "") || reason == "" {
+		writeError(w, http.StatusBadRequest, "INVALID_ARGS", "entry (or cert_serial_hex) and reason are required", nil)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), client.DefaultRPCTimeout)
 	defer cancel()
 
 	resp, err := haCli.RevokeCert(ctx, &v1.RevokeCertRequest{
-		CertSerialHex: strings.TrimSpace(body.CertSerialHex),
-		Reason:        strings.TrimSpace(body.Reason),
+		CertSerialHex: serial,
+		Entry:         entry,
+		Reason:        reason,
 	})
 	if err != nil {
 		writeGRPCError(w, err)
 		return
 	}
+	target := entry
+	if target == "" {
+		target = serial
+	}
 	u, _ := userFromContext(r.Context())
-	s.auditEvent(r, "mutation", u.Username, u.Role, http.StatusOK, resp.GetReceipt(), "RevokeCert:"+body.CertSerialHex)
+	s.auditEvent(r, "mutation", u.Username, u.Role, http.StatusOK, resp.GetReceipt(), "RevokeCert:"+target)
 	s.broadcastSSE("host_admin_updated")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"receipt":         resp.GetReceipt(),
 		"cert_serial_hex": resp.GetCertSerialHex(),
+		"entry":           resp.GetEntry(),
 	})
 }
 
@@ -1574,17 +1617,51 @@ func (s *Server) handleInspectAudit(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), client.DefaultRPCTimeout)
 	defer cancel()
 
-	resp, err := haCli.InspectAudit(ctx, &v1.InspectAuditRequest{
-		SinceSeq:        sinceSeq,
-		RpcFilter:       q.Get("rpc"),
-		PrincipalFilter: q.Get("principal"),
-		Limit:           uint32(limit),
-	})
-	if err != nil {
-		writeGRPCError(w, err)
-		return
+	var recs []*v1.AuditRecordView
+	if sinceSeq > 0 {
+		resp, err := haCli.InspectAudit(ctx, &v1.InspectAuditRequest{
+			SinceSeq:        sinceSeq,
+			RpcFilter:       q.Get("rpc"),
+			PrincipalFilter: q.Get("principal"),
+			Limit:           uint32(limit),
+		})
+		if err != nil {
+			writeGRPCError(w, err)
+			return
+		}
+		recs = resp.GetRecords()
+	} else {
+		// Page forward to the tail so the UI always sees the newest `limit` records
+		// even on long-running CPs with thousands of audit entries.
+		const pageSize = 1000
+		const maxPages = 10
+		var cursor uint64
+		for page := 0; page < maxPages; page++ {
+			resp, err := haCli.InspectAudit(ctx, &v1.InspectAuditRequest{
+				SinceSeq:        cursor,
+				RpcFilter:       q.Get("rpc"),
+				PrincipalFilter: q.Get("principal"),
+				Limit:           pageSize,
+			})
+			if err != nil {
+				writeGRPCError(w, err)
+				return
+			}
+			batch := resp.GetRecords()
+			if len(batch) == 0 {
+				break
+			}
+			recs = append(recs, batch...)
+			if len(recs) > int(limit) {
+				recs = recs[len(recs)-int(limit):]
+			}
+			lastSeq := batch[len(batch)-1].GetSeq()
+			if lastSeq <= cursor || len(batch) < pageSize {
+				break
+			}
+			cursor = lastSeq
+		}
 	}
-	recs := resp.GetRecords()
 	if recs == nil {
 		recs = []*v1.AuditRecordView{}
 	}
@@ -1761,12 +1838,14 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "SSE_UNSUPPORTED", "streaming unsupported", nil)
 		return
 	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-
+	const maxSSEClients = 256
 	ch := make(chan string, 8)
 	s.sseMu.Lock()
+	if len(s.sseClients) >= maxSSEClients {
+		s.sseMu.Unlock()
+		writeError(w, http.StatusTooManyRequests, "TOO_MANY_STREAMS", "maximum concurrent SSE streams reached", nil)
+		return
+	}
 	s.sseClients[ch] = struct{}{}
 	s.sseMu.Unlock()
 	defer func() {
@@ -1774,6 +1853,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		delete(s.sseClients, ch)
 		s.sseMu.Unlock()
 	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
 
 	_, _ = fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
 	flusher.Flush()
@@ -1865,6 +1948,21 @@ func writeError(w http.ResponseWriter, httpCode int, reason, msg string, meta ma
 	})
 }
 
+func (s *Server) fetchParsedHostPolicy(ctx context.Context, cpCli v1.ControlPlaneClient) *config.HostPolicy {
+	if cpCli == nil {
+		return nil
+	}
+	hpResp, err := cpCli.GetHostPolicy(ctx, &v1.GetHostPolicyRequest{})
+	if err != nil || len(hpResp.GetYamlBytes()) == 0 {
+		return nil
+	}
+	hp, err := config.ParseHostPolicy(hpResp.GetYamlBytes())
+	if err != nil {
+		return nil
+	}
+	return hp
+}
+
 func writeGRPCError(w http.ResponseWriter, err error) {
 	st, ok := status.FromError(err)
 	if !ok {
@@ -1883,20 +1981,33 @@ func writeGRPCError(w http.ResponseWriter, err error) {
 		httpCode = http.StatusNotFound
 	case codes.FailedPrecondition:
 		httpCode = http.StatusConflict
+	case codes.ResourceExhausted:
+		httpCode = http.StatusTooManyRequests
 	case codes.Unavailable:
 		httpCode = http.StatusServiceUnavailable
 	}
 	reason := st.Code().String()
 	var meta map[string]string
 	for _, d := range st.Details() {
-		if ei, ok := d.(*errdetails.ErrorInfo); ok {
-			if ei.GetReason() != "" {
-				reason = ei.GetReason()
+		switch det := d.(type) {
+		case *errdetails.ErrorInfo:
+			if det.GetReason() != "" {
+				reason = det.GetReason()
 			}
-			if len(ei.GetMetadata()) > 0 {
-				meta = ei.GetMetadata()
+			if len(det.GetMetadata()) > 0 {
+				meta = det.GetMetadata()
+			}
+		case *errdetails.PreconditionFailure:
+			for _, v := range det.GetViolations() {
+				if strings.EqualFold(v.GetType(), "CAPACITY_EXCEEDED") {
+					reason = "CAPACITY_EXCEEDED"
+					httpCode = http.StatusUnprocessableEntity
+				}
 			}
 		}
+	}
+	if strings.EqualFold(reason, "CAPACITY_EXCEEDED") {
+		httpCode = http.StatusUnprocessableEntity
 	}
 	writeError(w, httpCode, reason, st.Message(), meta)
 }

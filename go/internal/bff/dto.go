@@ -21,6 +21,7 @@ type MeshDTO struct {
 	OverlapWindow     string                         `json:"overlap_window,omitempty"`
 	InboundSkewGrace  string                         `json:"inbound_skew_grace,omitempty"`
 	InboundDriftGrace string                         `json:"inbound_drift_grace,omitempty"`
+	TriggersConfig    *config.TriggersRuntimeConfig  `json:"triggers_config,omitempty"`
 	Limits            *LimitsDTO                     `json:"limits,omitempty"`
 	AddressSets       map[string][]string            `json:"address_sets,omitempty"`
 	EgressPolicy      EgressPolicyDTO                `json:"egress_policy"`
@@ -152,6 +153,8 @@ type InventoryDTO struct {
 type AgentEntryDTO struct {
 	Labels              map[string]string                `json:"labels,omitempty"`
 	AdvertisedEndpoints map[string]AdvertisedEndpointDTO `json:"advertised_endpoints,omitempty"`
+	AgentAllowlist      []string                         `json:"agent_allowlist,omitempty"`
+	ReconcileInterval   string                           `json:"agent_reconcile_interval,omitempty"`
 	Disabled            *bool                            `json:"disabled,omitempty"`
 }
 
@@ -237,6 +240,7 @@ func meshToDTO(m *config.MeshConfig) *MeshDTO {
 		OverlapWindow:     durToStr(m.OverlapWindow),
 		InboundSkewGrace:  durToStr(m.InboundSkewGrace),
 		InboundDriftGrace: durToStr(m.InboundDriftGrace),
+		TriggersConfig:    m.TriggersConfig,
 		AddressSets:       m.AddressSets,
 		EgressPolicy: EgressPolicyDTO{
 			DenylistExclude: m.EgressPolicy.DenylistExclude,
@@ -410,6 +414,7 @@ func dtoToMesh(d *MeshDTO) (*config.MeshConfig, error) {
 		OverlapWindow:     ovWin,
 		InboundSkewGrace:  skewG,
 		InboundDriftGrace: driftG,
+		TriggersConfig:    d.TriggersConfig,
 		AddressSets:       d.AddressSets,
 		EgressPolicy: config.EgressPolicy{
 			DenylistExclude: d.EgressPolicy.DenylistExclude,
@@ -640,6 +645,8 @@ func inventoryToDTO(inv *config.Inventory) *InventoryDTO {
 		out.Agents[k] = AgentEntryDTO{
 			Labels:              a.Labels,
 			AdvertisedEndpoints: eps,
+			AgentAllowlist:      a.AgentAllowlist,
+			ReconcileInterval:   durToStr(a.ReconcileInterval),
 			Disabled:            strictBoolToPtr(a.Disabled),
 		}
 	}
@@ -667,9 +674,15 @@ func dtoToInventory(d *InventoryDTO) (*config.Inventory, error) {
 				Port:    ev.Port,
 			}
 		}
+		recInt, err := strToDur(a.ReconcileInterval)
+		if err != nil {
+			return nil, fmt.Errorf("agent %s agent_reconcile_interval: %w", k, err)
+		}
 		out.Agents[k] = config.AgentEntry{
 			Labels:              a.Labels,
 			AdvertisedEndpoints: eps,
+			AgentAllowlist:      a.AgentAllowlist,
+			ReconcileInterval:   recInt,
 			Disabled:            ptrToStrictBool(a.Disabled),
 		}
 	}

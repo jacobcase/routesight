@@ -47,7 +47,7 @@ type authManager struct {
 	oidc           *oidcClient
 }
 
-func newOutboundHTTPClient(caPath string) (*http.Client, error) {
+func newOutboundHTTPClient(caPath string, disableRedirects bool) (*http.Client, error) {
 	var pool *x509.CertPool
 	if caPath != "" {
 		raw, err := os.ReadFile(caPath)
@@ -59,12 +59,18 @@ func newOutboundHTTPClient(caPath string) (*http.Client, error) {
 			return nil, fmt.Errorf("parse CA bundle %s: no valid certificates", caPath)
 		}
 	}
-	return &http.Client{
+	c := &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
 			TLSClientConfig: tlsutil.OutboundHTTPS(pool),
 		},
-	}, nil
+	}
+	if disableRedirects {
+		c.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return c, nil
 }
 
 func newAuthManager(cfg Config) (*authManager, error) {
@@ -94,7 +100,7 @@ func newAuthManager(cfg Config) (*authManager, error) {
 	if cfg.AuthMode == AuthForwardAuth && cfg.ForwardAuthJWKSURL != "" {
 		hc := cfg.AuthHTTPClient
 		if hc == nil {
-			hc, err = newOutboundHTTPClient(cfg.ForwardAuthCABundle)
+			hc, err = newOutboundHTTPClient(cfg.ForwardAuthCABundle, false)
 			if err != nil {
 				return nil, err
 			}
@@ -105,7 +111,7 @@ func newAuthManager(cfg Config) (*authManager, error) {
 	if cfg.AuthMode == AuthOIDC {
 		hc := cfg.AuthHTTPClient
 		if hc == nil {
-			hc, err = newOutboundHTTPClient(cfg.OIDC.CABundlePath)
+			hc, err = newOutboundHTTPClient(cfg.OIDC.CABundlePath, false)
 			if err != nil {
 				return nil, err
 			}
@@ -379,9 +385,12 @@ func (a *authManager) isTrustedProxy(remoteAddr string) bool {
 	return false
 }
 
-func isSecureRequest(r *http.Request, nativeTLS bool) bool {
+func (a *authManager) isSecureRequest(r *http.Request, nativeTLS bool) bool {
 	if nativeTLS || r.TLS != nil {
 		return true
+	}
+	if len(a.trustedProxies) > 0 && !a.isTrustedProxy(r.RemoteAddr) {
+		return false
 	}
 	return strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }

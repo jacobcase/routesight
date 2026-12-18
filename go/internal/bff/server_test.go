@@ -90,6 +90,22 @@ func TestBFFEndToEndWithDemoCluster(t *testing.T) {
 		}
 	}
 
+	// 1b. Overview must return a non-nil compiled plan (proving HostPolicy egress_relaxable is applied).
+	ovRec := httptest.NewRecorder()
+	h.ServeHTTP(ovRec, httptest.NewRequest(http.MethodGet, "/api/v1/overview", nil))
+	if ovRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/overview = %d: %s", ovRec.Code, ovRec.Body.String())
+	}
+	var ovResp struct {
+		Plan *bff.PlanSummaryDTO `json:"plan"`
+	}
+	if err := json.Unmarshal(ovRec.Body.Bytes(), &ovResp); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	if ovResp.Plan == nil || ovResp.Plan.TotalInstances == 0 {
+		t.Fatalf("expected non-empty compiled plan on overview, got %+v", ovResp.Plan)
+	}
+
 	// 2. CSRF protection must block POST without X-RouteSight-CSRF header.
 	csrfReq := httptest.NewRequest(http.MethodPost, "/api/v1/triggers/validate", strings.NewReader(`{"condition":"loss_ratio(\"1m\") > 0.1"}`))
 	csrfRec := httptest.NewRecorder()
@@ -210,6 +226,27 @@ func TestBFFTokenAuthEnforcesRolesAndCookies(t *testing.T) {
 	}
 	defer func() { _ = srv.Close() }()
 	h := srv.Handler()
+
+	// Unauthenticated GET /api/v1/session must NOT leak cp_endpoint, cp_version, or host-admin topology.
+	sessUnauth := httptest.NewRecorder()
+	h.ServeHTTP(sessUnauth, httptest.NewRequest(http.MethodGet, "/api/v1/session", nil))
+	if sessUnauth.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/session unauth = %d", sessUnauth.Code)
+	}
+	var sessBody struct {
+		Authenticated bool   `json:"authenticated"`
+		CPEndpoint    string `json:"cp_endpoint"`
+		CPVersion     any    `json:"cp_version"`
+		Capabilities  struct {
+			HasHostAdmin bool `json:"has_host_admin"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(sessUnauth.Body.Bytes(), &sessBody); err != nil {
+		t.Fatalf("decode session: %v", err)
+	}
+	if sessBody.Authenticated || sessBody.CPEndpoint != "" || sessBody.CPVersion != nil || sessBody.Capabilities.HasHostAdmin {
+		t.Fatalf("unauthenticated /api/v1/session leaked CP metadata: %s", sessUnauth.Body.String())
+	}
 
 	// Unauthenticated request -> 401.
 	unauth := httptest.NewRecorder()
