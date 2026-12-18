@@ -57,29 +57,246 @@ func (*AgentAdminGetStatusRequest) Descriptor() ([]byte, []int) {
 	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{0}
 }
 
+type AgentDNSStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Hostname      string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	ResolvedIps   []string               `protobuf:"bytes,2,rep,name=resolved_ips,json=resolvedIps,proto3" json:"resolved_ips,omitempty"`
+	LastError     string                 `protobuf:"bytes,3,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentDNSStatus) Reset() {
+	*x = AgentDNSStatus{}
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentDNSStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentDNSStatus) ProtoMessage() {}
+
+func (x *AgentDNSStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentDNSStatus.ProtoReflect.Descriptor instead.
+func (*AgentDNSStatus) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *AgentDNSStatus) GetHostname() string {
+	if x != nil {
+		return x.Hostname
+	}
+	return ""
+}
+
+func (x *AgentDNSStatus) GetResolvedIps() []string {
+	if x != nil {
+		return x.ResolvedIps
+	}
+	return nil
+}
+
+func (x *AgentDNSStatus) GetLastError() string {
+	if x != nil {
+		return x.LastError
+	}
+	return ""
+}
+
+type AgentListenerStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Protocol      string                 `protobuf:"bytes,2,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Bind          string                 `protobuf:"bytes,3,opt,name=bind,proto3" json:"bind,omitempty"`
+	Bound         bool                   `protobuf:"varint,4,opt,name=bound,proto3" json:"bound,omitempty"`
+	LoadError     string                 `protobuf:"bytes,5,opt,name=load_error,json=loadError,proto3" json:"load_error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentListenerStatus) Reset() {
+	*x = AgentListenerStatus{}
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentListenerStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentListenerStatus) ProtoMessage() {}
+
+func (x *AgentListenerStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentListenerStatus.ProtoReflect.Descriptor instead.
+func (*AgentListenerStatus) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *AgentListenerStatus) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AgentListenerStatus) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *AgentListenerStatus) GetBind() string {
+	if x != nil {
+		return x.Bind
+	}
+	return ""
+}
+
+func (x *AgentListenerStatus) GetBound() bool {
+	if x != nil {
+		return x.Bound
+	}
+	return false
+}
+
+func (x *AgentListenerStatus) GetLoadError() string {
+	if x != nil {
+		return x.LoadError
+	}
+	return ""
+}
+
+type AgentPSKWindowStatus struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Generation       uint64                 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
+	KeyId            uint32                 `protobuf:"varint,2,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	ActiveSender     bool                   `protobuf:"varint,3,opt,name=active_sender,json=activeSender,proto3" json:"active_sender,omitempty"`
+	ActiveVerifier   bool                   `protobuf:"varint,4,opt,name=active_verifier,json=activeVerifier,proto3" json:"active_verifier,omitempty"`
+	ExpiresInSeconds int64                  `protobuf:"varint,5,opt,name=expires_in_seconds,json=expiresInSeconds,proto3" json:"expires_in_seconds,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *AgentPSKWindowStatus) Reset() {
+	*x = AgentPSKWindowStatus{}
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentPSKWindowStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentPSKWindowStatus) ProtoMessage() {}
+
+func (x *AgentPSKWindowStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentPSKWindowStatus.ProtoReflect.Descriptor instead.
+func (*AgentPSKWindowStatus) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *AgentPSKWindowStatus) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *AgentPSKWindowStatus) GetKeyId() uint32 {
+	if x != nil {
+		return x.KeyId
+	}
+	return 0
+}
+
+func (x *AgentPSKWindowStatus) GetActiveSender() bool {
+	if x != nil {
+		return x.ActiveSender
+	}
+	return false
+}
+
+func (x *AgentPSKWindowStatus) GetActiveVerifier() bool {
+	if x != nil {
+		return x.ActiveVerifier
+	}
+	return false
+}
+
+func (x *AgentPSKWindowStatus) GetExpiresInSeconds() int64 {
+	if x != nil {
+		return x.ExpiresInSeconds
+	}
+	return 0
+}
+
 type AgentAdminGetStatusResponse struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	AgentId             string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	SenderAgentId       uint32                 `protobuf:"varint,2,opt,name=sender_agent_id,json=senderAgentId,proto3" json:"sender_agent_id,omitempty"`
-	KeyEpoch            uint32                 `protobuf:"varint,3,opt,name=key_epoch,json=keyEpoch,proto3" json:"key_epoch,omitempty"`
-	BundleVersionToken  string                 `protobuf:"bytes,4,opt,name=bundle_version_token,json=bundleVersionToken,proto3" json:"bundle_version_token,omitempty"`
-	ConfigGeneration    uint64                 `protobuf:"varint,5,opt,name=config_generation,json=configGeneration,proto3" json:"config_generation,omitempty"`
-	InventoryGeneration uint64                 `protobuf:"varint,6,opt,name=inventory_generation,json=inventoryGeneration,proto3" json:"inventory_generation,omitempty"`
-	PskGeneration       uint64                 `protobuf:"varint,7,opt,name=psk_generation,json=pskGeneration,proto3" json:"psk_generation,omitempty"`
-	ActiveProbes        uint32                 `protobuf:"varint,8,opt,name=active_probes,json=activeProbes,proto3" json:"active_probes,omitempty"`
-	ActiveListeners     uint32                 `protobuf:"varint,9,opt,name=active_listeners,json=activeListeners,proto3" json:"active_listeners,omitempty"`
-	CpConnected         bool                   `protobuf:"varint,10,opt,name=cp_connected,json=cpConnected,proto3" json:"cp_connected,omitempty"`
-	UsingCachedBundle   bool                   `protobuf:"varint,11,opt,name=using_cached_bundle,json=usingCachedBundle,proto3" json:"using_cached_bundle,omitempty"`
-	LastCpError         string                 `protobuf:"bytes,12,opt,name=last_cp_error,json=lastCpError,proto3" json:"last_cp_error,omitempty"`
-	TotalProbesSent     uint64                 `protobuf:"varint,13,opt,name=total_probes_sent,json=totalProbesSent,proto3" json:"total_probes_sent,omitempty"`
-	TotalTriggersFired  uint64                 `protobuf:"varint,14,opt,name=total_triggers_fired,json=totalTriggersFired,proto3" json:"total_triggers_fired,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state                      protoimpl.MessageState  `protogen:"open.v1"`
+	AgentId                    string                  `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	SenderAgentId              uint32                  `protobuf:"varint,2,opt,name=sender_agent_id,json=senderAgentId,proto3" json:"sender_agent_id,omitempty"`
+	KeyEpoch                   uint32                  `protobuf:"varint,3,opt,name=key_epoch,json=keyEpoch,proto3" json:"key_epoch,omitempty"`
+	BundleVersionToken         string                  `protobuf:"bytes,4,opt,name=bundle_version_token,json=bundleVersionToken,proto3" json:"bundle_version_token,omitempty"`
+	ConfigGeneration           uint64                  `protobuf:"varint,5,opt,name=config_generation,json=configGeneration,proto3" json:"config_generation,omitempty"`
+	InventoryGeneration        uint64                  `protobuf:"varint,6,opt,name=inventory_generation,json=inventoryGeneration,proto3" json:"inventory_generation,omitempty"`
+	PskGeneration              uint64                  `protobuf:"varint,7,opt,name=psk_generation,json=pskGeneration,proto3" json:"psk_generation,omitempty"`
+	ActiveProbes               uint32                  `protobuf:"varint,8,opt,name=active_probes,json=activeProbes,proto3" json:"active_probes,omitempty"`
+	ActiveListeners            uint32                  `protobuf:"varint,9,opt,name=active_listeners,json=activeListeners,proto3" json:"active_listeners,omitempty"`
+	CpConnected                bool                    `protobuf:"varint,10,opt,name=cp_connected,json=cpConnected,proto3" json:"cp_connected,omitempty"`
+	UsingCachedBundle          bool                    `protobuf:"varint,11,opt,name=using_cached_bundle,json=usingCachedBundle,proto3" json:"using_cached_bundle,omitempty"`
+	LastCpError                string                  `protobuf:"bytes,12,opt,name=last_cp_error,json=lastCpError,proto3" json:"last_cp_error,omitempty"`
+	TotalProbesSent            uint64                  `protobuf:"varint,13,opt,name=total_probes_sent,json=totalProbesSent,proto3" json:"total_probes_sent,omitempty"`
+	TotalTriggersFired         uint64                  `protobuf:"varint,14,opt,name=total_triggers_fired,json=totalTriggersFired,proto3" json:"total_triggers_fired,omitempty"`
+	Listeners                  []*AgentListenerStatus  `protobuf:"bytes,15,rep,name=listeners,proto3" json:"listeners,omitempty"`
+	DnsCache                   []*AgentDNSStatus       `protobuf:"bytes,16,rep,name=dns_cache,json=dnsCache,proto3" json:"dns_cache,omitempty"`
+	PskWindows                 []*AgentPSKWindowStatus `protobuf:"bytes,17,rep,name=psk_windows,json=pskWindows,proto3" json:"psk_windows,omitempty"`
+	LastMetricsPushError       string                  `protobuf:"bytes,18,opt,name=last_metrics_push_error,json=lastMetricsPushError,proto3" json:"last_metrics_push_error,omitempty"`
+	LastEventlogForwarderError string                  `protobuf:"bytes,19,opt,name=last_eventlog_forwarder_error,json=lastEventlogForwarderError,proto3" json:"last_eventlog_forwarder_error,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *AgentAdminGetStatusResponse) Reset() {
 	*x = AgentAdminGetStatusResponse{}
-	mi := &file_routesight_v1_agentadmin_proto_msgTypes[1]
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -91,7 +308,7 @@ func (x *AgentAdminGetStatusResponse) String() string {
 func (*AgentAdminGetStatusResponse) ProtoMessage() {}
 
 func (x *AgentAdminGetStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_agentadmin_proto_msgTypes[1]
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -104,7 +321,7 @@ func (x *AgentAdminGetStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentAdminGetStatusResponse.ProtoReflect.Descriptor instead.
 func (*AgentAdminGetStatusResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{1}
+	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *AgentAdminGetStatusResponse) GetAgentId() string {
@@ -205,6 +422,41 @@ func (x *AgentAdminGetStatusResponse) GetTotalTriggersFired() uint64 {
 	return 0
 }
 
+func (x *AgentAdminGetStatusResponse) GetListeners() []*AgentListenerStatus {
+	if x != nil {
+		return x.Listeners
+	}
+	return nil
+}
+
+func (x *AgentAdminGetStatusResponse) GetDnsCache() []*AgentDNSStatus {
+	if x != nil {
+		return x.DnsCache
+	}
+	return nil
+}
+
+func (x *AgentAdminGetStatusResponse) GetPskWindows() []*AgentPSKWindowStatus {
+	if x != nil {
+		return x.PskWindows
+	}
+	return nil
+}
+
+func (x *AgentAdminGetStatusResponse) GetLastMetricsPushError() string {
+	if x != nil {
+		return x.LastMetricsPushError
+	}
+	return ""
+}
+
+func (x *AgentAdminGetStatusResponse) GetLastEventlogForwarderError() string {
+	if x != nil {
+		return x.LastEventlogForwarderError
+	}
+	return ""
+}
+
 type AgentAdminGetVersionRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -213,7 +465,7 @@ type AgentAdminGetVersionRequest struct {
 
 func (x *AgentAdminGetVersionRequest) Reset() {
 	*x = AgentAdminGetVersionRequest{}
-	mi := &file_routesight_v1_agentadmin_proto_msgTypes[2]
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -225,7 +477,7 @@ func (x *AgentAdminGetVersionRequest) String() string {
 func (*AgentAdminGetVersionRequest) ProtoMessage() {}
 
 func (x *AgentAdminGetVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_agentadmin_proto_msgTypes[2]
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -238,7 +490,7 @@ func (x *AgentAdminGetVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentAdminGetVersionRequest.ProtoReflect.Descriptor instead.
 func (*AgentAdminGetVersionRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{2}
+	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{5}
 }
 
 type AgentAdminGetVersionResponse struct {
@@ -250,7 +502,7 @@ type AgentAdminGetVersionResponse struct {
 
 func (x *AgentAdminGetVersionResponse) Reset() {
 	*x = AgentAdminGetVersionResponse{}
-	mi := &file_routesight_v1_agentadmin_proto_msgTypes[3]
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -262,7 +514,7 @@ func (x *AgentAdminGetVersionResponse) String() string {
 func (*AgentAdminGetVersionResponse) ProtoMessage() {}
 
 func (x *AgentAdminGetVersionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_agentadmin_proto_msgTypes[3]
+	mi := &file_routesight_v1_agentadmin_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -275,7 +527,7 @@ func (x *AgentAdminGetVersionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentAdminGetVersionResponse.ProtoReflect.Descriptor instead.
 func (*AgentAdminGetVersionResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{3}
+	return file_routesight_v1_agentadmin_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *AgentAdminGetVersionResponse) GetVersion() *BuildVersion {
@@ -290,7 +542,27 @@ var File_routesight_v1_agentadmin_proto protoreflect.FileDescriptor
 const file_routesight_v1_agentadmin_proto_rawDesc = "" +
 	"\n" +
 	"\x1eroutesight/v1/agentadmin.proto\x12\rroutesight.v1\x1a\x1aroutesight/v1/shared.proto\"\x1c\n" +
-	"\x1aAgentAdminGetStatusRequest\"\xeb\x04\n" +
+	"\x1aAgentAdminGetStatusRequest\"n\n" +
+	"\x0eAgentDNSStatus\x12\x1a\n" +
+	"\bhostname\x18\x01 \x01(\tR\bhostname\x12!\n" +
+	"\fresolved_ips\x18\x02 \x03(\tR\vresolvedIps\x12\x1d\n" +
+	"\n" +
+	"last_error\x18\x03 \x01(\tR\tlastError\"\x8e\x01\n" +
+	"\x13AgentListenerStatus\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
+	"\bprotocol\x18\x02 \x01(\tR\bprotocol\x12\x12\n" +
+	"\x04bind\x18\x03 \x01(\tR\x04bind\x12\x14\n" +
+	"\x05bound\x18\x04 \x01(\bR\x05bound\x12\x1d\n" +
+	"\n" +
+	"load_error\x18\x05 \x01(\tR\tloadError\"\xc9\x01\n" +
+	"\x14AgentPSKWindowStatus\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x01 \x01(\x04R\n" +
+	"generation\x12\x15\n" +
+	"\x06key_id\x18\x02 \x01(\rR\x05keyId\x12#\n" +
+	"\ractive_sender\x18\x03 \x01(\bR\factiveSender\x12'\n" +
+	"\x0factive_verifier\x18\x04 \x01(\bR\x0eactiveVerifier\x12,\n" +
+	"\x12expires_in_seconds\x18\x05 \x01(\x03R\x10expiresInSeconds\"\xa9\a\n" +
 	"\x1bAgentAdminGetStatusResponse\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12&\n" +
 	"\x0fsender_agent_id\x18\x02 \x01(\rR\rsenderAgentId\x12\x1b\n" +
@@ -306,7 +578,13 @@ const file_routesight_v1_agentadmin_proto_rawDesc = "" +
 	"\x13using_cached_bundle\x18\v \x01(\bR\x11usingCachedBundle\x12\"\n" +
 	"\rlast_cp_error\x18\f \x01(\tR\vlastCpError\x12*\n" +
 	"\x11total_probes_sent\x18\r \x01(\x04R\x0ftotalProbesSent\x120\n" +
-	"\x14total_triggers_fired\x18\x0e \x01(\x04R\x12totalTriggersFiredJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x1d\n" +
+	"\x14total_triggers_fired\x18\x0e \x01(\x04R\x12totalTriggersFired\x12@\n" +
+	"\tlisteners\x18\x0f \x03(\v2\".routesight.v1.AgentListenerStatusR\tlisteners\x12:\n" +
+	"\tdns_cache\x18\x10 \x03(\v2\x1d.routesight.v1.AgentDNSStatusR\bdnsCache\x12D\n" +
+	"\vpsk_windows\x18\x11 \x03(\v2#.routesight.v1.AgentPSKWindowStatusR\n" +
+	"pskWindows\x125\n" +
+	"\x17last_metrics_push_error\x18\x12 \x01(\tR\x14lastMetricsPushError\x12A\n" +
+	"\x1dlast_eventlog_forwarder_error\x18\x13 \x01(\tR\x1alastEventlogForwarderErrorJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x1d\n" +
 	"\x1bAgentAdminGetVersionRequest\"U\n" +
 	"\x1cAgentAdminGetVersionResponse\x125\n" +
 	"\aversion\x18\x01 \x01(\v2\x1b.routesight.v1.BuildVersionR\aversion2\xd7\x01\n" +
@@ -328,25 +606,31 @@ func file_routesight_v1_agentadmin_proto_rawDescGZIP() []byte {
 	return file_routesight_v1_agentadmin_proto_rawDescData
 }
 
-var file_routesight_v1_agentadmin_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_routesight_v1_agentadmin_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_routesight_v1_agentadmin_proto_goTypes = []any{
 	(*AgentAdminGetStatusRequest)(nil),   // 0: routesight.v1.AgentAdminGetStatusRequest
-	(*AgentAdminGetStatusResponse)(nil),  // 1: routesight.v1.AgentAdminGetStatusResponse
-	(*AgentAdminGetVersionRequest)(nil),  // 2: routesight.v1.AgentAdminGetVersionRequest
-	(*AgentAdminGetVersionResponse)(nil), // 3: routesight.v1.AgentAdminGetVersionResponse
-	(*BuildVersion)(nil),                 // 4: routesight.v1.BuildVersion
+	(*AgentDNSStatus)(nil),               // 1: routesight.v1.AgentDNSStatus
+	(*AgentListenerStatus)(nil),          // 2: routesight.v1.AgentListenerStatus
+	(*AgentPSKWindowStatus)(nil),         // 3: routesight.v1.AgentPSKWindowStatus
+	(*AgentAdminGetStatusResponse)(nil),  // 4: routesight.v1.AgentAdminGetStatusResponse
+	(*AgentAdminGetVersionRequest)(nil),  // 5: routesight.v1.AgentAdminGetVersionRequest
+	(*AgentAdminGetVersionResponse)(nil), // 6: routesight.v1.AgentAdminGetVersionResponse
+	(*BuildVersion)(nil),                 // 7: routesight.v1.BuildVersion
 }
 var file_routesight_v1_agentadmin_proto_depIdxs = []int32{
-	4, // 0: routesight.v1.AgentAdminGetVersionResponse.version:type_name -> routesight.v1.BuildVersion
-	0, // 1: routesight.v1.AgentAdmin.GetStatus:input_type -> routesight.v1.AgentAdminGetStatusRequest
-	2, // 2: routesight.v1.AgentAdmin.GetVersion:input_type -> routesight.v1.AgentAdminGetVersionRequest
-	1, // 3: routesight.v1.AgentAdmin.GetStatus:output_type -> routesight.v1.AgentAdminGetStatusResponse
-	3, // 4: routesight.v1.AgentAdmin.GetVersion:output_type -> routesight.v1.AgentAdminGetVersionResponse
-	3, // [3:5] is the sub-list for method output_type
-	1, // [1:3] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 0: routesight.v1.AgentAdminGetStatusResponse.listeners:type_name -> routesight.v1.AgentListenerStatus
+	1, // 1: routesight.v1.AgentAdminGetStatusResponse.dns_cache:type_name -> routesight.v1.AgentDNSStatus
+	3, // 2: routesight.v1.AgentAdminGetStatusResponse.psk_windows:type_name -> routesight.v1.AgentPSKWindowStatus
+	7, // 3: routesight.v1.AgentAdminGetVersionResponse.version:type_name -> routesight.v1.BuildVersion
+	0, // 4: routesight.v1.AgentAdmin.GetStatus:input_type -> routesight.v1.AgentAdminGetStatusRequest
+	5, // 5: routesight.v1.AgentAdmin.GetVersion:input_type -> routesight.v1.AgentAdminGetVersionRequest
+	4, // 6: routesight.v1.AgentAdmin.GetStatus:output_type -> routesight.v1.AgentAdminGetStatusResponse
+	6, // 7: routesight.v1.AgentAdmin.GetVersion:output_type -> routesight.v1.AgentAdminGetVersionResponse
+	6, // [6:8] is the sub-list for method output_type
+	4, // [4:6] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_routesight_v1_agentadmin_proto_init() }
@@ -361,7 +645,7 @@ func file_routesight_v1_agentadmin_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_routesight_v1_agentadmin_proto_rawDesc), len(file_routesight_v1_agentadmin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -24,7 +24,7 @@ LDFLAGS := -X github.com/jacobcase/routesight/go/internal/cp.VersionString=$(VER
 proto:
 	@rm -rf $(GENPROTO_DIR)
 	@mkdir -p $(GENPROTO_DIR)
-	$(BUF) generate $(PROTO_DIR)
+	$(BUF) generate --template $(PROTO_DIR)/buf.gen.yaml $(PROTO_DIR)
 	@echo "Regenerated $$(find $(GENPROTO_DIR) -name '*.go' | wc -l | tr -d ' ') Go file(s) under $(GENPROTO_DIR)/"
 
 proto-lint:

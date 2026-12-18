@@ -41,6 +41,7 @@ message MutationReceipt {
   uint64 mutation_seq = 1;
   string audit_request_hash = 2;
   uint64 generation = 3;
+  bool audit_pending = 4;
 }
 
 // EgressRuleDecision explains how an IP address was evaluated by the 4-layer egress policy.
@@ -58,6 +59,7 @@ message EgressRuleDecision {
 
 // KeyEntry carries one scoped, HKDF-derived directional pair-key tuple
 // (request + reply) for a specific protocol delivered to an agent inside its bundle.
+// Validity windows are delivered as signed relative durations (never wall-clock times).
 message KeyEntry {
   reserved 1000 to 1099;
   reserved 5000 to 5099;
@@ -70,6 +72,10 @@ message KeyEntry {
   bool primary = 6;
   string protocol = 7;      // "udp" | "tcp-app-ping"
   bytes reply_pair_key = 8; // HKDF reply-direction key
+  uint64 generation = 9;
+  int64 activates_in_ns = 10;
+  optional int64 expires_in_ns = 11;
+  bool revoked = 12;
 }
 
 // ListenerSpec is the typed listener instruction delivered to an agent.
@@ -86,6 +92,16 @@ message ListenerSpec {
   optional uint64 idle_timeout_ms = 7;
   optional uint32 replay_state_total = 8;
   optional uint32 replay_state_per_source = 9;
+  repeated string acl_source_cidrs = 10;
+  string tls_option = 11;
+  bytes tls_ca_pem = 12;
+  string tls_cert_path = 13;
+  string tls_key_path = 14;
+  string tls_server_name = 15;
+  optional uint32 max_conns_per_source = 16;
+  optional uint64 replay_state_idle_gc_ms = 17;
+  optional double tcp_post_accept_rate = 18;
+  optional uint32 tcp_post_accept_burst = 19;
 }
 
 // TriggerSpec is a compiled cross-probe trigger rule delivered to an agent.
@@ -101,6 +117,10 @@ message TriggerSpec {
   optional uint32 max_per_hour = 6;
   optional bool pin_dst_addr = 7;
   ProbeSpec target_probe_spec = 8;
+  optional uint32 count = 9;
+  optional uint64 interval_ms = 10;
+  string target_agent = 11;
+  string target_host = 12;
 }
 
 // ProbeSpec is one concrete scheduled (or trigger-target) probe instruction.
@@ -119,7 +139,7 @@ message ProbeSpec {
   ProbeType type = 9;
   uint64 interval_ms = 10;
   uint64 timeout_ms = 11;
-  optional uint32 count = 12;
+  optional uint32 count = 12 [deprecated = true];
   optional uint32 payload_bytes = 13;
   optional uint32 dscp = 14;
   optional bool dont_fragment = 15;
@@ -137,9 +157,26 @@ message ProbeSpec {
   optional bool log_icmp_anomaly_events = 27;
   map<string, string> labels = 28;
   repeated TriggerSpec triggers = 29;
+  string family = 30; // "ipv4" | "ipv6"
+  repeated string allow_egress = 31;
+  string tls_option = 32;
+  bytes tls_ca_pem = 33;
+  string tls_cert_path = 34;
+  string tls_key_path = 35;
+  string histograms = 36; // "full" | "mean"
+  repeated uint32 pmtud_sizes = 37;
+  optional uint64 sweep_interval_ms = 38;
+  optional uint64 intra_sweep_pace_ms = 39;
+  optional uint64 connection_max_lifetime_ms = 40;
+  optional uint64 tcp_user_timeout_ms = 41;
+  optional uint64 app_ping_interval_ms = 42;
+  string src_site = 43;
+  string dst_site = 44;
+  bool unscheduled = 45;
+  optional uint64 schedule_jitter_max_ms = 46;
 }
 
-// EgressPolicySnapshot carries the effective mesh egress rules to an agent for live DNS re-validation.
+// EgressPolicySnapshot carries the effective mesh egress rules and Layer-0 host-policy bounds to an agent.
 message EgressPolicySnapshot {
   reserved 1000 to 1099;
   reserved 5000 to 5099;
@@ -148,6 +185,8 @@ message EgressPolicySnapshot {
   repeated string deny = 2;
   repeated string allow = 3;
   map<string, StringList> address_sets = 4;
+  repeated string egress_relaxable = 5;
+  repeated string egress_ceiling = 6;
 }
 
 // StringList wraps repeated strings inside map values.
@@ -173,4 +212,16 @@ message AgentBundle {
   repeated KeyEntry keys = 11;
   uint32 max_trigger_chain_depth = 12;
   uint64 max_trigger_window_ms = 13;
+  uint64 reconcile_interval_ms = 14;
+  uint64 inbound_skew_grace_ms = 15;
+  uint64 inbound_drift_grace_ms = 16;
+  uint32 trigger_max_concurrent_fires = 17;
+  uint32 trigger_fire_budget = 18;
+  uint64 trigger_eval_deadline_ms = 19;
+  uint32 expected_pps_per_agent = 20;
+  repeated uint32 allowed_dscp = 21;
+  uint32 trigger_max_window_samples = 22;
+  uint32 icmperr_queue_depth = 23;
+  uint64 stale_quote_window_ms = 24;
+  uint64 stale_quote_future_tolerance_ms = 25;
 }

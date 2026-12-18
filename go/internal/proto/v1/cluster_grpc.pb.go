@@ -19,18 +19,20 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	ClusterService_Announce_FullMethodName = "/routesight.v1.ClusterService/Announce"
-	ClusterService_Forward_FullMethodName  = "/routesight.v1.ClusterService/Forward"
+	ClusterService_Announce_FullMethodName   = "/routesight.v1.ClusterService/Announce"
+	ClusterService_Forward_FullMethodName    = "/routesight.v1.ClusterService/Forward"
+	ClusterService_GetVersion_FullMethodName = "/routesight.v1.ClusterService/GetVersion"
 )
 
 // ClusterServiceClient is the client API for ClusterService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// ClusterService handles peer-to-peer control-plane membership announcement and forwarding.
+// ClusterService handles peer-to-peer control-plane membership announcement, version check, and forwarding.
 type ClusterServiceClient interface {
 	Announce(ctx context.Context, in *AnnounceRequest, opts ...grpc.CallOption) (*AnnounceResponse, error)
 	Forward(ctx context.Context, in *ForwardRequest, opts ...grpc.CallOption) (*ForwardResponse, error)
+	GetVersion(ctx context.Context, in *ClusterServiceGetVersionRequest, opts ...grpc.CallOption) (*ClusterServiceGetVersionResponse, error)
 }
 
 type clusterServiceClient struct {
@@ -61,14 +63,25 @@ func (c *clusterServiceClient) Forward(ctx context.Context, in *ForwardRequest, 
 	return out, nil
 }
 
+func (c *clusterServiceClient) GetVersion(ctx context.Context, in *ClusterServiceGetVersionRequest, opts ...grpc.CallOption) (*ClusterServiceGetVersionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClusterServiceGetVersionResponse)
+	err := c.cc.Invoke(ctx, ClusterService_GetVersion_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ClusterServiceServer is the server API for ClusterService service.
 // All implementations must embed UnimplementedClusterServiceServer
 // for forward compatibility.
 //
-// ClusterService handles peer-to-peer control-plane membership announcement and forwarding.
+// ClusterService handles peer-to-peer control-plane membership announcement, version check, and forwarding.
 type ClusterServiceServer interface {
 	Announce(context.Context, *AnnounceRequest) (*AnnounceResponse, error)
 	Forward(context.Context, *ForwardRequest) (*ForwardResponse, error)
+	GetVersion(context.Context, *ClusterServiceGetVersionRequest) (*ClusterServiceGetVersionResponse, error)
 	mustEmbedUnimplementedClusterServiceServer()
 }
 
@@ -84,6 +97,9 @@ func (UnimplementedClusterServiceServer) Announce(context.Context, *AnnounceRequ
 }
 func (UnimplementedClusterServiceServer) Forward(context.Context, *ForwardRequest) (*ForwardResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Forward not implemented")
+}
+func (UnimplementedClusterServiceServer) GetVersion(context.Context, *ClusterServiceGetVersionRequest) (*ClusterServiceGetVersionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetVersion not implemented")
 }
 func (UnimplementedClusterServiceServer) mustEmbedUnimplementedClusterServiceServer() {}
 func (UnimplementedClusterServiceServer) testEmbeddedByValue()                        {}
@@ -142,6 +158,24 @@ func _ClusterService_Forward_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ClusterService_GetVersion_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ClusterServiceGetVersionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterServiceServer).GetVersion(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterService_GetVersion_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterServiceServer).GetVersion(ctx, req.(*ClusterServiceGetVersionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ClusterService_ServiceDesc is the grpc.ServiceDesc for ClusterService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -156,6 +190,10 @@ var ClusterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Forward",
 			Handler:    _ClusterService_Forward_Handler,
+		},
+		{
+			MethodName: "GetVersion",
+			Handler:    _ClusterService_GetVersion_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -22,14 +22,18 @@ const (
 )
 
 type AnnounceRequest struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	NodeId         string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	ClusterAddress string                 `protobuf:"bytes,2,opt,name=cluster_address,json=clusterAddress,proto3" json:"cluster_address,omitempty"`
-	ApiAddress     string                 `protobuf:"bytes,3,opt,name=api_address,json=apiAddress,proto3" json:"api_address,omitempty"`
-	FeatureLevel   uint32                 `protobuf:"varint,4,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
-	ClusterEpoch   string                 `protobuf:"bytes,5,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	NodeId                    string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClusterAddress            string                 `protobuf:"bytes,2,opt,name=cluster_address,json=clusterAddress,proto3" json:"cluster_address,omitempty"`
+	ApiAddress                string                 `protobuf:"bytes,3,opt,name=api_address,json=apiAddress,proto3" json:"api_address,omitempty"`
+	FeatureLevel              uint32                 `protobuf:"varint,4,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
+	ClusterEpoch              string                 `protobuf:"bytes,5,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
+	ServerId                  string                 `protobuf:"bytes,6,opt,name=server_id,json=serverId,proto3" json:"server_id,omitempty"`
+	Identity                  string                 `protobuf:"bytes,7,opt,name=identity,proto3" json:"identity,omitempty"`
+	MasterKeyCheckFingerprint string                 `protobuf:"bytes,8,opt,name=master_key_check_fingerprint,json=masterKeyCheckFingerprint,proto3" json:"master_key_check_fingerprint,omitempty"`
+	CheckRejoinOnly           bool                   `protobuf:"varint,9,opt,name=check_rejoin_only,json=checkRejoinOnly,proto3" json:"check_rejoin_only,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *AnnounceRequest) Reset() {
@@ -97,14 +101,46 @@ func (x *AnnounceRequest) GetClusterEpoch() string {
 	return ""
 }
 
+func (x *AnnounceRequest) GetServerId() string {
+	if x != nil {
+		return x.ServerId
+	}
+	return ""
+}
+
+func (x *AnnounceRequest) GetIdentity() string {
+	if x != nil {
+		return x.Identity
+	}
+	return ""
+}
+
+func (x *AnnounceRequest) GetMasterKeyCheckFingerprint() string {
+	if x != nil {
+		return x.MasterKeyCheckFingerprint
+	}
+	return ""
+}
+
+func (x *AnnounceRequest) GetCheckRejoinOnly() bool {
+	if x != nil {
+		return x.CheckRejoinOnly
+	}
+	return false
+}
+
 type AnnounceResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	LeaderId      string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
-	LeaderAddress string                 `protobuf:"bytes,2,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"`
-	ClusterEpoch  string                 `protobuf:"bytes,3,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
-	FeatureLevel  uint32                 `protobuf:"varint,4,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	LeaderId       string                 `protobuf:"bytes,1,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
+	LeaderAddress  string                 `protobuf:"bytes,2,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"`
+	ClusterEpoch   string                 `protobuf:"bytes,3,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
+	FeatureLevel   uint32                 `protobuf:"varint,4,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
+	Role           string                 `protobuf:"bytes,5,opt,name=role,proto3" json:"role,omitempty"` // "nonvoter" | "voter" | "referral"
+	Promoted       bool                   `protobuf:"varint,6,opt,name=promoted,proto3" json:"promoted,omitempty"`
+	RejoinEligible bool                   `protobuf:"varint,7,opt,name=rejoin_eligible,json=rejoinEligible,proto3" json:"rejoin_eligible,omitempty"`
+	Message        string                 `protobuf:"bytes,8,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *AnnounceResponse) Reset() {
@@ -165,14 +201,50 @@ func (x *AnnounceResponse) GetFeatureLevel() uint32 {
 	return 0
 }
 
+func (x *AnnounceResponse) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *AnnounceResponse) GetPromoted() bool {
+	if x != nil {
+		return x.Promoted
+	}
+	return false
+}
+
+func (x *AnnounceResponse) GetRejoinEligible() bool {
+	if x != nil {
+		return x.RejoinEligible
+	}
+	return false
+}
+
+func (x *AnnounceResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 type ForwardRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FullMethod    string                 `protobuf:"bytes,1,opt,name=full_method,json=fullMethod,proto3" json:"full_method,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
-	Principal     string                 `protobuf:"bytes,3,opt,name=principal,proto3" json:"principal,omitempty"`
-	Role          string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	FullMethod      string                 `protobuf:"bytes,1,opt,name=full_method,json=fullMethod,proto3" json:"full_method,omitempty"`
+	Payload         []byte                 `protobuf:"bytes,2,opt,name=payload,proto3" json:"payload,omitempty"`
+	Principal       string                 `protobuf:"bytes,3,opt,name=principal,proto3" json:"principal,omitempty"`
+	Role            string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
+	PrincipalType   string                 `protobuf:"bytes,5,opt,name=principal_type,json=principalType,proto3" json:"principal_type,omitempty"`
+	LocalUid        *uint32                `protobuf:"varint,6,opt,name=local_uid,json=localUid,proto3,oneof" json:"local_uid,omitempty"`
+	LocalPid        *int32                 `protobuf:"varint,7,opt,name=local_pid,json=localPid,proto3,oneof" json:"local_pid,omitempty"`
+	CertSan         string                 `protobuf:"bytes,8,opt,name=cert_san,json=certSan,proto3" json:"cert_san,omitempty"`
+	CertFingerprint string                 `protobuf:"bytes,9,opt,name=cert_fingerprint,json=certFingerprint,proto3" json:"cert_fingerprint,omitempty"`
+	SourceIp        string                 `protobuf:"bytes,10,opt,name=source_ip,json=sourceIp,proto3" json:"source_ip,omitempty"`
+	LocalFilePath   string                 `protobuf:"bytes,11,opt,name=local_file_path,json=localFilePath,proto3" json:"local_file_path,omitempty"`
+	LocalFileSha256 string                 `protobuf:"bytes,12,opt,name=local_file_sha256,json=localFileSha256,proto3" json:"local_file_sha256,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ForwardRequest) Reset() {
@@ -233,6 +305,62 @@ func (x *ForwardRequest) GetRole() string {
 	return ""
 }
 
+func (x *ForwardRequest) GetPrincipalType() string {
+	if x != nil {
+		return x.PrincipalType
+	}
+	return ""
+}
+
+func (x *ForwardRequest) GetLocalUid() uint32 {
+	if x != nil && x.LocalUid != nil {
+		return *x.LocalUid
+	}
+	return 0
+}
+
+func (x *ForwardRequest) GetLocalPid() int32 {
+	if x != nil && x.LocalPid != nil {
+		return *x.LocalPid
+	}
+	return 0
+}
+
+func (x *ForwardRequest) GetCertSan() string {
+	if x != nil {
+		return x.CertSan
+	}
+	return ""
+}
+
+func (x *ForwardRequest) GetCertFingerprint() string {
+	if x != nil {
+		return x.CertFingerprint
+	}
+	return ""
+}
+
+func (x *ForwardRequest) GetSourceIp() string {
+	if x != nil {
+		return x.SourceIp
+	}
+	return ""
+}
+
+func (x *ForwardRequest) GetLocalFilePath() string {
+	if x != nil {
+		return x.LocalFilePath
+	}
+	return ""
+}
+
+func (x *ForwardRequest) GetLocalFileSha256() string {
+	if x != nil {
+		return x.LocalFileSha256
+	}
+	return ""
+}
+
 type ForwardResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
@@ -277,34 +405,140 @@ func (x *ForwardResponse) GetPayload() []byte {
 	return nil
 }
 
+type ClusterServiceGetVersionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClusterServiceGetVersionRequest) Reset() {
+	*x = ClusterServiceGetVersionRequest{}
+	mi := &file_routesight_v1_cluster_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClusterServiceGetVersionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClusterServiceGetVersionRequest) ProtoMessage() {}
+
+func (x *ClusterServiceGetVersionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_cluster_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClusterServiceGetVersionRequest.ProtoReflect.Descriptor instead.
+func (*ClusterServiceGetVersionRequest) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_cluster_proto_rawDescGZIP(), []int{4}
+}
+
+type ClusterServiceGetVersionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       *BuildVersion          `protobuf:"bytes,1,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClusterServiceGetVersionResponse) Reset() {
+	*x = ClusterServiceGetVersionResponse{}
+	mi := &file_routesight_v1_cluster_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClusterServiceGetVersionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClusterServiceGetVersionResponse) ProtoMessage() {}
+
+func (x *ClusterServiceGetVersionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_cluster_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClusterServiceGetVersionResponse.ProtoReflect.Descriptor instead.
+func (*ClusterServiceGetVersionResponse) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_cluster_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ClusterServiceGetVersionResponse) GetVersion() *BuildVersion {
+	if x != nil {
+		return x.Version
+	}
+	return nil
+}
+
 var File_routesight_v1_cluster_proto protoreflect.FileDescriptor
 
 const file_routesight_v1_cluster_proto_rawDesc = "" +
 	"\n" +
-	"\x1broutesight/v1/cluster.proto\x12\rroutesight.v1\"\xbe\x01\n" +
+	"\x1broutesight/v1/cluster.proto\x12\rroutesight.v1\x1a\x1aroutesight/v1/shared.proto\"\xe4\x02\n" +
 	"\x0fAnnounceRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12'\n" +
 	"\x0fcluster_address\x18\x02 \x01(\tR\x0eclusterAddress\x12\x1f\n" +
 	"\vapi_address\x18\x03 \x01(\tR\n" +
 	"apiAddress\x12#\n" +
 	"\rfeature_level\x18\x04 \x01(\rR\ffeatureLevel\x12#\n" +
-	"\rcluster_epoch\x18\x05 \x01(\tR\fclusterEpoch\"\xa0\x01\n" +
+	"\rcluster_epoch\x18\x05 \x01(\tR\fclusterEpoch\x12\x1b\n" +
+	"\tserver_id\x18\x06 \x01(\tR\bserverId\x12\x1a\n" +
+	"\bidentity\x18\a \x01(\tR\bidentity\x12?\n" +
+	"\x1cmaster_key_check_fingerprint\x18\b \x01(\tR\x19masterKeyCheckFingerprint\x12*\n" +
+	"\x11check_rejoin_only\x18\t \x01(\bR\x0fcheckRejoinOnly\"\x93\x02\n" +
 	"\x10AnnounceResponse\x12\x1b\n" +
 	"\tleader_id\x18\x01 \x01(\tR\bleaderId\x12%\n" +
 	"\x0eleader_address\x18\x02 \x01(\tR\rleaderAddress\x12#\n" +
 	"\rcluster_epoch\x18\x03 \x01(\tR\fclusterEpoch\x12#\n" +
-	"\rfeature_level\x18\x04 \x01(\rR\ffeatureLevel\"}\n" +
+	"\rfeature_level\x18\x04 \x01(\rR\ffeatureLevel\x12\x12\n" +
+	"\x04role\x18\x05 \x01(\tR\x04role\x12\x1a\n" +
+	"\bpromoted\x18\x06 \x01(\bR\bpromoted\x12'\n" +
+	"\x0frejoin_eligible\x18\a \x01(\bR\x0erejoinEligible\x12\x18\n" +
+	"\amessage\x18\b \x01(\tR\amessage\"\xbb\x03\n" +
 	"\x0eForwardRequest\x12\x1f\n" +
 	"\vfull_method\x18\x01 \x01(\tR\n" +
 	"fullMethod\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\fR\apayload\x12\x1c\n" +
 	"\tprincipal\x18\x03 \x01(\tR\tprincipal\x12\x12\n" +
-	"\x04role\x18\x04 \x01(\tR\x04role\"+\n" +
+	"\x04role\x18\x04 \x01(\tR\x04role\x12%\n" +
+	"\x0eprincipal_type\x18\x05 \x01(\tR\rprincipalType\x12 \n" +
+	"\tlocal_uid\x18\x06 \x01(\rH\x00R\blocalUid\x88\x01\x01\x12 \n" +
+	"\tlocal_pid\x18\a \x01(\x05H\x01R\blocalPid\x88\x01\x01\x12\x19\n" +
+	"\bcert_san\x18\b \x01(\tR\acertSan\x12)\n" +
+	"\x10cert_fingerprint\x18\t \x01(\tR\x0fcertFingerprint\x12\x1b\n" +
+	"\tsource_ip\x18\n" +
+	" \x01(\tR\bsourceIp\x12&\n" +
+	"\x0flocal_file_path\x18\v \x01(\tR\rlocalFilePath\x12*\n" +
+	"\x11local_file_sha256\x18\f \x01(\tR\x0flocalFileSha256B\f\n" +
+	"\n" +
+	"_local_uidB\f\n" +
+	"\n" +
+	"_local_pid\"+\n" +
 	"\x0fForwardResponse\x12\x18\n" +
-	"\apayload\x18\x01 \x01(\fR\apayload2\xa7\x01\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\"!\n" +
+	"\x1fClusterServiceGetVersionRequest\"Y\n" +
+	" ClusterServiceGetVersionResponse\x125\n" +
+	"\aversion\x18\x01 \x01(\v2\x1b.routesight.v1.BuildVersionR\aversion2\x96\x02\n" +
 	"\x0eClusterService\x12K\n" +
 	"\bAnnounce\x12\x1e.routesight.v1.AnnounceRequest\x1a\x1f.routesight.v1.AnnounceResponse\x12H\n" +
-	"\aForward\x12\x1d.routesight.v1.ForwardRequest\x1a\x1e.routesight.v1.ForwardResponseB9Z7github.com/jacobcase/routesight/go/internal/proto/v1;v1b\x06proto3"
+	"\aForward\x12\x1d.routesight.v1.ForwardRequest\x1a\x1e.routesight.v1.ForwardResponse\x12m\n" +
+	"\n" +
+	"GetVersion\x12..routesight.v1.ClusterServiceGetVersionRequest\x1a/.routesight.v1.ClusterServiceGetVersionResponseB9Z7github.com/jacobcase/routesight/go/internal/proto/v1;v1b\x06proto3"
 
 var (
 	file_routesight_v1_cluster_proto_rawDescOnce sync.Once
@@ -318,23 +552,29 @@ func file_routesight_v1_cluster_proto_rawDescGZIP() []byte {
 	return file_routesight_v1_cluster_proto_rawDescData
 }
 
-var file_routesight_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_routesight_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_routesight_v1_cluster_proto_goTypes = []any{
-	(*AnnounceRequest)(nil),  // 0: routesight.v1.AnnounceRequest
-	(*AnnounceResponse)(nil), // 1: routesight.v1.AnnounceResponse
-	(*ForwardRequest)(nil),   // 2: routesight.v1.ForwardRequest
-	(*ForwardResponse)(nil),  // 3: routesight.v1.ForwardResponse
+	(*AnnounceRequest)(nil),                  // 0: routesight.v1.AnnounceRequest
+	(*AnnounceResponse)(nil),                 // 1: routesight.v1.AnnounceResponse
+	(*ForwardRequest)(nil),                   // 2: routesight.v1.ForwardRequest
+	(*ForwardResponse)(nil),                  // 3: routesight.v1.ForwardResponse
+	(*ClusterServiceGetVersionRequest)(nil),  // 4: routesight.v1.ClusterServiceGetVersionRequest
+	(*ClusterServiceGetVersionResponse)(nil), // 5: routesight.v1.ClusterServiceGetVersionResponse
+	(*BuildVersion)(nil),                     // 6: routesight.v1.BuildVersion
 }
 var file_routesight_v1_cluster_proto_depIdxs = []int32{
-	0, // 0: routesight.v1.ClusterService.Announce:input_type -> routesight.v1.AnnounceRequest
-	2, // 1: routesight.v1.ClusterService.Forward:input_type -> routesight.v1.ForwardRequest
-	1, // 2: routesight.v1.ClusterService.Announce:output_type -> routesight.v1.AnnounceResponse
-	3, // 3: routesight.v1.ClusterService.Forward:output_type -> routesight.v1.ForwardResponse
-	2, // [2:4] is the sub-list for method output_type
-	0, // [0:2] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	6, // 0: routesight.v1.ClusterServiceGetVersionResponse.version:type_name -> routesight.v1.BuildVersion
+	0, // 1: routesight.v1.ClusterService.Announce:input_type -> routesight.v1.AnnounceRequest
+	2, // 2: routesight.v1.ClusterService.Forward:input_type -> routesight.v1.ForwardRequest
+	4, // 3: routesight.v1.ClusterService.GetVersion:input_type -> routesight.v1.ClusterServiceGetVersionRequest
+	1, // 4: routesight.v1.ClusterService.Announce:output_type -> routesight.v1.AnnounceResponse
+	3, // 5: routesight.v1.ClusterService.Forward:output_type -> routesight.v1.ForwardResponse
+	5, // 6: routesight.v1.ClusterService.GetVersion:output_type -> routesight.v1.ClusterServiceGetVersionResponse
+	4, // [4:7] is the sub-list for method output_type
+	1, // [1:4] is the sub-list for method input_type
+	1, // [1:1] is the sub-list for extension type_name
+	1, // [1:1] is the sub-list for extension extendee
+	0, // [0:1] is the sub-list for field type_name
 }
 
 func init() { file_routesight_v1_cluster_proto_init() }
@@ -342,13 +582,15 @@ func file_routesight_v1_cluster_proto_init() {
 	if File_routesight_v1_cluster_proto != nil {
 		return
 	}
+	file_routesight_v1_shared_proto_init()
+	file_routesight_v1_cluster_proto_msgTypes[2].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_routesight_v1_cluster_proto_rawDesc), len(file_routesight_v1_cluster_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
