@@ -830,10 +830,8 @@ func (r *Runtime) ReconcileBundle(ctx context.Context, b *v1.AgentBundle) error 
 			r.totalTrigs.Add(1)
 			r.triggerFiresTotal.WithLabelValues(tr.GetName()).Inc()
 			r.probeWG.Add(1)
-			go func() {
-				defer r.probeWG.Done()
-				r.runTriggeredProbe(tctx, tr, pinned, depth)
-			}()
+			defer r.probeWG.Done()
+			r.runTriggeredProbe(tctx, tr, pinned, depth)
 		},
 		triggers.DispatcherOptions{
 			MaxConcurrentFires: int(b.GetTriggerMaxConcurrentFires()),
