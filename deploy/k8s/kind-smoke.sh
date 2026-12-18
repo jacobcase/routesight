@@ -113,7 +113,12 @@ kubectl --context "$KCTX" -n routesight create secret generic routesight-agent-c
 
 echo "==> 4. Applying deploy/k8s Kustomize manifests & bootstrapping single-node CP"
 kubectl --context "$KCTX" apply -k "$ROOT/deploy/k8s"
-kubectl --context "$KCTX" -n routesight wait --for=jsonpath='{.status.containerStatuses[0].started}'=true pod/routesight-cp-0 --timeout=120s
+if ! kubectl --context "$KCTX" -n routesight wait --for=jsonpath='{.status.containerStatuses[0].started}'=true pod/routesight-cp-0 --timeout=120s; then
+  kubectl --context "$KCTX" -n routesight get pods -o wide || true
+  kubectl --context "$KCTX" -n routesight describe pod/routesight-cp-0 || true
+  kubectl --context "$KCTX" -n routesight logs pod/routesight-cp-0 --all-containers --tail=80 || true
+  exit 1
+fi
 kubectl --context "$KCTX" -n routesight exec routesight-cp-0 -- \
   /usr/local/bin/routesight --endpoint unix:///run/routesight-cp/admin.sock cp cluster bootstrap --reason "k8s-smoke"
 kubectl --context "$KCTX" -n routesight rollout status statefulset/routesight-cp --timeout=120s

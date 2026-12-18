@@ -47,14 +47,14 @@ spec:
               cp_endpoints:
                 - "${CP_ENDPOINT}"
               server_name: "${CP_SERVER_NAME}"
-              state_dir: /var/lib/routesight-agent
+              state_dir: /var/lib/routesight-agent/state
               runtime_dir: /run/routesight-agent
               admin_socket: /run/routesight-agent/admin.sock
               cert_path: ${CERT}
               key_path: ${KEY}
               trust_bundle_path: ${CA}
               event_log:
-                path: /var/lib/routesight-agent/events.jsonl
+                path: /var/lib/routesight-agent/state/events.jsonl
               EOF
               if [ -n "${METRICS_PUSH_ENDPOINT:-}" ]; then
                 cat >> /run/routesight-agent/agent.yaml <<EOF
