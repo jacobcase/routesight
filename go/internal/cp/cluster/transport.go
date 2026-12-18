@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -12,6 +14,14 @@ import (
 )
 
 const clusterTLSHandshakeTimeout = 10 * time.Second
+
+// stringAddr preserves DNS-named cluster advertise addresses (e.g.
+// cp-1.routesight-cp.svc:9444) in Raft membership so peers dynamically
+// re-resolve addresses on every Dial across pod/host restarts.
+type stringAddr string
+
+func (stringAddr) Network() string  { return "tcp" }
+func (a stringAddr) String() string { return string(a) }
 
 // MTLSStreamLayer implements raft.StreamLayer using a TLS 1.3 Cluster config
 // constructed by internal/tlsutil.Cluster (SessionTicketsDisabled + VerifyConnection).
@@ -32,12 +42,17 @@ func NewMTLSStreamLayer(bindAddr, advertiseAddr string, tlsCfg *tls.Config) (*MT
 	}
 	adv := ln.Addr()
 	if advertiseAddr != "" {
-		tcpAdv, err := net.ResolveTCPAddr("tcp", advertiseAddr)
-		if err != nil {
+		host, portStr, err := net.SplitHostPort(advertiseAddr)
+		if err != nil || host == "" {
 			_ = ln.Close()
-			return nil, err
+			return nil, fmt.Errorf("invalid cluster advertise address %q: %w", advertiseAddr, err)
 		}
-		adv = tcpAdv
+		port, perr := strconv.Atoi(portStr)
+		if perr != nil || port <= 0 || port > 65535 {
+			_ = ln.Close()
+			return nil, fmt.Errorf("invalid cluster advertise port in %q", advertiseAddr)
+		}
+		adv = stringAddr(advertiseAddr)
 	}
 	return &MTLSStreamLayer{
 		advertise: adv,

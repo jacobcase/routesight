@@ -1397,6 +1397,7 @@ func (s *Server) backgroundLoop(runCtx context.Context) {
 				s.health.SetServing(false)
 				if err := s.cluster.TransferLeadership(""); err == nil {
 					s.cpLeadershipTransfersTotal.WithLabelValues("server_cert_expired").Inc()
+					s.recordLeadershipTransferred("server_cert_expired")
 				}
 			}
 		case <-hwmRetryTick.C:
@@ -2067,6 +2068,7 @@ func (s *Server) Stop() error {
 		if len(sv.Members) > 1 {
 			if err := s.cluster.TransferLeadership(""); err == nil {
 				s.cpLeadershipTransfersTotal.WithLabelValues("shutdown").Inc()
+				s.recordLeadershipTransferred("shutdown")
 			}
 		}
 	}
@@ -2111,6 +2113,28 @@ func (s *Server) Stop() error {
 	}
 	_ = writeLifecycleMarker(s.cfg.StateDir, "clean")
 	return closeErr
+}
+
+func (s *Server) recordLeadershipTransferred(reason string) {
+	if s.auditLog == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = s.auditLog.LogMutation(ctx, audit.Record{
+		RPC:       "/routesight.v1.HostAdmin/TransferLeadership",
+		Action:    "cp:cluster:leadership_transferred",
+		Principal: "cp_daemon",
+		Role:      string(auth.RoleHostAdmin),
+		AuthType:  "internal",
+		Allowed:   true,
+		Outcome:   "OK",
+		Attrs: map[string]any{
+			"node_id": s.cfg.NodeID,
+			"reason":  reason,
+		},
+		Msg: "cp:cluster:leadership_transferred",
+	})
 }
 
 func (s *Server) broadcastStateChange() {

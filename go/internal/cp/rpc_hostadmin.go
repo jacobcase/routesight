@@ -76,6 +76,11 @@ func (s *Server) ApplyHostPolicy(ctx context.Context, req *v1.ApplyHostPolicyReq
 			map[string]string{"leader_id": lid, "leader_address": laddr})
 	}
 
+	// Serialize with onBecomeLeader() so Barrier() + handleOfflineRecoveryRecord()
+	// cannot race and re-arm host_policy_required after ApplyHostPolicy clears it.
+	s.leaderOpMu.Lock()
+	defer s.leaderOpMu.Unlock()
+
 	meta, _ := s.store.Meta()
 	diffSummary := map[string]any{
 		"serial":     newHP.Serial,
@@ -163,6 +168,11 @@ func (s *Server) RevokeCert(ctx context.Context, req *v1.RevokeCertRequest) (*v1
 			fmt.Sprintf("this node is not leader (leader=%s addr=%s)", lid, laddr),
 			map[string]string{"leader_id": lid, "leader_address": laddr})
 	}
+
+	// Serialize with onBecomeLeader() so Barrier() + handleOfflineRecoveryRecord()
+	// cannot race and re-arm host_policy_required after ApplyHostPolicy clears it.
+	s.leaderOpMu.Lock()
+	defer s.leaderOpMu.Unlock()
 
 	meta, _ := s.store.Meta()
 	diffSummary := map[string]any{
@@ -285,6 +295,10 @@ func (s *Server) ResetHWM(ctx context.Context, req *v1.ResetHWMRequest) (*v1.Res
 }
 
 func (s *Server) CompleteRecovery(ctx context.Context, req *v1.CompleteRecoveryRequest) (*v1.CompleteRecoveryResponse, error) {
+	// Wait for onBecomeLeader() Barrier() + handleOfflineRecoveryRecord() before checking preconditions.
+	s.leaderOpMu.Lock()
+	defer s.leaderOpMu.Unlock()
+
 	if s.health.HasSafeModeReason("hwm_violation") {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "SAFE_MODE",
 			"cannot complete recovery while hwm_violation is active", s.health.SafeModeReasons())
@@ -368,6 +382,10 @@ func (s *Server) InspectAudit(_ context.Context, req *v1.InspectAuditRequest) (*
 }
 
 func (s *Server) BootstrapCluster(ctx context.Context, req *v1.BootstrapClusterRequest) (*v1.BootstrapClusterResponse, error) {
+	if meta, err := s.store.Meta(); err == nil && (meta.ClusterEpoch != "" || meta.AppliedIndex > 0 || meta.TotalGeneration() > 0) {
+		return nil, auth.NewStatusError(codes.FailedPrecondition, "ALREADY_BOOTSTRAPPED",
+			"node store is already initialized; refusing to bootstrap non-empty cluster", nil)
+	}
 	epoch, err := s.cluster.Bootstrap(ctx)
 	if err != nil {
 		return nil, auth.NewStatusError(codes.FailedPrecondition, "BOOTSTRAP_FAILED", err.Error(), nil)
@@ -477,6 +495,8 @@ func (s *Server) GetClusterStatus(_ context.Context, _ *v1.GetClusterStatusReque
 	if !s.cluster.IsLeader() {
 		if lc := s.cluster.LastContact(); !lc.IsZero() {
 			lastContactMs = time.Since(lc).Milliseconds()
+		} else {
+			lastContactMs = -1
 		}
 	}
 	hpRefused, _ := s.hpFileRefused.Load().(string)
