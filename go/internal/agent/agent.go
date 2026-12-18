@@ -63,11 +63,12 @@ type FetchClient interface {
 
 // Options configures an Agent runtime.
 type Options struct {
-	Config        *config.AgentConfig
-	FetchClient   FetchClient // optional override for tests
-	Logger        *slog.Logger
-	SkipAdminSock bool
-	SkipWatchdog  bool
+	Config             *config.AgentConfig
+	FetchClient        FetchClient // optional override for tests
+	Logger             *slog.Logger
+	SkipAdminSock      bool
+	SkipWatchdog       bool
+	SkipPrivilegeCheck bool // test-only override for unprivileged go test runners; never exposed via CLI/config
 }
 
 type runningListener struct {
@@ -277,9 +278,11 @@ func New(opts Options) (*Runtime, error) {
 		pushOnFatal()
 		return nil, err
 	}
-	if err := platform.CheckLinuxAgentPrivilegeDrop(); err != nil {
-		pushOnFatal()
-		return nil, fmt.Errorf("linux privilege drop check failed: %w", err)
+	if !opts.SkipPrivilegeCheck {
+		if err := platform.CheckLinuxAgentPrivilegeDrop(); err != nil {
+			pushOnFatal()
+			return nil, fmt.Errorf("linux privilege drop check failed: %w", err)
+		}
 	}
 	platform.MacOSRootAdvisory(logger)
 	if ifaces, err := platform.CheckAcceptRedirects(); err == nil && len(ifaces) > 0 {

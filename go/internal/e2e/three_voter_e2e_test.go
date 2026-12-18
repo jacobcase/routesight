@@ -473,7 +473,8 @@ agents:
 			TrustBundlePath: apiCA.pemPath,
 			ServerName:      "cp.routesight.example",
 		},
-		SkipWatchdog: true,
+		SkipWatchdog:       true,
+		SkipPrivilegeCheck: true,
 	})
 	if err != nil {
 		t.Fatalf("agent.New(edge-1): %v", err)

@@ -317,8 +317,9 @@ test_sets:
 			RuntimeDir:    runDir,
 			AdminSocket:   "disabled",
 		},
-		FetchClient:  directCPFetch{srv: cpSrv, agentID: "edge-2"},
-		SkipWatchdog: true,
+		FetchClient:        directCPFetch{srv: cpSrv, agentID: "edge-2"},
+		SkipWatchdog:       true,
+		SkipPrivilegeCheck: true,
 	})
 	if err != nil {
 		t.Fatalf("ag2.New: %v", err)
@@ -348,8 +349,9 @@ test_sets:
 				AllowInsecure:   &bTrue,
 			},
 		},
-		FetchClient:  directCPFetch{srv: cpSrv, agentID: "edge-1"},
-		SkipWatchdog: true,
+		FetchClient:        directCPFetch{srv: cpSrv, agentID: "edge-1"},
+		SkipWatchdog:       true,
+		SkipPrivilegeCheck: true,
 	})
 	if err != nil {
 		t.Fatalf("ag1.New: %v", err)
