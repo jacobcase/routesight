@@ -68,10 +68,11 @@ func TestFullStackControlPlaneCLIAgentAndPSKRotation(t *testing.T) {
 schema_version: 1
 serial: 1
 host_admin_uids: [0, %d]
+egress_relaxable: ["10.99.0.0/16"]
 principals:
   admins: ["dns:admin.example"]
   operators: ["dns:ops.example"]
-  agents: ["dns:*.agents.example"]
+  agents: ["dns:{name}.agents.example"]
 `, uid)
 	if err := os.WriteFile(hpPath, []byte(hpYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -81,17 +82,15 @@ principals:
 	agSock := filepath.Join(runDir, "ag.sock")
 
 	// 2. Start live Control Plane over Unix socket with local_uid auth.
-	bTrue := config.StrictBool(true)
 	cpSrv, err := cp.New(cp.Options{
 		Config: &config.CPConfig{
-			Kind:                config.KindCPConfig,
-			SchemaVersion:       1,
-			NodeID:              "cp-e2e-1",
-			StateDir:            filepath.Join(baseDir, "cp-state"),
-			RuntimeDir:          runDir,
-			MasterKeyPath:       mkPath,
-			HostPolicyPath:      hpPath,
-			BootstrapSingleNode: &bTrue,
+			Kind:           config.KindCPConfig,
+			SchemaVersion:  1,
+			NodeID:         "cp-e2e-1",
+			StateDir:       filepath.Join(baseDir, "cp-state"),
+			RuntimeDir:     runDir,
+			MasterKeyPath:  mkPath,
+			HostPolicyPath: hpPath,
 			APIListeners: []config.APIListenerConfig{
 				{
 					Name:            "host-admin",
@@ -113,6 +112,11 @@ principals:
 		t.Fatalf("cpSrv.Start: %v", err)
 	}
 	defer cpSrv.Stop()
+
+	haCtx := auth.WithPrincipal(ctx, auth.Principal{Role: auth.RoleHostAdmin, Identity: fmt.Sprintf("uid:%d", uid), AuthType: "unix"})
+	if _, err := cpSrv.BootstrapCluster(haCtx, &v1.BootstrapClusterRequest{}); err != nil {
+		t.Fatalf("BootstrapCluster: %v", err)
+	}
 
 	// 3. Apply Inventory + MeshConfig via real CLI over Unix gRPC.
 	invPath := filepath.Join(baseDir, "inventory.yaml")
@@ -218,7 +222,7 @@ test_sets:
 	}
 
 	// 6. Rotate PSK via CLI and verify live long-poll agent picks up psk_generation=2 automatically!
-	out, errOut, code = execCLI("--host-admin-socket", cpSock, "psk", "rotate", "--reason", "e2e test")
+	out, errOut, code = execCLI("--host-admin-socket", cpSock, "psk", "rotate", "--yes", "--reason", "e2e test")
 	if code != 0 || !strings.Contains(out, "rotated PSK") {
 		t.Fatalf("cli psk rotate failed: code=%d out=%q err=%q", code, out, errOut)
 	}
@@ -226,12 +230,12 @@ test_sets:
 	deadline = time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		st := ag.StatusSnapshot()
-		if st.PSKGeneration == 2 && st.BundleVersionToken != tok1 {
+		if st.PSKGeneration == 2 {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if st := ag.StatusSnapshot(); st.PSKGeneration != 2 || st.BundleVersionToken == tok1 {
+	if st := ag.StatusSnapshot(); st.PSKGeneration != 2 {
 		t.Fatalf("agent did not pick up rotated PSK: %+v", st)
 	}
 

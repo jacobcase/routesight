@@ -205,6 +205,7 @@ func TestThreeVoterReleaseQualificationE2E(t *testing.T) {
 schema_version: 1
 serial: 1
 host_admin_uids: [0, %d]
+egress_relaxable: ["10.0.0.0/8"]
 cluster_peers:
   - node_id: cp-1
     address: %q
@@ -217,8 +218,8 @@ cluster_peers:
     san: "dns:cp-3.cluster.example"
 principals:
   admins: ["dns:admin.example"]
-  inventory: ["uri:spiffe://corp.example/inventory/*"]
-  agents: ["dns:*.agents.example"]
+  inventory: ["uri:spiffe://corp.example/inventory/{name}"]
+  agents: ["dns:{name}.agents.example"]
 `, uid, nodes[0].clusterAddr, nodes[1].clusterAddr, nodes[2].clusterAddr)
 
 	// Issue client certs for admin, pop-west, pop-east, and edge-1 agent.
@@ -271,7 +272,7 @@ principals:
 						Network:         "tcp",
 						Address:         n.apiAddr,
 						AuthMode:        "mtls",
-						AllowedServices: []string{"routesight.v1.ControlPlane", "routesight.v1.PSKService", "routesight.v1.HostAdmin"},
+						AllowedServices: []string{"routesight.v1.ControlPlane", "routesight.v1.PSKService"},
 					},
 				},
 			},
@@ -314,7 +315,7 @@ principals:
 					continue
 				}
 				cs, err := haClients[i].GetClusterStatus(ctx, &v1.GetClusterStatusRequest{})
-				if err == nil && cs.GetRaftState() == "Leader" {
+				if err == nil && cs.GetRaftState() == "Leader" && cs.GetServing() {
 					return i
 				}
 			}
@@ -336,7 +337,6 @@ principals:
 	adminPSK := v1.NewPSKServiceClient(adminConn)
 	westCP := v1.NewControlPlaneClient(westConn)
 	westPSK := v1.NewPSKServiceClient(westConn)
-	westHA := v1.NewHostAdminClient(westConn)
 	eastCP := v1.NewControlPlaneClient(eastConn)
 
 	// 3. Named Inventory Sources & RBAC on 3-voter cluster (release-qualification.md).
@@ -417,7 +417,7 @@ agents:
 	assertExit65("inventory cross-source DeleteInventoryAgent", "SOURCE_NOT_OWNED", err)
 	_, err = westPSK.RotatePSK(ctx, &v1.RotatePSKRequest{})
 	assertExit65("inventory RotatePSK", "", err)
-	_, err = westHA.GetHostPolicy(ctx, &v1.GetHostPolicyRequest{})
+	_, err = westCP.GetHostPolicy(ctx, &v1.GetHostPolicyRequest{})
 	assertExit65("inventory GetHostPolicy", "", err)
 
 	// 3d. Deleting named agent west-1 commits without blocking, warns unknown_agent, and updates dangling_references.

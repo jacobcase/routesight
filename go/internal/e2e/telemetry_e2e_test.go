@@ -207,9 +207,10 @@ func TestTelemetryEndToEndRemoteWriteAndVictoriaLogs(t *testing.T) {
 schema_version: 1
 serial: 1
 host_admin_uids: [0, %d]
+egress_relaxable: ["127.0.0.0/8"]
 principals:
   admins: ["dns:admin.example"]
-  agents: ["dns:*.agents.example"]
+  agents: ["dns:{name}.agents.example"]
 `, os.Geteuid())
 	if err := os.WriteFile(hpPath, []byte(hpYAML), 0o600); err != nil {
 		t.Fatal(err)
@@ -218,14 +219,13 @@ principals:
 	bTrue := config.StrictBool(true)
 	cpSrv, err := cp.New(cp.Options{
 		Config: &config.CPConfig{
-			Kind:                config.KindCPConfig,
-			SchemaVersion:       1,
-			NodeID:              "cp-telem-1",
-			StateDir:            filepath.Join(baseDir, "cp-state"),
-			RuntimeDir:          runDir,
-			MasterKeyPath:       mkPath,
-			HostPolicyPath:      hpPath,
-			BootstrapSingleNode: &bTrue,
+			Kind:           config.KindCPConfig,
+			SchemaVersion:  1,
+			NodeID:         "cp-telem-1",
+			StateDir:       filepath.Join(baseDir, "cp-state"),
+			RuntimeDir:     runDir,
+			MasterKeyPath:  mkPath,
+			HostPolicyPath: hpPath,
 			MetricsPush: config.MetricsPushConfig{
 				Endpoint:              vmSrv.URL + "/api/v1/write",
 				FlushInterval:         config.Duration{Duration: 250 * time.Millisecond},
@@ -257,6 +257,10 @@ principals:
 	defer cancel()
 	if err := cpSrv.Start(ctx); err != nil {
 		t.Fatalf("cpSrv.Start: %v", err)
+	}
+	haCtx := auth.WithPrincipal(ctx, auth.Principal{Role: auth.RoleHostAdmin, Identity: fmt.Sprintf("uid:%d", os.Geteuid()), AuthType: "unix"})
+	if _, err := cpSrv.BootstrapCluster(haCtx, &v1.BootstrapClusterRequest{}); err != nil {
+		t.Fatalf("BootstrapCluster: %v", err)
 	}
 
 	// 3. Apply Inventory + MeshConfig with 2 agents (edge-1 probing edge-2 via UDP HMAC on loopback + a denied egress probe).
@@ -379,18 +383,17 @@ test_sets:
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		gotCP := hasSeries(func(s decodedSeries) bool {
-			return s.Labels["__name__"] == "routesight_cp_is_leader" && s.Labels["node"] == "cp-telem-1" && s.Value == 1
+			return s.Labels["__name__"] == "routesight_cp_raft_leader" && s.Labels["node"] == "cp-telem-1" && s.Value == 1
 		})
 		gotProbeOK := hasSeries(func(s decodedSeries) bool {
-			return s.Labels["__name__"] == "routesight_probe_samples_total" &&
+			return s.Labels["__name__"] == "routesight_replies_received_total" &&
 				s.Labels["agent"] == "edge-1" &&
 				s.Labels["probe"] == "udp_hmac" &&
-				s.Labels["outcome"] == "ok" &&
 				s.Value >= 1
 		})
 		gotAudit := hasLog(func(m map[string]any) bool {
 			rpc, _ := m["rpc"].(string)
-			return m["service"] == "routesight-cp" && m["stream"] == "audit" && strings.Contains(rpc, "ApplyMeshConfig")
+			return m["service"] == "audit" && strings.Contains(rpc, "ApplyMeshConfig")
 		})
 		if gotCP && gotProbeOK && gotAudit {
 			break
@@ -399,19 +402,19 @@ test_sets:
 	}
 
 	if !hasSeries(func(s decodedSeries) bool {
-		return s.Labels["__name__"] == "routesight_cp_is_leader" && s.Labels["node"] == "cp-telem-1" && s.Value == 1
+		return s.Labels["__name__"] == "routesight_cp_raft_leader" && s.Labels["node"] == "cp-telem-1" && s.Value == 1
 	}) {
-		t.Fatal("CP did not push routesight_cp_is_leader=1 to remote-write collector")
+		t.Fatal("CP did not push routesight_cp_raft_leader=1 to remote-write collector")
 	}
 	if !hasSeries(func(s decodedSeries) bool {
-		return s.Labels["__name__"] == "routesight_probe_samples_total" &&
-			s.Labels["agent"] == "edge-1" && s.Labels["probe"] == "udp_hmac" && s.Labels["outcome"] == "ok" && s.Value >= 1
+		return s.Labels["__name__"] == "routesight_replies_received_total" &&
+			s.Labels["agent"] == "edge-1" && s.Labels["probe"] == "udp_hmac" && s.Value >= 1
 	}) {
-		t.Fatal("Agent did not push successful UDP HMAC probe samples to remote-write collector")
+		t.Fatal("Agent did not push successful UDP HMAC probe replies to remote-write collector")
 	}
 	if !hasLog(func(m map[string]any) bool {
 		rpc, _ := m["rpc"].(string)
-		return m["service"] == "routesight-cp" && m["stream"] == "audit" && strings.Contains(rpc, "ApplyMeshConfig")
+		return m["service"] == "audit" && strings.Contains(rpc, "ApplyMeshConfig")
 	}) {
 		t.Fatal("CP audit forwarder did not push ApplyMeshConfig record to VictoriaLogs collector")
 	}

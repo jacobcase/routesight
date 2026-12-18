@@ -80,11 +80,24 @@ func TestSemgrepSecurityRulesParity(t *testing.T) {
 				return nil
 			}
 
-			// Track any alias used for "crypto/tls" and "fmt".
+			// Track any alias used for "crypto/tls" and "fmt", and enforce package-level bans.
 			tlsAlias := "tls"
 			fmtAlias := "fmt"
+			isWirePacketPkg := (strings.HasPrefix(rel, "internal/wire/") && !strings.HasPrefix(rel, "internal/wire/cursor/")) ||
+				strings.HasPrefix(rel, "internal/probes/") ||
+				strings.HasPrefix(rel, "internal/listeners/") ||
+				strings.HasPrefix(rel, "internal/icmperr/")
 			for _, imp := range f.Imports {
 				p, _ := strconv.Unquote(imp.Path.Value)
+				if p == "unsafe" && !strings.HasPrefix(rel, "internal/platform/") {
+					t.Errorf("%s: import \"unsafe\" is forbidden outside internal/platform", rel)
+				}
+				if p == "reflect" {
+					t.Errorf("%s: import \"reflect\" is forbidden in non-test production code", rel)
+				}
+				if p == "encoding/binary" && isWirePacketPkg {
+					t.Errorf("%s: use internal/wire/cursor instead of direct encoding/binary", rel)
+				}
 				if p == "crypto/tls" && imp.Name != nil {
 					tlsAlias = imp.Name.Name
 				}
