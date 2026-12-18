@@ -190,7 +190,8 @@ test_sets:
 			RuntimeDir:    runDir,
 			AdminSocket:   agSock,
 		},
-		FetchClient: directCPFetch{srv: cpSrv, agentID: "edge-1"},
+		FetchClient:        directCPFetch{srv: cpSrv, agentID: "edge-1"},
+		SkipPrivilegeCheck: true,
 	})
 	if err != nil {
 		t.Fatalf("agent.New: %v", err)

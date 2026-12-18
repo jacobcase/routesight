@@ -63,7 +63,8 @@ func TestAgentPollReconcileAndCachedBundlePersistence(t *testing.T) {
 			StateDir:      stateDir,
 			RuntimeDir:    runDir,
 		},
-		FetchClient: fc,
+		FetchClient:        fc,
+		SkipPrivilegeCheck: true,
 	})
 	if err != nil {
 		t.Fatalf("agent.New: %v", err)
@@ -106,6 +107,7 @@ func TestAgentPollReconcileAndCachedBundlePersistence(t *testing.T) {
 			StateDir:      stateDir,
 			RuntimeDir:    runDir,
 		},
+		SkipPrivilegeCheck: true,
 	})
 	if err != nil {
 		t.Fatalf("agent.New (cached): %v", err)
