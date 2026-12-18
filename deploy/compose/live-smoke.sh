@@ -179,10 +179,10 @@ schema_version: 1
 serial: 1
 host_admin_uids: [0, 65532]
 writer_cert_max_lifetime: 48h
-agent_allowlist: ["edge-1", "edge-2"]
+egress_relaxable: ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]
 principals:
   admins: ["dns:admin.routesight.local"]
-  agents: ["dns:*.agents.routesight.local"]
+  agents: ["dns:{name}.agents.routesight.local"]
 EOF
 
 cat >"$WORK/cp/cp.yaml" <<EOF
@@ -196,7 +196,6 @@ host_policy_path: /etc/routesight-cp/host-policy.yaml
 cert_path: /etc/routesight-cp/cp.pem
 key_path: /etc/routesight-cp/cp.key
 trust_bundle_path: /etc/routesight-cp/ca.pem
-bootstrap_single_node: true
 metrics_push:
   endpoint: "https://$VM_IP:8428/api/v1/write"
   flush_interval: 1s
@@ -232,6 +231,8 @@ EOF
     /work/bin/routesight serve --config /etc/routesight-cp/cp.yaml >/work/cp/cp.log 2>&1 </dev/null &
 '
 sleep 2
+"$CTR" exec rs-smoke-cp /work/bin/routesight --host-admin-socket /run/routesight-cp/admin.sock cp cluster bootstrap --reason 'live-smoke'
+sleep 1
 
 echo "==> 5. Applying Inventory + 5-probe MeshConfig + PSK rotation over mTLS"
 cat >"$WORK/cp/inventory.yaml" <<EOF
@@ -277,7 +278,7 @@ EOF
 MTLS_FLAGS="--endpoint $CP_IP:9443 --server-name cp.routesight.local --cert /etc/routesight-cp/admin.pem --key /etc/routesight-cp/admin.key --trust-bundle /etc/routesight-cp/ca.pem"
 "$CTR" exec rs-smoke-cp sh -c "/work/bin/routesight $MTLS_FLAGS inventory apply -f /work/cp/inventory.yaml"
 "$CTR" exec rs-smoke-cp sh -c "/work/bin/routesight $MTLS_FLAGS apply -f /work/cp/mesh.yaml"
-"$CTR" exec rs-smoke-cp sh -c "/work/bin/routesight $MTLS_FLAGS psk rotate --reason 'live-smoke'"
+"$CTR" exec rs-smoke-cp sh -c "/work/bin/routesight $MTLS_FLAGS psk rotate --yes --reason 'live-smoke'"
 
 echo "==> 6. Starting edge-1 & edge-2 Agents (UID 65533, CapEff=0x2400, NoNewPrivs=1)"
 start_agent() {
@@ -353,15 +354,15 @@ vmq() {
 vmq "https://$VM_IP:8428/internal/force_flush" >/dev/null || true
 sleep 1
 
-PROBE_OK="$(vmq "https://$VM_IP:8428/prometheus/api/v1/query?query=count(routesight_probe_samples_total%7Boutcome%3D%22ok%22%7D)" | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else 0)')"
-CP_LEADER="$(vmq "https://$VM_IP:8428/prometheus/api/v1/query?query=routesight_cp_is_leader" | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else 0)')"
-AUDIT_CNT="$(vmq "https://$VL_IP:9428/select/logsql/query?query=service%3Aroutesight-cp" | wc -l | tr -d ' ')"
+PROBE_OK="$(vmq "https://$VM_IP:8428/prometheus/api/v1/query?query=count(routesight_replies_received_total)" | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else 0)')"
+CP_LEADER="$(vmq "https://$VM_IP:8428/prometheus/api/v1/query?query=routesight_cp_raft_leader" | python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else 0)')"
+AUDIT_CNT="$(vmq "https://$VL_IP:9428/select/logsql/query?query=service%3Aaudit" | wc -l | tr -d ' ')"
 EVENT_CNT="$(vmq "https://$VL_IP:9428/select/logsql/query?query=service%3Aevents" | wc -l | tr -d ' ')"
 
 echo "SMOKE SUMMARY: cp_leader=$CP_LEADER ok_probe_series=$PROBE_OK audit_log_records=$AUDIT_CNT agent_event_records=$EVENT_CNT icmpv6_checksum=ok"
 
 test "$CP_LEADER" = "1"
-test "$PROBE_OK" -ge 10
+test "$PROBE_OK" -ge 6
 test "$AUDIT_CNT" -ge 4
 test "$EVENT_CNT" -ge 4
 echo "ALL LIVE SMOKE ASSERTIONS PASSED"

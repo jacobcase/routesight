@@ -15,7 +15,6 @@ data:
     cert_path: /etc/routesight-cp/tls/tls.crt
     key_path: /etc/routesight-cp/tls/tls.key
     trust_bundle_path: /etc/routesight-cp/tls/ca.crt
-    bootstrap_single_node: true
     # Optional: push CP metrics to VictoriaMetrics or Prometheus (--web.enable-remote-write-receiver)
     # metrics_push:
     #   endpoint: https://victoriametrics.monitoring.svc.cluster.local:8428/api/v1/write
@@ -48,8 +47,12 @@ data:
     serial: 1
     host_admin_uids: [0, 65532]
     writer_cert_max_lifetime: 48h
+    egress_relaxable:
+      - "10.0.0.0/8"
+      - "172.16.0.0/12"
+      - "192.168.0.0/16"
     principals:
       admins:
         - "dns:admin.routesight.local"
       agents:
-        - "dns:*.agents.routesight.local"
+        - "dns:{name}.agents.routesight.local"

@@ -2,7 +2,7 @@
 
 Kustomize starter manifests for running RouteSight on Kubernetes using the published multi-arch GHCR image (`ghcr.io/jacobcase/routesight:v0.1.0-alpha.1`):
 
-- **Control Plane (`StatefulSet`):** 1-voter default (`bootstrap_single_node: true`), `restricted` Pod Security (`65532:65532`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]`), headless Service (`publishNotReadyAddresses: true`), PDB, and `routesight cp cluster status` probes.
+- **Control Plane (`StatefulSet`):** 1-voter default (explicitly bootstrapped via `routesight cp cluster bootstrap`), `restricted` Pod Security (`65532:65532`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]`), headless Service (`publishNotReadyAddresses: true`), PDB, and `routesight cp cluster status` probes.
 - **Agent (`DaemonSet`):** `hostNetwork: true`, `dnsPolicy: ClusterFirstWithHostNet`, Downward API `spec.nodeName` config rendering, `setpriv` drop to `65533:65533` with ambient `CAP_NET_RAW` + `CAP_NET_BIND_SERVICE` (`CapEff=0x2400`, `NoNewPrivs=1`), and `routesight agent status` probes.
 
 > For 3-voter HA Control Plane details, cross-cluster L4 LoadBalancer exposure, and offline DR Jobs, see [`docs/user-guide.md`](../../docs/user-guide.md).
@@ -28,13 +28,16 @@ If your cluster already runs `cert-manager`, see [`examples/cert-manager.yaml`](
 ## Quick Deploy
 
 1. **Create the namespace and Secrets** (or run [`kind-smoke.sh`](./kind-smoke.sh) locally to see the exact `openssl` + `kubectl create secret` commands).
-2. **Apply the manifests:**
+2. **Apply the manifests and bootstrap the single-node cluster:**
    ```sh
    kubectl apply -k deploy/k8s
+   kubectl -n routesight wait --for=jsonpath='{.status.containerStatuses[0].started}'=true pod/routesight-cp-0 --timeout=120s
+   kubectl -n routesight exec routesight-cp-0 -- \
+     routesight --endpoint unix:///run/routesight-cp/admin.sock cp cluster bootstrap --reason "initial deploy"
    kubectl -n routesight rollout status statefulset/routesight-cp
    kubectl -n routesight rollout status daemonset/routesight-agent
    ```
-3. **Apply node Inventory, MeshConfig, and initial PSK:**
+3. **Apply node Inventory, MeshConfig, and (optionally) rotate the initial PSK:**
    Build an `inventory.yaml` mapping each node name to its InternalIP (using ports `19400`/`19401` to match [`examples/mesh.yaml`](./examples/mesh.yaml)), then apply over the CP's local admin socket:
    ```sh
    kubectl -n routesight exec -i routesight-cp-0 -- sh -c 'cat > /tmp/inventory.yaml' < inventory.yaml
@@ -45,7 +48,7 @@ If your cluster already runs `cert-manager`, see [`examples/cert-manager.yaml`](
    kubectl -n routesight exec routesight-cp-0 -- \
      routesight --endpoint unix:///run/routesight-cp/admin.sock apply -f /tmp/mesh.yaml
    kubectl -n routesight exec routesight-cp-0 -- \
-     routesight --endpoint unix:///run/routesight-cp/admin.sock psk rotate --reason "initial deploy"
+     routesight --endpoint unix:///run/routesight-cp/admin.sock psk rotate --yes --reason "initial deploy"
    ```
 4. **Verify agents are connected and probing:**
    ```sh

@@ -7,7 +7,7 @@
 # For dynamic / autoscaling node fleets, pair this Issuer with the
 # cert-manager CSI driver (csi.cert-manager.io) on the Agent DaemonSet so each
 # node pod automatically receives a unique leaf cert matching
-# `dns:*.agents.routesight.local` without updating a shared Secret.
+# `dns:{name}.agents.routesight.local` without updating a shared Secret.
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
