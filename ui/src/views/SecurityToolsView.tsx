@@ -96,11 +96,11 @@ export function SecurityToolsView({
     onError: (e) => onToast((e as Error).message, 'rose'),
   })
 
-  // Host Policy
+  // Host Policy (served via ControlPlane.GetHostPolicy for operators & admins)
   const hpQuery = useQuery({
     queryKey: ['host-policy'],
     queryFn: api.getHostPolicy,
-    enabled: hasHostAdmin && tab === 'host_policy',
+    enabled: tab === 'host_policy',
   })
 
   return (
@@ -147,7 +147,19 @@ export function SecurityToolsView({
                       <span className="font-mono text-sm font-bold text-slate-100">
                         Key #{k.key_id}
                       </span>
-                      <Badge tone={k.state === 'primary' ? 'emerald' : 'amber'}>{k.state}</Badge>
+                      <Badge
+                        tone={
+                          k.state === 'active' || k.state === 'primary'
+                            ? 'emerald'
+                            : k.state === 'pending'
+                            ? 'cyan'
+                            : k.state === 'revoked' || k.state === 'expired'
+                            ? 'rose'
+                            : 'amber'
+                        }
+                      >
+                        {k.state}
+                      </Badge>
                       <Badge tone="slate">created gen {k.created_generation}</Badge>
                     </div>
                     <div className="mt-1.5 flex items-center gap-2 font-mono text-xs text-cyan-300">
@@ -363,24 +375,24 @@ export function SecurityToolsView({
       {tab === 'host_policy' && (
         <Card>
           <CardHeader
-            title="Host Policy (Host-Local Trust Authority)"
+            title="Host Policy (Mesh-Wide Security Policy)"
             subtitle={
               hpQuery.data
                 ? `serial=${hpQuery.data.serial} · sha256=${hpQuery.data.sha256.slice(0, 16)}…`
-                : 'Never replicated via Raft; controls principal SAN templates, writer cert caps, and allowlists'
+                : 'Controls principal SAN templates, writer cert lifetime caps, Layer-0 egress bounds, ceilings, and revocations'
             }
-            help="HostPolicy is pinned locally on each CP node (never replicated by Raft) to define trust anchors, SAN-to-role bindings, writer_cert_max_lifetime, and safety ceilings."
+            help="HostPolicy is mutated via HostAdmin and replicated via Raft to enforce SAN-to-role bindings, writer_cert_max_lifetime, Layer-0 egress relaxable/ceiling bounds, safety ceilings, and certificate revocations."
             icon={<ShieldCheck className="h-4 w-4" />}
             action={hpQuery.data && <CopyButton text={hpQuery.data.yaml} label="Copy YAML" />}
           />
           <div className="p-5">
-            {!hasHostAdmin ? (
+            {hpQuery.isLoading ? (
+              <div className="h-48 animate-pulse rounded-lg bg-slate-900" />
+            ) : hpQuery.isError ? (
               <div className="flex items-center gap-2 text-xs text-amber-300">
                 <AlertTriangle className="h-4 w-4" />
-                HostAdmin connection (admin.sock) is required to inspect HostPolicy.
+                {(hpQuery.error as Error)?.message || 'Failed to load HostPolicy.'}
               </div>
-            ) : hpQuery.isLoading ? (
-              <div className="h-48 animate-pulse rounded-lg bg-slate-900" />
             ) : hpQuery.data ? (
               <div className="space-y-4">
                 {hpQuery.data.policy && (

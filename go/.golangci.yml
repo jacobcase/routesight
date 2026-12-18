@@ -98,11 +98,10 @@ linters:
         key-service-separability:
           files:
             - "**/internal/cp/keys/**"
-            - "**/internal/cp/registry/**"
             - "**/internal/cp/hostpolicy/**"
           deny:
             - pkg: github.com/jacobcase/routesight/go/internal/cp/bundle
-              desc: "keys, registry, and hostpolicy must stay separable from bundle rendering"
+              desc: "keys and hostpolicy must stay separable from bundle rendering"
 
     forbidigo:
       analyze-types: true
@@ -113,7 +112,7 @@ linters:
           msg: "InsecureSkipVerify is banned outside internal/tlsutil"
         - pattern: '^runtime\.GOOS$'
           msg: "OS-conditional branches belong in internal/platform"
-        - pattern: '^encoding/binary\.(BigEndian|LittleEndian)\.'
+        - pattern: '^encoding/binary\.(bigEndian|littleEndian|BigEndian|LittleEndian)\.'
           msg: "use internal/wire/cursor for binary encoding/decoding (or mark with //nolint:wireunsafe)"
 
   exclusions:

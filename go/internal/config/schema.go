@@ -94,6 +94,33 @@ func (d Duration) MarshalYAML() (any, error) {
 	return d.String(), nil
 }
 
+// StringOrSlice accepts either a single YAML string or a YAML sequence of strings.
+type StringOrSlice []string
+
+// UnmarshalYAML parses either a scalar string or a sequence of strings.
+func (s *StringOrSlice) UnmarshalYAML(value *yaml.Node) error {
+	switch value.Kind {
+	case yaml.ScalarNode:
+		if value.ShortTag() != "!!str" || value.Value == "" {
+			return fmt.Errorf("expected non-empty string or string list, got %q", value.Value)
+		}
+		*s = []string{value.Value}
+		return nil
+	case yaml.SequenceNode:
+		out := make([]string, 0, len(value.Content))
+		for _, item := range value.Content {
+			if item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" || item.Value == "" {
+				return fmt.Errorf("list element must be a non-empty string, got %q", item.Value)
+			}
+			out = append(out, item.Value)
+		}
+		*s = out
+		return nil
+	default:
+		return fmt.Errorf("expected string or list of strings")
+	}
+}
+
 // Limits holds closed system resource limits with non-zero validation and hard ceilings.
 type Limits struct {
 	MaxProbesPerAgent     int      `yaml:"max_probes_per_agent,omitempty"`
@@ -107,6 +134,75 @@ type Limits struct {
 	MaxListenerConns      int      `yaml:"max_listener_conns,omitempty"`
 	MaxConfigBytes        int      `yaml:"max_config_bytes,omitempty"`
 	MaxTargetsPerGroup    int      `yaml:"max_targets_per_group,omitempty"`
+}
+
+// UnmarshalYAML rejects explicit 0 or negative values for any limit field
+// ("0 never means unlimited or off" per docs/security-spec.md §Limit ceilings).
+func (l *Limits) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.MappingNode {
+		return errors.New("limits must be a YAML mapping")
+	}
+	type rawLimits struct {
+		MaxProbesPerAgent     *int      `yaml:"max_probes_per_agent,omitempty"`
+		MaxInstancesPerAgent  *int      `yaml:"max_instances_per_agent,omitempty"`
+		MaxPPSPerAgent        *int      `yaml:"max_pps_per_agent,omitempty"`
+		MaxTriggersPerProbe   *int      `yaml:"max_triggers_per_probe,omitempty"`
+		MaxTriggerChainDepth  *int      `yaml:"max_trigger_chain_depth,omitempty"`
+		MaxTriggerWindow      *Duration `yaml:"max_trigger_window,omitempty"`
+		MaxReplayStatesTotal  *int      `yaml:"max_replay_states_total,omitempty"`
+		MaxReplayStatesPerSrc *int      `yaml:"max_replay_states_per_source,omitempty"`
+		MaxListenerConns      *int      `yaml:"max_listener_conns,omitempty"`
+		MaxConfigBytes        *int      `yaml:"max_config_bytes,omitempty"`
+		MaxTargetsPerGroup    *int      `yaml:"max_targets_per_group,omitempty"`
+	}
+	var raw rawLimits
+	// Re-encode node and decode with KnownFields(true).
+	buf, err := yaml.Marshal(value)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(buf))
+	dec.KnownFields(true)
+	if err := dec.Decode(&raw); err != nil {
+		return err
+	}
+	checkNonZero := func(name string, p *int, dst *int) error {
+		if p == nil {
+			return nil
+		}
+		if *p <= 0 {
+			return fmt.Errorf("limits.%s must be > 0 (0 never means unlimited)", name)
+		}
+		*dst = *p
+		return nil
+	}
+	for _, item := range []struct {
+		name string
+		src  *int
+		dst  *int
+	}{
+		{"max_probes_per_agent", raw.MaxProbesPerAgent, &l.MaxProbesPerAgent},
+		{"max_instances_per_agent", raw.MaxInstancesPerAgent, &l.MaxInstancesPerAgent},
+		{"max_pps_per_agent", raw.MaxPPSPerAgent, &l.MaxPPSPerAgent},
+		{"max_triggers_per_probe", raw.MaxTriggersPerProbe, &l.MaxTriggersPerProbe},
+		{"max_trigger_chain_depth", raw.MaxTriggerChainDepth, &l.MaxTriggerChainDepth},
+		{"max_replay_states_total", raw.MaxReplayStatesTotal, &l.MaxReplayStatesTotal},
+		{"max_replay_states_per_source", raw.MaxReplayStatesPerSrc, &l.MaxReplayStatesPerSrc},
+		{"max_listener_conns", raw.MaxListenerConns, &l.MaxListenerConns},
+		{"max_config_bytes", raw.MaxConfigBytes, &l.MaxConfigBytes},
+		{"max_targets_per_group", raw.MaxTargetsPerGroup, &l.MaxTargetsPerGroup},
+	} {
+		if err := checkNonZero(item.name, item.src, item.dst); err != nil {
+			return err
+		}
+	}
+	if raw.MaxTriggerWindow != nil {
+		if raw.MaxTriggerWindow.Duration <= 0 {
+			return errors.New("limits.max_trigger_window must be > 0")
+		}
+		l.MaxTriggerWindow = *raw.MaxTriggerWindow
+	}
+	return nil
 }
 
 // DefaultLimits returns v1 defaults matching docs/security-spec.md §Resource limits.
@@ -174,18 +270,55 @@ func ValidateLimits(in *Limits) (Limits, error) {
 	return out, nil
 }
 
+// PSKDecl declares the mesh PSK name in MeshConfig.psks (at most one in v1).
+type PSKDecl struct {
+	Name string `yaml:"name"`
+}
+
+// TLSOptionDef defines a Named TLS Option for Probe 3 (TCP+TLS) measurement targets.
+// ca_bundle_path (CLI-read) and ca_bundle_pem (inline) are mutually exclusive on input.
+type TLSOptionDef struct {
+	CABundlePath string `yaml:"ca_bundle_path,omitempty"`
+	CABundlePEM  string `yaml:"ca_bundle_pem,omitempty"`
+	ServerName   string `yaml:"server_name,omitempty"`
+	CertPath     string `yaml:"cert_path,omitempty"`
+	KeyPath      string `yaml:"key_path,omitempty"`
+}
+
+// TriggersRuntimeConfig configures agent-side trigger runtime bounds.
+type TriggersRuntimeConfig struct {
+	MaxWindowSamples             int      `yaml:"max_window_samples,omitempty"`
+	EvalDeadline                 Duration `yaml:"eval_deadline,omitempty"`
+	MaxConcurrentFires           int      `yaml:"max_concurrent_fires,omitempty"`
+	FireBudget                   int      `yaml:"fire_budget,omitempty"`
+	MaxCount                     int      `yaml:"max_count,omitempty"`
+	UnscheduledInstancesPerAgent int      `yaml:"unscheduled_instances_per_agent,omitempty"`
+}
+
+// ListenerACL defines source-IP CIDRs / @named-set entries for auth: none listeners.
+type ListenerACL struct {
+	SourceCIDRs []string `yaml:"source_cidrs,omitempty"`
+}
+
 // MeshConfig is the declarative fleet measurement configuration.
 type MeshConfig struct {
-	Kind          Kind                   `yaml:"kind"`
-	SchemaVersion int                    `yaml:"schema_version"`
-	Limits        *Limits                `yaml:"limits,omitempty"`
-	AddressSets   map[string][]string    `yaml:"address_sets,omitempty"`
-	EgressPolicy  EgressPolicy           `yaml:"egress_policy,omitempty"`
-	TargetGroups  map[string]TargetGroup `yaml:"target_groups,omitempty"`
-	Listeners     map[string]ListenerDef `yaml:"listeners,omitempty"`
-	Probes        map[string]ProbeDef    `yaml:"probes,omitempty"`
-	TestSets      map[string]TestSetDef  `yaml:"test_sets,omitempty"`
-	Triggers      map[string]TriggerDef  `yaml:"triggers,omitempty"`
+	Kind              Kind                    `yaml:"kind"`
+	SchemaVersion     int                     `yaml:"schema_version"`
+	PSKs              []PSKDecl               `yaml:"psks,omitempty"`
+	TLSOptions        map[string]TLSOptionDef `yaml:"tls_options,omitempty"`
+	ReconcileInterval Duration                `yaml:"agent_reconcile_interval,omitempty"`
+	OverlapWindow     Duration                `yaml:"overlap_window,omitempty"`
+	InboundSkewGrace  Duration                `yaml:"inbound_skew_grace,omitempty"`
+	InboundDriftGrace Duration                `yaml:"inbound_drift_grace,omitempty"`
+	TriggersConfig    *TriggersRuntimeConfig  `yaml:"triggers_config,omitempty"`
+	Limits            *Limits                 `yaml:"limits,omitempty"`
+	AddressSets       map[string][]string     `yaml:"address_sets,omitempty"`
+	EgressPolicy      EgressPolicy            `yaml:"egress_policy,omitempty"`
+	TargetGroups      map[string]TargetGroup  `yaml:"target_groups,omitempty"`
+	Listeners         map[string]ListenerDef  `yaml:"listeners,omitempty"`
+	Probes            map[string]ProbeDef     `yaml:"probes,omitempty"`
+	TestSets          map[string]TestSetDef   `yaml:"test_sets,omitempty"`
+	Triggers          map[string]TriggerDef   `yaml:"triggers,omitempty"`
 }
 
 // EgressPolicy defines explicit deny/allow rules layered atop the 7 built-in default-deny sets.
@@ -215,11 +348,17 @@ type ListenerDef struct {
 	Protocol             string            `yaml:"protocol"` // "udp" | "tcp"
 	Bind                 string            `yaml:"bind"`
 	Port                 uint16            `yaml:"port"`
-	Auth                 AuthMode          `yaml:"auth"`
+	Auth                 AuthMode          `yaml:"auth,omitempty"`
+	ACL                  *ListenerACL      `yaml:"acl,omitempty"`
+	TLSOption            string            `yaml:"tls_option,omitempty"`
 	MaxConns             int               `yaml:"max_conns,omitempty"`
+	MaxConnsPerSource    int               `yaml:"max_conns_per_source,omitempty"`
 	IdleTimeout          Duration          `yaml:"idle_timeout,omitempty"`
 	ReplayStateTotal     int               `yaml:"replay_state_total,omitempty"`
 	ReplayStatePerSource int               `yaml:"replay_state_per_source,omitempty"`
+	ReplayStateIdleGC    Duration          `yaml:"replay_state_idle_gc,omitempty"`
+	TCPPostAcceptRate    float64           `yaml:"tcp_post_accept_rate,omitempty"`
+	TCPPostAcceptBurst   int               `yaml:"tcp_post_accept_burst,omitempty"`
 	Agents               []string          `yaml:"agents,omitempty"`
 	AgentSelector        map[string]string `yaml:"agent_selector,omitempty"`
 }
@@ -237,28 +376,40 @@ const (
 
 // ProbeDef defines a reusable probe template.
 type ProbeDef struct {
-	Type                 ProbeType         `yaml:"type"`
-	Interval             Duration          `yaml:"interval"`
-	Timeout              Duration          `yaml:"timeout"`
-	PayloadBytes         int               `yaml:"payload_bytes,omitempty"`
-	DSCP                 uint8             `yaml:"dscp,omitempty"`
-	DontFragment         *StrictBool       `yaml:"dont_fragment,omitempty"`
-	Auth                 AuthMode          `yaml:"auth,omitempty"`
-	ListenerRef          string            `yaml:"listener_ref,omitempty"`
-	Port                 uint16            `yaml:"port,omitempty"`
-	AppPing              *StrictBool       `yaml:"app_ping,omitempty"`
-	Bare                 *StrictBool       `yaml:"bare,omitempty"`
-	TLS                  *StrictBool       `yaml:"tls,omitempty"`
-	TLSServerName        string            `yaml:"tls_server_name,omitempty"`
-	BurstSize            int               `yaml:"burst_size,omitempty"`
-	BurstSpacing         Duration          `yaml:"burst_spacing,omitempty"`
-	MaxHops              int               `yaml:"max_hops,omitempty"`
-	PathProtocol         string            `yaml:"path_protocol,omitempty"` // "icmp" | "udp" | "tcp"
-	MinMTU               int               `yaml:"min_mtu,omitempty"`
-	MaxMTU               int               `yaml:"max_mtu,omitempty"`
-	LogICMPAnomalyEvents *StrictBool       `yaml:"log_icmp_anomaly_events,omitempty"`
-	OnDemandOnly         *StrictBool       `yaml:"on_demand_only,omitempty"`
-	Labels               map[string]string `yaml:"labels,omitempty"`
+	Type                  ProbeType         `yaml:"type"`
+	Family                string            `yaml:"family,omitempty"` // "ipv4" | "ipv6"
+	Interval              Duration          `yaml:"interval"`
+	Timeout               Duration          `yaml:"timeout"`
+	Count                 int               `yaml:"count,omitempty"` // deprecated; trigger count lives on TriggerDef
+	PayloadBytes          int               `yaml:"payload_bytes,omitempty"`
+	DSCP                  uint8             `yaml:"dscp,omitempty"`
+	DontFragment          *StrictBool       `yaml:"dont_fragment,omitempty"`
+	Auth                  AuthMode          `yaml:"auth,omitempty"`
+	ListenerRef           string            `yaml:"listener_ref,omitempty"`
+	Port                  uint16            `yaml:"port,omitempty"`
+	AppPing               *StrictBool       `yaml:"app_ping,omitempty"`
+	AppPingInterval       Duration          `yaml:"app_ping_interval,omitempty"`
+	ConnectionMaxLifetime Duration          `yaml:"connection_max_lifetime,omitempty"`
+	TCPUserTimeout        Duration          `yaml:"tcp_user_timeout,omitempty"`
+	Bare                  *StrictBool       `yaml:"bare,omitempty"`
+	TLS                   *StrictBool       `yaml:"tls,omitempty"`
+	TLSOption             string            `yaml:"tls_option,omitempty"`
+	TLSServerName         string            `yaml:"tls_server_name,omitempty"`
+	BurstSize             int               `yaml:"burst_size,omitempty"`
+	BurstSpacing          Duration          `yaml:"burst_spacing,omitempty"`
+	MaxHops               int               `yaml:"max_hops,omitempty"`
+	PathProtocol          string            `yaml:"path_protocol,omitempty"` // "icmp" | "udp" | "tcp"
+	MinMTU                int               `yaml:"min_mtu,omitempty"`
+	MaxMTU                int               `yaml:"max_mtu,omitempty"`
+	PMTUDSizes            []int             `yaml:"pmtud_sizes,omitempty"`
+	SweepInterval         Duration          `yaml:"sweep_interval,omitempty"`
+	IntraSweepPace        Duration          `yaml:"intra_sweep_pace,omitempty"`
+	Histograms            string            `yaml:"histograms,omitempty"` // "full" | "mean"
+	AllowEgress           []string          `yaml:"allow_egress,omitempty"`
+	ScheduleJitterMax     Duration          `yaml:"schedule_jitter_max,omitempty"`
+	LogICMPAnomalyEvents  *StrictBool       `yaml:"log_icmp_anomaly_events,omitempty"`
+	OnDemandOnly          *StrictBool       `yaml:"on_demand_only,omitempty"`
+	Labels                map[string]string `yaml:"labels,omitempty"`
 }
 
 // TestSetDef binds source agents, targets, and probes (plus optional triggers).
@@ -278,11 +429,13 @@ type TriggerDef struct {
 	SourceProbe string      `yaml:"source_probe"`
 	TargetProbe string      `yaml:"target_probe"`
 	Condition   string      `yaml:"condition"`
+	Cooldown    Duration    `yaml:"cooldown"`
 	Count       int         `yaml:"count,omitempty"`
 	Interval    Duration    `yaml:"interval,omitempty"`
-	Cooldown    Duration    `yaml:"cooldown"`
 	MaxPerHour  int         `yaml:"max_per_hour,omitempty"`
 	PinDstAddr  *StrictBool `yaml:"pin_dst_addr,omitempty"`
+	TargetAgent string      `yaml:"target_agent,omitempty"`
+	TargetHost  string      `yaml:"target_host,omitempty"`
 }
 
 // Inventory holds the fleet agent roster and split-horizon advertised endpoints.
@@ -296,6 +449,8 @@ type Inventory struct {
 type AgentEntry struct {
 	Labels              map[string]string             `yaml:"labels,omitempty"`
 	AdvertisedEndpoints map[string]AdvertisedEndpoint `yaml:"advertised_endpoints,omitempty"`
+	AgentAllowlist      []string                      `yaml:"agent_allowlist,omitempty"`
+	ReconcileInterval   Duration                      `yaml:"agent_reconcile_interval,omitempty"`
 	Disabled            *StrictBool                   `yaml:"disabled,omitempty"`
 }
 
@@ -305,25 +460,94 @@ type AdvertisedEndpoint struct {
 	Port    uint16 `yaml:"port,omitempty"`
 }
 
-// HostPolicy is the CP host-local security policy (never replicated via Raft).
-type HostPolicy struct {
-	Kind                  Kind              `yaml:"kind"`
-	SchemaVersion         int               `yaml:"schema_version"`
-	Serial                uint64            `yaml:"serial"`
-	AgentAllowlist        []string          `yaml:"agent_allowlist,omitempty"`
-	Principals            PrincipalBindings `yaml:"principals"`
-	WriterCertMaxLifetime Duration          `yaml:"writer_cert_max_lifetime,omitempty"`
-	CRLPaths              []string          `yaml:"crl_paths,omitempty"`
-	ClusterPeers          []ClusterPeer     `yaml:"cluster_peers,omitempty"`
-	HostAdminUIDs         []uint32          `yaml:"host_admin_uids,omitempty"`
+// DenyListEntry represents a certificate/SPKI revocation or agent quarantine entry in HostPolicy.
+type DenyListEntry struct {
+	Entry  string `yaml:"entry"` // "sha256:<hex>" | "spki-sha256:<hex>" | "agent:<name>"
+	Reason string `yaml:"reason"`
 }
 
-// PrincipalBindings maps role names to client certificate SAN templates.
+// HostPolicyCeilings bounds what applied config may raise above defaults (docs/security-spec.md §Limit ceilings).
+type HostPolicyCeilings struct {
+	DSCP                         []uint8  `yaml:"dscp,omitempty"`
+	ProbeInstancesPerAgent       int      `yaml:"probe_instances_per_agent,omitempty"`
+	ExpectedPPSPerAgent          int      `yaml:"expected_pps_per_agent,omitempty"`
+	AgentsPerInventorySource     int      `yaml:"agents_per_inventory_source,omitempty"`
+	AgentsTotal                  int      `yaml:"agents_total,omitempty"`
+	TriggerMaxConcurrentFires    int      `yaml:"trigger_max_concurrent_fires,omitempty"`
+	TriggerFireBudget            int      `yaml:"trigger_fire_budget,omitempty"`
+	TriggerMaxCount              int      `yaml:"trigger_max_count,omitempty"`
+	TriggerUnscheduledPerAgent   int      `yaml:"trigger_unscheduled_instances_per_agent,omitempty"`
+	TriggerMaxWindowSamples      int      `yaml:"trigger_max_window_samples,omitempty"`
+	TriggerEvalDeadline          Duration `yaml:"trigger_eval_deadline,omitempty"`
+	OverlapWindow                Duration `yaml:"overlap_window,omitempty"`
+	InboundSkewGrace             Duration `yaml:"inbound_skew_grace,omitempty"`
+	InboundDriftGrace            Duration `yaml:"inbound_drift_grace,omitempty"`
+	AgentReconcileInterval       Duration `yaml:"agent_reconcile_interval,omitempty"`
+	ReplayStateMaxTotal          int      `yaml:"replay_state_max_total,omitempty"`
+	ReplayStateMaxPerSource      int      `yaml:"replay_state_max_per_source,omitempty"`
+	ReplayStateIdleGC            Duration `yaml:"replay_state_idle_gc,omitempty"`
+	TCPListenerMaxConns          int      `yaml:"tcp_listener_max_connections,omitempty"`
+	TCPListenerMaxConnsPerSource int      `yaml:"tcp_listener_max_connections_per_source,omitempty"`
+	TCPListenerPostAcceptRate    float64  `yaml:"tcp_listener_post_accept_rate,omitempty"`
+	TCPListenerPostAcceptBurst   int      `yaml:"tcp_listener_post_accept_burst,omitempty"`
+	ICMPErrQueueDepth            int      `yaml:"icmperr_queue_depth,omitempty"`
+	StaleQuoteWindow             Duration `yaml:"stale_quote_window,omitempty"`
+	StaleQuoteFutureTolerance    Duration `yaml:"stale_quote_future_tolerance,omitempty"`
+	CPPreTLSRate                 float64  `yaml:"cp_pre_tls_rate,omitempty"`
+	CPPreTLSBurst                int      `yaml:"cp_pre_tls_burst,omitempty"`
+	CPPreTLSExemptCIDRs          []string `yaml:"cp_pre_tls_exempt_cidrs,omitempty"`
+}
+
+// HostPolicy is the CP mesh-wide security policy replicated via Raft (docs/security-spec.md §Host policy).
+// Inbound client-cert trust anchors stay in local CP trust_bundle_path (Option B) while deny_list
+// revocations (including root/intermediate SPKIs) replicate atomically via Raft.
+type HostPolicy struct {
+	Kind                  Kind                `yaml:"kind"`
+	SchemaVersion         int                 `yaml:"schema_version"`
+	Serial                uint64              `yaml:"serial"`
+	Reason                string              `yaml:"reason,omitempty"`
+	Principals            PrincipalBindings   `yaml:"principals"`
+	WriterCertMaxLifetime Duration            `yaml:"writer_cert_max_lifetime,omitempty"`
+	EgressRelaxable       []string            `yaml:"egress_relaxable,omitempty"`
+	EgressCeiling         []string            `yaml:"egress_ceiling,omitempty"`
+	Ceilings              *HostPolicyCeilings `yaml:"ceilings,omitempty"`
+	DenyList              []DenyListEntry     `yaml:"deny_list,omitempty"`
+	Unrevoke              []string            `yaml:"unrevoke,omitempty"`
+	CRLPaths              []string            `yaml:"crl_paths,omitempty"`
+	ClusterPeers          []ClusterPeer       `yaml:"cluster_peers,omitempty"`
+	HostAdminUIDs         []uint32            `yaml:"host_admin_uids,omitempty"`
+}
+
+// PrincipalBindings maps role names to client certificate SAN templates (accepting
+// either a single string or a list of templates per role, using `{name}` capture syntax).
 type PrincipalBindings struct {
-	Operators []string `yaml:"operators,omitempty"`
-	Inventory []string `yaml:"inventory,omitempty"`
-	Admins    []string `yaml:"admins,omitempty"`
-	Agents    []string `yaml:"agents,omitempty"`
+	Operators StringOrSlice `yaml:"operators,omitempty"`
+	Inventory StringOrSlice `yaml:"inventory,omitempty"`
+	Admins    StringOrSlice `yaml:"admins,omitempty"`
+	Agents    StringOrSlice `yaml:"agents,omitempty"`
+	Operator  StringOrSlice `yaml:"operator,omitempty"`
+	Admin     StringOrSlice `yaml:"admin,omitempty"`
+	Agent     StringOrSlice `yaml:"agent,omitempty"`
+}
+
+// EffectiveOperators returns the combined operator templates (both singular and plural keys).
+func (p PrincipalBindings) EffectiveOperators() []string {
+	return append(append([]string(nil), p.Operator...), p.Operators...)
+}
+
+// EffectiveInventory returns the inventory templates.
+func (p PrincipalBindings) EffectiveInventory() []string {
+	return append([]string(nil), p.Inventory...)
+}
+
+// EffectiveAdmins returns the combined admin templates.
+func (p PrincipalBindings) EffectiveAdmins() []string {
+	return append(append([]string(nil), p.Admin...), p.Admins...)
+}
+
+// EffectiveAgents returns the combined agent templates.
+func (p PrincipalBindings) EffectiveAgents() []string {
+	return append(append([]string(nil), p.Agent...), p.Agents...)
 }
 
 // ClusterPeer describes an authorized Raft peer certificate SAN and address.
@@ -335,36 +559,41 @@ type ClusterPeer struct {
 
 // APIListenerConfig configures one CP gRPC listener (TCP mTLS or Unix domain socket).
 type APIListenerConfig struct {
-	Name            string   `yaml:"name"`
-	Network         string   `yaml:"network"` // "tcp" | "unix"
-	Address         string   `yaml:"address"`
-	AuthMode        string   `yaml:"auth_mode"` // "mtls" | "local_uid"
-	AllowedServices []string `yaml:"allowed_services"`
-	SocketMode      string   `yaml:"socket_mode,omitempty"` // octal e.g. "0600"
+	Name               string   `yaml:"name"`
+	Network            string   `yaml:"network"` // "tcp" | "unix"
+	Address            string   `yaml:"address"`
+	AuthMode           string   `yaml:"auth_mode"` // "mtls" | "local_uid"
+	AllowedServices    []string `yaml:"allowed_services"`
+	SocketMode         string   `yaml:"socket_mode,omitempty"`          // octal e.g. "0600"
+	TrustBundlePath    string   `yaml:"trust_bundle_path,omitempty"`    // dedicated trust bundle for opt-in HostAdmin TCP listener
+	HostAdminPrincipal string   `yaml:"host_admin_principal,omitempty"` // SAN template for opt-in HostAdmin TCP listener
 }
 
 // CPConfig configures a `routesight serve` control-plane node.
 type CPConfig struct {
-	Kind                Kind                `yaml:"kind"`
-	SchemaVersion       int                 `yaml:"schema_version"`
-	NodeID              string              `yaml:"node_id"`
-	StateDir            string              `yaml:"state_dir,omitempty"`
-	RuntimeDir          string              `yaml:"runtime_dir,omitempty"`
-	MasterKeyPath       string              `yaml:"master_key_path,omitempty"`
-	HostPolicyPath      string              `yaml:"host_policy_path"`
-	CertPath            string              `yaml:"cert_path"`
-	KeyPath             string              `yaml:"key_path"`
-	TrustBundlePath     string              `yaml:"trust_bundle_path"`
-	ClusterBind         string              `yaml:"cluster_bind,omitempty"`
-	ClusterAdvertise    string              `yaml:"cluster_advertise,omitempty"`
-	ClusterCertPath     string              `yaml:"cluster_cert_path,omitempty"`
-	ClusterKeyPath      string              `yaml:"cluster_key_path,omitempty"`
-	ClusterTrustPath    string              `yaml:"cluster_trust_path,omitempty"`
-	APIListeners        []APIListenerConfig `yaml:"api_listeners,omitempty"`
-	MetricsPush         MetricsPushConfig   `yaml:"metrics_push,omitempty"`
-	EventLog            EventLogConfig      `yaml:"event_log,omitempty"`
-	AuditLog            AuditLogConfig      `yaml:"audit_log,omitempty"`
-	BootstrapSingleNode *StrictBool         `yaml:"bootstrap_single_node,omitempty"`
+	Kind               Kind                `yaml:"kind"`
+	SchemaVersion      int                 `yaml:"schema_version"`
+	NodeID             string              `yaml:"node_id"`
+	ConfigDir          string              `yaml:"config_dir,omitempty"`
+	StateDir           string              `yaml:"state_dir,omitempty"`
+	RuntimeDir         string              `yaml:"runtime_dir,omitempty"`
+	MasterKeyPath      string              `yaml:"master_key_path,omitempty"`
+	HostPolicyPath     string              `yaml:"host_policy_path"`
+	CertPath           string              `yaml:"cert_path"`
+	KeyPath            string              `yaml:"key_path"`
+	TrustBundlePath    string              `yaml:"trust_bundle_path"`
+	RevocationCRLPaths []string            `yaml:"revocation_crl_paths,omitempty"`
+	ClusterBind        string              `yaml:"cluster_bind,omitempty"`
+	ClusterAdvertise   string              `yaml:"cluster_advertise,omitempty"`
+	ClusterIdentity    string              `yaml:"cluster_identity,omitempty"`
+	ClusterJoin        []string            `yaml:"cluster_join,omitempty"`
+	ClusterCertPath    string              `yaml:"cluster_cert_path,omitempty"`
+	ClusterKeyPath     string              `yaml:"cluster_key_path,omitempty"`
+	ClusterTrustPath   string              `yaml:"cluster_trust_path,omitempty"`
+	APIListeners       []APIListenerConfig `yaml:"api_listeners,omitempty"`
+	MetricsPush        MetricsPushConfig   `yaml:"metrics_push,omitempty"`
+	EventLog           EventLogConfig      `yaml:"event_log,omitempty"`
+	AuditLog           AuditLogConfig      `yaml:"audit_log,omitempty"`
 }
 
 // AgentConfig configures a `routesight agent` daemon.
@@ -384,33 +613,46 @@ type AgentConfig struct {
 	EventLog        EventLogConfig    `yaml:"event_log,omitempty"`
 }
 
-// MetricsPushConfig configures Prometheus Remote-Write 1.0 pushing.
+// MetricsPushConfig configures Prometheus Remote-Write 1.0 pushing with isolated outbound TLS.
 type MetricsPushConfig struct {
 	Endpoint              string      `yaml:"endpoint,omitempty"`
 	FlushInterval         Duration    `yaml:"flush_interval,omitempty"`
 	BufferCapacity        int         `yaml:"buffer_capacity,omitempty"`
 	AllowInsecureLoopback *StrictBool `yaml:"allow_insecure_loopback,omitempty"`
 	BearerTokenPath       string      `yaml:"bearer_token_path,omitempty"`
+	AuthorizationFile     string      `yaml:"authorization_file,omitempty"`
+	CertPath              string      `yaml:"cert_path,omitempty"`
+	KeyPath               string      `yaml:"key_path,omitempty"`
+	TrustBundlePath       string      `yaml:"trust_bundle,omitempty"`
 }
 
 // EventLogConfig configures JSONL event log output and optional VictoriaLogs forwarding.
 type EventLogConfig struct {
-	Path            string      `yaml:"path,omitempty"`
-	MaxSizeMB       int         `yaml:"max_size_mb,omitempty"`
-	MaxBackups      int         `yaml:"max_backups,omitempty"`
-	ForwardEndpoint string      `yaml:"forward_endpoint,omitempty"`
-	AllowInsecure   *StrictBool `yaml:"allow_insecure_loopback,omitempty"`
-	BearerTokenPath string      `yaml:"bearer_token_path,omitempty"`
+	Path              string      `yaml:"path,omitempty"`
+	MaxSizeMB         int         `yaml:"max_size_mb,omitempty"`
+	MaxBackups        int         `yaml:"max_backups,omitempty"`
+	ForwardEndpoint   string      `yaml:"forward_endpoint,omitempty"`
+	AllowInsecure     *StrictBool `yaml:"allow_insecure_loopback,omitempty"`
+	BearerTokenPath   string      `yaml:"bearer_token_path,omitempty"`
+	AuthorizationFile string      `yaml:"authorization_file,omitempty"`
+	CertPath          string      `yaml:"cert_path,omitempty"`
+	KeyPath           string      `yaml:"key_path,omitempty"`
+	TrustBundlePath   string      `yaml:"trust_bundle,omitempty"`
 }
 
 // AuditLogConfig configures CP group-commit audit logging and optional forwarding.
 type AuditLogConfig struct {
-	Dir             string      `yaml:"dir,omitempty"`
-	MaxSizeMB       int         `yaml:"max_size_mb,omitempty"`
-	MaxBackups      int         `yaml:"max_backups,omitempty"`
-	MinFreeBytes    uint64      `yaml:"min_free_bytes,omitempty"`
-	ForwardEndpoint string      `yaml:"forward_endpoint,omitempty"`
-	AllowInsecure   *StrictBool `yaml:"allow_insecure_loopback,omitempty"`
+	Dir                   string      `yaml:"dir,omitempty"`
+	MaxSizeMB             int         `yaml:"max_size_mb,omitempty"`
+	MaxBackups            int         `yaml:"max_backups,omitempty"`
+	MinFreeBytes          uint64      `yaml:"min_free_bytes,omitempty"`
+	ForwardEndpoint       string      `yaml:"forward_endpoint,omitempty"`
+	AllowInsecure         *StrictBool `yaml:"allow_insecure_loopback,omitempty"`
+	AuthorizationFile     string      `yaml:"authorization_file,omitempty"`
+	CertPath              string      `yaml:"cert_path,omitempty"`
+	KeyPath               string      `yaml:"key_path,omitempty"`
+	TrustBundlePath       string      `yaml:"trust_bundle,omitempty"`
+	ExpectedClientCertSAN string      `yaml:"expected_client_cert_san,omitempty"`
 }
 
 // CLIConfig configures client profiles for `routesight` CLI commands.

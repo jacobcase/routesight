@@ -213,6 +213,7 @@ type MutationReceipt struct {
 	MutationSeq      uint64                 `protobuf:"varint,1,opt,name=mutation_seq,json=mutationSeq,proto3" json:"mutation_seq,omitempty"`
 	AuditRequestHash string                 `protobuf:"bytes,2,opt,name=audit_request_hash,json=auditRequestHash,proto3" json:"audit_request_hash,omitempty"`
 	Generation       uint64                 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	AuditPending     bool                   `protobuf:"varint,4,opt,name=audit_pending,json=auditPending,proto3" json:"audit_pending,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -266,6 +267,13 @@ func (x *MutationReceipt) GetGeneration() uint64 {
 		return x.Generation
 	}
 	return 0
+}
+
+func (x *MutationReceipt) GetAuditPending() bool {
+	if x != nil {
+		return x.AuditPending
+	}
+	return false
 }
 
 // EgressRuleDecision explains how an IP address was evaluated by the 4-layer egress policy.
@@ -355,6 +363,7 @@ func (x *EgressRuleDecision) GetReason() string {
 
 // KeyEntry carries one scoped, HKDF-derived directional pair-key tuple
 // (request + reply) for a specific protocol delivered to an agent inside its bundle.
+// Validity windows are delivered as signed relative durations (never wall-clock times).
 type KeyEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	KeyId         uint32                 `protobuf:"varint,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
@@ -365,6 +374,10 @@ type KeyEntry struct {
 	Primary       bool                   `protobuf:"varint,6,opt,name=primary,proto3" json:"primary,omitempty"`
 	Protocol      string                 `protobuf:"bytes,7,opt,name=protocol,proto3" json:"protocol,omitempty"`                               // "udp" | "tcp-app-ping"
 	ReplyPairKey  []byte                 `protobuf:"bytes,8,opt,name=reply_pair_key,json=replyPairKey,proto3" json:"reply_pair_key,omitempty"` // HKDF reply-direction key
+	Generation    uint64                 `protobuf:"varint,9,opt,name=generation,proto3" json:"generation,omitempty"`
+	ActivatesInNs int64                  `protobuf:"varint,10,opt,name=activates_in_ns,json=activatesInNs,proto3" json:"activates_in_ns,omitempty"`
+	ExpiresInNs   *int64                 `protobuf:"varint,11,opt,name=expires_in_ns,json=expiresInNs,proto3,oneof" json:"expires_in_ns,omitempty"`
+	Revoked       bool                   `protobuf:"varint,12,opt,name=revoked,proto3" json:"revoked,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -455,6 +468,34 @@ func (x *KeyEntry) GetReplyPairKey() []byte {
 	return nil
 }
 
+func (x *KeyEntry) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *KeyEntry) GetActivatesInNs() int64 {
+	if x != nil {
+		return x.ActivatesInNs
+	}
+	return 0
+}
+
+func (x *KeyEntry) GetExpiresInNs() int64 {
+	if x != nil && x.ExpiresInNs != nil {
+		return *x.ExpiresInNs
+	}
+	return 0
+}
+
+func (x *KeyEntry) GetRevoked() bool {
+	if x != nil {
+		return x.Revoked
+	}
+	return false
+}
+
 // ListenerSpec is the typed listener instruction delivered to an agent.
 type ListenerSpec struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
@@ -467,6 +508,16 @@ type ListenerSpec struct {
 	IdleTimeoutMs        *uint64                `protobuf:"varint,7,opt,name=idle_timeout_ms,json=idleTimeoutMs,proto3,oneof" json:"idle_timeout_ms,omitempty"`
 	ReplayStateTotal     *uint32                `protobuf:"varint,8,opt,name=replay_state_total,json=replayStateTotal,proto3,oneof" json:"replay_state_total,omitempty"`
 	ReplayStatePerSource *uint32                `protobuf:"varint,9,opt,name=replay_state_per_source,json=replayStatePerSource,proto3,oneof" json:"replay_state_per_source,omitempty"`
+	AclSourceCidrs       []string               `protobuf:"bytes,10,rep,name=acl_source_cidrs,json=aclSourceCidrs,proto3" json:"acl_source_cidrs,omitempty"`
+	TlsOption            string                 `protobuf:"bytes,11,opt,name=tls_option,json=tlsOption,proto3" json:"tls_option,omitempty"`
+	TlsCaPem             []byte                 `protobuf:"bytes,12,opt,name=tls_ca_pem,json=tlsCaPem,proto3" json:"tls_ca_pem,omitempty"`
+	TlsCertPath          string                 `protobuf:"bytes,13,opt,name=tls_cert_path,json=tlsCertPath,proto3" json:"tls_cert_path,omitempty"`
+	TlsKeyPath           string                 `protobuf:"bytes,14,opt,name=tls_key_path,json=tlsKeyPath,proto3" json:"tls_key_path,omitempty"`
+	TlsServerName        string                 `protobuf:"bytes,15,opt,name=tls_server_name,json=tlsServerName,proto3" json:"tls_server_name,omitempty"`
+	MaxConnsPerSource    *uint32                `protobuf:"varint,16,opt,name=max_conns_per_source,json=maxConnsPerSource,proto3,oneof" json:"max_conns_per_source,omitempty"`
+	ReplayStateIdleGcMs  *uint64                `protobuf:"varint,17,opt,name=replay_state_idle_gc_ms,json=replayStateIdleGcMs,proto3,oneof" json:"replay_state_idle_gc_ms,omitempty"`
+	TcpPostAcceptRate    *float64               `protobuf:"fixed64,18,opt,name=tcp_post_accept_rate,json=tcpPostAcceptRate,proto3,oneof" json:"tcp_post_accept_rate,omitempty"`
+	TcpPostAcceptBurst   *uint32                `protobuf:"varint,19,opt,name=tcp_post_accept_burst,json=tcpPostAcceptBurst,proto3,oneof" json:"tcp_post_accept_burst,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -564,6 +615,76 @@ func (x *ListenerSpec) GetReplayStatePerSource() uint32 {
 	return 0
 }
 
+func (x *ListenerSpec) GetAclSourceCidrs() []string {
+	if x != nil {
+		return x.AclSourceCidrs
+	}
+	return nil
+}
+
+func (x *ListenerSpec) GetTlsOption() string {
+	if x != nil {
+		return x.TlsOption
+	}
+	return ""
+}
+
+func (x *ListenerSpec) GetTlsCaPem() []byte {
+	if x != nil {
+		return x.TlsCaPem
+	}
+	return nil
+}
+
+func (x *ListenerSpec) GetTlsCertPath() string {
+	if x != nil {
+		return x.TlsCertPath
+	}
+	return ""
+}
+
+func (x *ListenerSpec) GetTlsKeyPath() string {
+	if x != nil {
+		return x.TlsKeyPath
+	}
+	return ""
+}
+
+func (x *ListenerSpec) GetTlsServerName() string {
+	if x != nil {
+		return x.TlsServerName
+	}
+	return ""
+}
+
+func (x *ListenerSpec) GetMaxConnsPerSource() uint32 {
+	if x != nil && x.MaxConnsPerSource != nil {
+		return *x.MaxConnsPerSource
+	}
+	return 0
+}
+
+func (x *ListenerSpec) GetReplayStateIdleGcMs() uint64 {
+	if x != nil && x.ReplayStateIdleGcMs != nil {
+		return *x.ReplayStateIdleGcMs
+	}
+	return 0
+}
+
+func (x *ListenerSpec) GetTcpPostAcceptRate() float64 {
+	if x != nil && x.TcpPostAcceptRate != nil {
+		return *x.TcpPostAcceptRate
+	}
+	return 0
+}
+
+func (x *ListenerSpec) GetTcpPostAcceptBurst() uint32 {
+	if x != nil && x.TcpPostAcceptBurst != nil {
+		return *x.TcpPostAcceptBurst
+	}
+	return 0
+}
+
 // TriggerSpec is a compiled cross-probe trigger rule delivered to an agent.
 type TriggerSpec struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
@@ -577,6 +698,8 @@ type TriggerSpec struct {
 	TargetProbeSpec *ProbeSpec             `protobuf:"bytes,8,opt,name=target_probe_spec,json=targetProbeSpec,proto3" json:"target_probe_spec,omitempty"`
 	Count           *uint32                `protobuf:"varint,9,opt,name=count,proto3,oneof" json:"count,omitempty"`
 	IntervalMs      *uint64                `protobuf:"varint,10,opt,name=interval_ms,json=intervalMs,proto3,oneof" json:"interval_ms,omitempty"`
+	TargetAgent     string                 `protobuf:"bytes,11,opt,name=target_agent,json=targetAgent,proto3" json:"target_agent,omitempty"`
+	TargetHost      string                 `protobuf:"bytes,12,opt,name=target_host,json=targetHost,proto3" json:"target_host,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -681,40 +804,72 @@ func (x *TriggerSpec) GetIntervalMs() uint64 {
 	return 0
 }
 
+func (x *TriggerSpec) GetTargetAgent() string {
+	if x != nil {
+		return x.TargetAgent
+	}
+	return ""
+}
+
+func (x *TriggerSpec) GetTargetHost() string {
+	if x != nil {
+		return x.TargetHost
+	}
+	return ""
+}
+
 // ProbeSpec is one concrete scheduled (or trigger-target) probe instruction.
 type ProbeSpec struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	TestSetName          string                 `protobuf:"bytes,1,opt,name=test_set_name,json=testSetName,proto3" json:"test_set_name,omitempty"`
-	ProbeName            string                 `protobuf:"bytes,2,opt,name=probe_name,json=probeName,proto3" json:"probe_name,omitempty"`
-	TargetName           string                 `protobuf:"bytes,3,opt,name=target_name,json=targetName,proto3" json:"target_name,omitempty"`
-	TargetAddress        string                 `protobuf:"bytes,4,opt,name=target_address,json=targetAddress,proto3" json:"target_address,omitempty"`
-	TargetAgent          string                 `protobuf:"bytes,5,opt,name=target_agent,json=targetAgent,proto3" json:"target_agent,omitempty"`
-	TargetAgentId        uint32                 `protobuf:"varint,6,opt,name=target_agent_id,json=targetAgentId,proto3" json:"target_agent_id,omitempty"`
-	TargetPort           uint32                 `protobuf:"varint,7,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
-	ListenerRef          string                 `protobuf:"bytes,8,opt,name=listener_ref,json=listenerRef,proto3" json:"listener_ref,omitempty"`
-	Type                 ProbeType              `protobuf:"varint,9,opt,name=type,proto3,enum=routesight.v1.ProbeType" json:"type,omitempty"`
-	IntervalMs           uint64                 `protobuf:"varint,10,opt,name=interval_ms,json=intervalMs,proto3" json:"interval_ms,omitempty"`
-	TimeoutMs            uint64                 `protobuf:"varint,11,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
-	Count                *uint32                `protobuf:"varint,12,opt,name=count,proto3,oneof" json:"count,omitempty"` // Reserved for wire compatibility; finite fire count lives on TriggerSpec.count.
-	PayloadBytes         *uint32                `protobuf:"varint,13,opt,name=payload_bytes,json=payloadBytes,proto3,oneof" json:"payload_bytes,omitempty"`
-	Dscp                 *uint32                `protobuf:"varint,14,opt,name=dscp,proto3,oneof" json:"dscp,omitempty"`
-	DontFragment         *bool                  `protobuf:"varint,15,opt,name=dont_fragment,json=dontFragment,proto3,oneof" json:"dont_fragment,omitempty"`
-	Auth                 AuthMode               `protobuf:"varint,16,opt,name=auth,proto3,enum=routesight.v1.AuthMode" json:"auth,omitempty"`
-	AppPing              *bool                  `protobuf:"varint,17,opt,name=app_ping,json=appPing,proto3,oneof" json:"app_ping,omitempty"`
-	Bare                 *bool                  `protobuf:"varint,18,opt,name=bare,proto3,oneof" json:"bare,omitempty"`
-	Tls                  *bool                  `protobuf:"varint,19,opt,name=tls,proto3,oneof" json:"tls,omitempty"`
-	TlsServerName        string                 `protobuf:"bytes,20,opt,name=tls_server_name,json=tlsServerName,proto3" json:"tls_server_name,omitempty"`
-	BurstSize            *uint32                `protobuf:"varint,21,opt,name=burst_size,json=burstSize,proto3,oneof" json:"burst_size,omitempty"`
-	BurstSpacingMs       *uint64                `protobuf:"varint,22,opt,name=burst_spacing_ms,json=burstSpacingMs,proto3,oneof" json:"burst_spacing_ms,omitempty"`
-	MaxHops              *uint32                `protobuf:"varint,23,opt,name=max_hops,json=maxHops,proto3,oneof" json:"max_hops,omitempty"`
-	PathProtocol         string                 `protobuf:"bytes,24,opt,name=path_protocol,json=pathProtocol,proto3" json:"path_protocol,omitempty"`
-	MinMtu               *uint32                `protobuf:"varint,25,opt,name=min_mtu,json=minMtu,proto3,oneof" json:"min_mtu,omitempty"`
-	MaxMtu               *uint32                `protobuf:"varint,26,opt,name=max_mtu,json=maxMtu,proto3,oneof" json:"max_mtu,omitempty"`
-	LogIcmpAnomalyEvents *bool                  `protobuf:"varint,27,opt,name=log_icmp_anomaly_events,json=logIcmpAnomalyEvents,proto3,oneof" json:"log_icmp_anomaly_events,omitempty"`
-	Labels               map[string]string      `protobuf:"bytes,28,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Triggers             []*TriggerSpec         `protobuf:"bytes,29,rep,name=triggers,proto3" json:"triggers,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TestSetName   string                 `protobuf:"bytes,1,opt,name=test_set_name,json=testSetName,proto3" json:"test_set_name,omitempty"`
+	ProbeName     string                 `protobuf:"bytes,2,opt,name=probe_name,json=probeName,proto3" json:"probe_name,omitempty"`
+	TargetName    string                 `protobuf:"bytes,3,opt,name=target_name,json=targetName,proto3" json:"target_name,omitempty"`
+	TargetAddress string                 `protobuf:"bytes,4,opt,name=target_address,json=targetAddress,proto3" json:"target_address,omitempty"`
+	TargetAgent   string                 `protobuf:"bytes,5,opt,name=target_agent,json=targetAgent,proto3" json:"target_agent,omitempty"`
+	TargetAgentId uint32                 `protobuf:"varint,6,opt,name=target_agent_id,json=targetAgentId,proto3" json:"target_agent_id,omitempty"`
+	TargetPort    uint32                 `protobuf:"varint,7,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
+	ListenerRef   string                 `protobuf:"bytes,8,opt,name=listener_ref,json=listenerRef,proto3" json:"listener_ref,omitempty"`
+	Type          ProbeType              `protobuf:"varint,9,opt,name=type,proto3,enum=routesight.v1.ProbeType" json:"type,omitempty"`
+	IntervalMs    uint64                 `protobuf:"varint,10,opt,name=interval_ms,json=intervalMs,proto3" json:"interval_ms,omitempty"`
+	TimeoutMs     uint64                 `protobuf:"varint,11,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	// Deprecated: Marked as deprecated in routesight/v1/shared.proto.
+	Count                   *uint32           `protobuf:"varint,12,opt,name=count,proto3,oneof" json:"count,omitempty"` // Finite fire count lives on TriggerSpec.count.
+	PayloadBytes            *uint32           `protobuf:"varint,13,opt,name=payload_bytes,json=payloadBytes,proto3,oneof" json:"payload_bytes,omitempty"`
+	Dscp                    *uint32           `protobuf:"varint,14,opt,name=dscp,proto3,oneof" json:"dscp,omitempty"`
+	DontFragment            *bool             `protobuf:"varint,15,opt,name=dont_fragment,json=dontFragment,proto3,oneof" json:"dont_fragment,omitempty"`
+	Auth                    AuthMode          `protobuf:"varint,16,opt,name=auth,proto3,enum=routesight.v1.AuthMode" json:"auth,omitempty"`
+	AppPing                 *bool             `protobuf:"varint,17,opt,name=app_ping,json=appPing,proto3,oneof" json:"app_ping,omitempty"`
+	Bare                    *bool             `protobuf:"varint,18,opt,name=bare,proto3,oneof" json:"bare,omitempty"`
+	Tls                     *bool             `protobuf:"varint,19,opt,name=tls,proto3,oneof" json:"tls,omitempty"`
+	TlsServerName           string            `protobuf:"bytes,20,opt,name=tls_server_name,json=tlsServerName,proto3" json:"tls_server_name,omitempty"`
+	BurstSize               *uint32           `protobuf:"varint,21,opt,name=burst_size,json=burstSize,proto3,oneof" json:"burst_size,omitempty"`
+	BurstSpacingMs          *uint64           `protobuf:"varint,22,opt,name=burst_spacing_ms,json=burstSpacingMs,proto3,oneof" json:"burst_spacing_ms,omitempty"`
+	MaxHops                 *uint32           `protobuf:"varint,23,opt,name=max_hops,json=maxHops,proto3,oneof" json:"max_hops,omitempty"`
+	PathProtocol            string            `protobuf:"bytes,24,opt,name=path_protocol,json=pathProtocol,proto3" json:"path_protocol,omitempty"`
+	MinMtu                  *uint32           `protobuf:"varint,25,opt,name=min_mtu,json=minMtu,proto3,oneof" json:"min_mtu,omitempty"`
+	MaxMtu                  *uint32           `protobuf:"varint,26,opt,name=max_mtu,json=maxMtu,proto3,oneof" json:"max_mtu,omitempty"`
+	LogIcmpAnomalyEvents    *bool             `protobuf:"varint,27,opt,name=log_icmp_anomaly_events,json=logIcmpAnomalyEvents,proto3,oneof" json:"log_icmp_anomaly_events,omitempty"`
+	Labels                  map[string]string `protobuf:"bytes,28,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Triggers                []*TriggerSpec    `protobuf:"bytes,29,rep,name=triggers,proto3" json:"triggers,omitempty"`
+	Family                  string            `protobuf:"bytes,30,opt,name=family,proto3" json:"family,omitempty"` // "ipv4" | "ipv6"
+	AllowEgress             []string          `protobuf:"bytes,31,rep,name=allow_egress,json=allowEgress,proto3" json:"allow_egress,omitempty"`
+	TlsOption               string            `protobuf:"bytes,32,opt,name=tls_option,json=tlsOption,proto3" json:"tls_option,omitempty"`
+	TlsCaPem                []byte            `protobuf:"bytes,33,opt,name=tls_ca_pem,json=tlsCaPem,proto3" json:"tls_ca_pem,omitempty"`
+	TlsCertPath             string            `protobuf:"bytes,34,opt,name=tls_cert_path,json=tlsCertPath,proto3" json:"tls_cert_path,omitempty"`
+	TlsKeyPath              string            `protobuf:"bytes,35,opt,name=tls_key_path,json=tlsKeyPath,proto3" json:"tls_key_path,omitempty"`
+	Histograms              string            `protobuf:"bytes,36,opt,name=histograms,proto3" json:"histograms,omitempty"` // "full" | "mean"
+	PmtudSizes              []uint32          `protobuf:"varint,37,rep,packed,name=pmtud_sizes,json=pmtudSizes,proto3" json:"pmtud_sizes,omitempty"`
+	SweepIntervalMs         *uint64           `protobuf:"varint,38,opt,name=sweep_interval_ms,json=sweepIntervalMs,proto3,oneof" json:"sweep_interval_ms,omitempty"`
+	IntraSweepPaceMs        *uint64           `protobuf:"varint,39,opt,name=intra_sweep_pace_ms,json=intraSweepPaceMs,proto3,oneof" json:"intra_sweep_pace_ms,omitempty"`
+	ConnectionMaxLifetimeMs *uint64           `protobuf:"varint,40,opt,name=connection_max_lifetime_ms,json=connectionMaxLifetimeMs,proto3,oneof" json:"connection_max_lifetime_ms,omitempty"`
+	TcpUserTimeoutMs        *uint64           `protobuf:"varint,41,opt,name=tcp_user_timeout_ms,json=tcpUserTimeoutMs,proto3,oneof" json:"tcp_user_timeout_ms,omitempty"`
+	AppPingIntervalMs       *uint64           `protobuf:"varint,42,opt,name=app_ping_interval_ms,json=appPingIntervalMs,proto3,oneof" json:"app_ping_interval_ms,omitempty"`
+	SrcSite                 string            `protobuf:"bytes,43,opt,name=src_site,json=srcSite,proto3" json:"src_site,omitempty"`
+	DstSite                 string            `protobuf:"bytes,44,opt,name=dst_site,json=dstSite,proto3" json:"dst_site,omitempty"`
+	Unscheduled             bool              `protobuf:"varint,45,opt,name=unscheduled,proto3" json:"unscheduled,omitempty"`
+	ScheduleJitterMaxMs     *uint64           `protobuf:"varint,46,opt,name=schedule_jitter_max_ms,json=scheduleJitterMaxMs,proto3,oneof" json:"schedule_jitter_max_ms,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *ProbeSpec) Reset() {
@@ -824,6 +979,7 @@ func (x *ProbeSpec) GetTimeoutMs() uint64 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in routesight/v1/shared.proto.
 func (x *ProbeSpec) GetCount() uint32 {
 	if x != nil && x.Count != nil {
 		return *x.Count
@@ -950,13 +1106,134 @@ func (x *ProbeSpec) GetTriggers() []*TriggerSpec {
 	return nil
 }
 
-// EgressPolicySnapshot carries the effective mesh egress rules to an agent for live DNS re-validation.
+func (x *ProbeSpec) GetFamily() string {
+	if x != nil {
+		return x.Family
+	}
+	return ""
+}
+
+func (x *ProbeSpec) GetAllowEgress() []string {
+	if x != nil {
+		return x.AllowEgress
+	}
+	return nil
+}
+
+func (x *ProbeSpec) GetTlsOption() string {
+	if x != nil {
+		return x.TlsOption
+	}
+	return ""
+}
+
+func (x *ProbeSpec) GetTlsCaPem() []byte {
+	if x != nil {
+		return x.TlsCaPem
+	}
+	return nil
+}
+
+func (x *ProbeSpec) GetTlsCertPath() string {
+	if x != nil {
+		return x.TlsCertPath
+	}
+	return ""
+}
+
+func (x *ProbeSpec) GetTlsKeyPath() string {
+	if x != nil {
+		return x.TlsKeyPath
+	}
+	return ""
+}
+
+func (x *ProbeSpec) GetHistograms() string {
+	if x != nil {
+		return x.Histograms
+	}
+	return ""
+}
+
+func (x *ProbeSpec) GetPmtudSizes() []uint32 {
+	if x != nil {
+		return x.PmtudSizes
+	}
+	return nil
+}
+
+func (x *ProbeSpec) GetSweepIntervalMs() uint64 {
+	if x != nil && x.SweepIntervalMs != nil {
+		return *x.SweepIntervalMs
+	}
+	return 0
+}
+
+func (x *ProbeSpec) GetIntraSweepPaceMs() uint64 {
+	if x != nil && x.IntraSweepPaceMs != nil {
+		return *x.IntraSweepPaceMs
+	}
+	return 0
+}
+
+func (x *ProbeSpec) GetConnectionMaxLifetimeMs() uint64 {
+	if x != nil && x.ConnectionMaxLifetimeMs != nil {
+		return *x.ConnectionMaxLifetimeMs
+	}
+	return 0
+}
+
+func (x *ProbeSpec) GetTcpUserTimeoutMs() uint64 {
+	if x != nil && x.TcpUserTimeoutMs != nil {
+		return *x.TcpUserTimeoutMs
+	}
+	return 0
+}
+
+func (x *ProbeSpec) GetAppPingIntervalMs() uint64 {
+	if x != nil && x.AppPingIntervalMs != nil {
+		return *x.AppPingIntervalMs
+	}
+	return 0
+}
+
+func (x *ProbeSpec) GetSrcSite() string {
+	if x != nil {
+		return x.SrcSite
+	}
+	return ""
+}
+
+func (x *ProbeSpec) GetDstSite() string {
+	if x != nil {
+		return x.DstSite
+	}
+	return ""
+}
+
+func (x *ProbeSpec) GetUnscheduled() bool {
+	if x != nil {
+		return x.Unscheduled
+	}
+	return false
+}
+
+func (x *ProbeSpec) GetScheduleJitterMaxMs() uint64 {
+	if x != nil && x.ScheduleJitterMaxMs != nil {
+		return *x.ScheduleJitterMaxMs
+	}
+	return 0
+}
+
+// EgressPolicySnapshot carries the effective mesh egress rules and Layer-0 host-policy bounds to an agent.
 type EgressPolicySnapshot struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	DenylistExclude []string               `protobuf:"bytes,1,rep,name=denylist_exclude,json=denylistExclude,proto3" json:"denylist_exclude,omitempty"`
 	Deny            []string               `protobuf:"bytes,2,rep,name=deny,proto3" json:"deny,omitempty"`
 	Allow           []string               `protobuf:"bytes,3,rep,name=allow,proto3" json:"allow,omitempty"`
 	AddressSets     map[string]*StringList `protobuf:"bytes,4,rep,name=address_sets,json=addressSets,proto3" json:"address_sets,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	EgressRelaxable []string               `protobuf:"bytes,5,rep,name=egress_relaxable,json=egressRelaxable,proto3" json:"egress_relaxable,omitempty"`
+	EgressCeiling   []string               `protobuf:"bytes,6,rep,name=egress_ceiling,json=egressCeiling,proto3" json:"egress_ceiling,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1019,6 +1296,20 @@ func (x *EgressPolicySnapshot) GetAddressSets() map[string]*StringList {
 	return nil
 }
 
+func (x *EgressPolicySnapshot) GetEgressRelaxable() []string {
+	if x != nil {
+		return x.EgressRelaxable
+	}
+	return nil
+}
+
+func (x *EgressPolicySnapshot) GetEgressCeiling() []string {
+	if x != nil {
+		return x.EgressCeiling
+	}
+	return nil
+}
+
 // StringList wraps repeated strings inside map values.
 type StringList struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1066,22 +1357,34 @@ func (x *StringList) GetValues() []string {
 
 // AgentBundle is the complete, self-contained, content-hashed config snapshot for one agent.
 type AgentBundle struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	AgentId              string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	SenderAgentId        uint32                 `protobuf:"varint,2,opt,name=sender_agent_id,json=senderAgentId,proto3" json:"sender_agent_id,omitempty"`
-	KeyEpoch             uint32                 `protobuf:"varint,3,opt,name=key_epoch,json=keyEpoch,proto3" json:"key_epoch,omitempty"`
-	ConfigGeneration     uint64                 `protobuf:"varint,4,opt,name=config_generation,json=configGeneration,proto3" json:"config_generation,omitempty"`
-	InventoryGeneration  uint64                 `protobuf:"varint,5,opt,name=inventory_generation,json=inventoryGeneration,proto3" json:"inventory_generation,omitempty"`
-	PskGeneration        uint64                 `protobuf:"varint,6,opt,name=psk_generation,json=pskGeneration,proto3" json:"psk_generation,omitempty"`
-	VersionToken         string                 `protobuf:"bytes,7,opt,name=version_token,json=versionToken,proto3" json:"version_token,omitempty"`
-	EgressPolicy         *EgressPolicySnapshot  `protobuf:"bytes,8,opt,name=egress_policy,json=egressPolicy,proto3" json:"egress_policy,omitempty"`
-	Listeners            []*ListenerSpec        `protobuf:"bytes,9,rep,name=listeners,proto3" json:"listeners,omitempty"`
-	Probes               []*ProbeSpec           `protobuf:"bytes,10,rep,name=probes,proto3" json:"probes,omitempty"`
-	Keys                 []*KeyEntry            `protobuf:"bytes,11,rep,name=keys,proto3" json:"keys,omitempty"`
-	MaxTriggerChainDepth uint32                 `protobuf:"varint,12,opt,name=max_trigger_chain_depth,json=maxTriggerChainDepth,proto3" json:"max_trigger_chain_depth,omitempty"`
-	MaxTriggerWindowMs   uint64                 `protobuf:"varint,13,opt,name=max_trigger_window_ms,json=maxTriggerWindowMs,proto3" json:"max_trigger_window_ms,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	AgentId                     string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	SenderAgentId               uint32                 `protobuf:"varint,2,opt,name=sender_agent_id,json=senderAgentId,proto3" json:"sender_agent_id,omitempty"`
+	KeyEpoch                    uint32                 `protobuf:"varint,3,opt,name=key_epoch,json=keyEpoch,proto3" json:"key_epoch,omitempty"`
+	ConfigGeneration            uint64                 `protobuf:"varint,4,opt,name=config_generation,json=configGeneration,proto3" json:"config_generation,omitempty"`
+	InventoryGeneration         uint64                 `protobuf:"varint,5,opt,name=inventory_generation,json=inventoryGeneration,proto3" json:"inventory_generation,omitempty"`
+	PskGeneration               uint64                 `protobuf:"varint,6,opt,name=psk_generation,json=pskGeneration,proto3" json:"psk_generation,omitempty"`
+	VersionToken                string                 `protobuf:"bytes,7,opt,name=version_token,json=versionToken,proto3" json:"version_token,omitempty"`
+	EgressPolicy                *EgressPolicySnapshot  `protobuf:"bytes,8,opt,name=egress_policy,json=egressPolicy,proto3" json:"egress_policy,omitempty"`
+	Listeners                   []*ListenerSpec        `protobuf:"bytes,9,rep,name=listeners,proto3" json:"listeners,omitempty"`
+	Probes                      []*ProbeSpec           `protobuf:"bytes,10,rep,name=probes,proto3" json:"probes,omitempty"`
+	Keys                        []*KeyEntry            `protobuf:"bytes,11,rep,name=keys,proto3" json:"keys,omitempty"`
+	MaxTriggerChainDepth        uint32                 `protobuf:"varint,12,opt,name=max_trigger_chain_depth,json=maxTriggerChainDepth,proto3" json:"max_trigger_chain_depth,omitempty"`
+	MaxTriggerWindowMs          uint64                 `protobuf:"varint,13,opt,name=max_trigger_window_ms,json=maxTriggerWindowMs,proto3" json:"max_trigger_window_ms,omitempty"`
+	ReconcileIntervalMs         uint64                 `protobuf:"varint,14,opt,name=reconcile_interval_ms,json=reconcileIntervalMs,proto3" json:"reconcile_interval_ms,omitempty"`
+	InboundSkewGraceMs          uint64                 `protobuf:"varint,15,opt,name=inbound_skew_grace_ms,json=inboundSkewGraceMs,proto3" json:"inbound_skew_grace_ms,omitempty"`
+	InboundDriftGraceMs         uint64                 `protobuf:"varint,16,opt,name=inbound_drift_grace_ms,json=inboundDriftGraceMs,proto3" json:"inbound_drift_grace_ms,omitempty"`
+	TriggerMaxConcurrentFires   uint32                 `protobuf:"varint,17,opt,name=trigger_max_concurrent_fires,json=triggerMaxConcurrentFires,proto3" json:"trigger_max_concurrent_fires,omitempty"`
+	TriggerFireBudget           uint32                 `protobuf:"varint,18,opt,name=trigger_fire_budget,json=triggerFireBudget,proto3" json:"trigger_fire_budget,omitempty"`
+	TriggerEvalDeadlineMs       uint64                 `protobuf:"varint,19,opt,name=trigger_eval_deadline_ms,json=triggerEvalDeadlineMs,proto3" json:"trigger_eval_deadline_ms,omitempty"`
+	ExpectedPpsPerAgent         uint32                 `protobuf:"varint,20,opt,name=expected_pps_per_agent,json=expectedPpsPerAgent,proto3" json:"expected_pps_per_agent,omitempty"`
+	AllowedDscp                 []uint32               `protobuf:"varint,21,rep,packed,name=allowed_dscp,json=allowedDscp,proto3" json:"allowed_dscp,omitempty"`
+	TriggerMaxWindowSamples     uint32                 `protobuf:"varint,22,opt,name=trigger_max_window_samples,json=triggerMaxWindowSamples,proto3" json:"trigger_max_window_samples,omitempty"`
+	IcmperrQueueDepth           uint32                 `protobuf:"varint,23,opt,name=icmperr_queue_depth,json=icmperrQueueDepth,proto3" json:"icmperr_queue_depth,omitempty"`
+	StaleQuoteWindowMs          uint64                 `protobuf:"varint,24,opt,name=stale_quote_window_ms,json=staleQuoteWindowMs,proto3" json:"stale_quote_window_ms,omitempty"`
+	StaleQuoteFutureToleranceMs uint64                 `protobuf:"varint,25,opt,name=stale_quote_future_tolerance_ms,json=staleQuoteFutureToleranceMs,proto3" json:"stale_quote_future_tolerance_ms,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *AgentBundle) Reset() {
@@ -1205,6 +1508,90 @@ func (x *AgentBundle) GetMaxTriggerWindowMs() uint64 {
 	return 0
 }
 
+func (x *AgentBundle) GetReconcileIntervalMs() uint64 {
+	if x != nil {
+		return x.ReconcileIntervalMs
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetInboundSkewGraceMs() uint64 {
+	if x != nil {
+		return x.InboundSkewGraceMs
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetInboundDriftGraceMs() uint64 {
+	if x != nil {
+		return x.InboundDriftGraceMs
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetTriggerMaxConcurrentFires() uint32 {
+	if x != nil {
+		return x.TriggerMaxConcurrentFires
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetTriggerFireBudget() uint32 {
+	if x != nil {
+		return x.TriggerFireBudget
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetTriggerEvalDeadlineMs() uint64 {
+	if x != nil {
+		return x.TriggerEvalDeadlineMs
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetExpectedPpsPerAgent() uint32 {
+	if x != nil {
+		return x.ExpectedPpsPerAgent
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetAllowedDscp() []uint32 {
+	if x != nil {
+		return x.AllowedDscp
+	}
+	return nil
+}
+
+func (x *AgentBundle) GetTriggerMaxWindowSamples() uint32 {
+	if x != nil {
+		return x.TriggerMaxWindowSamples
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetIcmperrQueueDepth() uint32 {
+	if x != nil {
+		return x.IcmperrQueueDepth
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetStaleQuoteWindowMs() uint64 {
+	if x != nil {
+		return x.StaleQuoteWindowMs
+	}
+	return 0
+}
+
+func (x *AgentBundle) GetStaleQuoteFutureToleranceMs() uint64 {
+	if x != nil {
+		return x.StaleQuoteFutureToleranceMs
+	}
+	return 0
+}
+
 var File_routesight_v1_shared_proto protoreflect.FileDescriptor
 
 const file_routesight_v1_shared_proto_rawDesc = "" +
@@ -1217,20 +1604,21 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"\n" +
 	"go_version\x18\x03 \x01(\tR\tgoVersion\x12,\n" +
 	"\x12api_schema_version\x18\x04 \x01(\rR\x10apiSchemaVersion\x12#\n" +
-	"\rfeature_level\x18\x05 \x01(\rR\ffeatureLevelJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x92\x01\n" +
+	"\rfeature_level\x18\x05 \x01(\rR\ffeatureLevelJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xb7\x01\n" +
 	"\x0fMutationReceipt\x12!\n" +
 	"\fmutation_seq\x18\x01 \x01(\x04R\vmutationSeq\x12,\n" +
 	"\x12audit_request_hash\x18\x02 \x01(\tR\x10auditRequestHash\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x03 \x01(\x04R\n" +
-	"generationJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xcc\x01\n" +
+	"generation\x12#\n" +
+	"\raudit_pending\x18\x04 \x01(\bR\fauditPendingJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xcc\x01\n" +
 	"\x12EgressRuleDecision\x12\x18\n" +
 	"\aallowed\x18\x01 \x01(\bR\aallowed\x12\x14\n" +
 	"\x05layer\x18\x02 \x01(\rR\x05layer\x12\x12\n" +
 	"\x04rule\x18\x03 \x01(\tR\x04rule\x12%\n" +
 	"\x0ematched_prefix\x18\x04 \x01(\tR\rmatchedPrefix\x12#\n" +
 	"\rembedded_ipv4\x18\x05 \x01(\tR\fembeddedIpv4\x12\x16\n" +
-	"\x06reason\x18\x06 \x01(\tR\x06reasonJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x91\x02\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reasonJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xae\x03\n" +
 	"\bKeyEntry\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\rR\x05keyId\x12\x1b\n" +
 	"\tkey_epoch\x18\x02 \x01(\rR\bkeyEpoch\x12&\n" +
@@ -1239,7 +1627,15 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"\bpair_key\x18\x05 \x01(\fR\apairKey\x12\x18\n" +
 	"\aprimary\x18\x06 \x01(\bR\aprimary\x12\x1a\n" +
 	"\bprotocol\x18\a \x01(\tR\bprotocol\x12$\n" +
-	"\x0ereply_pair_key\x18\b \x01(\fR\freplyPairKeyJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xb6\x03\n" +
+	"\x0ereply_pair_key\x18\b \x01(\fR\freplyPairKey\x12\x1e\n" +
+	"\n" +
+	"generation\x18\t \x01(\x04R\n" +
+	"generation\x12&\n" +
+	"\x0factivates_in_ns\x18\n" +
+	" \x01(\x03R\ractivatesInNs\x12'\n" +
+	"\rexpires_in_ns\x18\v \x01(\x03H\x00R\vexpiresInNs\x88\x01\x01\x12\x18\n" +
+	"\arevoked\x18\f \x01(\bR\arevokedB\x10\n" +
+	"\x0e_expires_in_nsJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xd2\a\n" +
 	"\fListenerSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\tR\bprotocol\x12\x12\n" +
@@ -1249,12 +1645,30 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"\tmax_conns\x18\x06 \x01(\rH\x00R\bmaxConns\x88\x01\x01\x12+\n" +
 	"\x0fidle_timeout_ms\x18\a \x01(\x04H\x01R\ridleTimeoutMs\x88\x01\x01\x121\n" +
 	"\x12replay_state_total\x18\b \x01(\rH\x02R\x10replayStateTotal\x88\x01\x01\x12:\n" +
-	"\x17replay_state_per_source\x18\t \x01(\rH\x03R\x14replayStatePerSource\x88\x01\x01B\f\n" +
+	"\x17replay_state_per_source\x18\t \x01(\rH\x03R\x14replayStatePerSource\x88\x01\x01\x12(\n" +
+	"\x10acl_source_cidrs\x18\n" +
+	" \x03(\tR\x0eaclSourceCidrs\x12\x1d\n" +
+	"\n" +
+	"tls_option\x18\v \x01(\tR\ttlsOption\x12\x1c\n" +
+	"\n" +
+	"tls_ca_pem\x18\f \x01(\fR\btlsCaPem\x12\"\n" +
+	"\rtls_cert_path\x18\r \x01(\tR\vtlsCertPath\x12 \n" +
+	"\ftls_key_path\x18\x0e \x01(\tR\n" +
+	"tlsKeyPath\x12&\n" +
+	"\x0ftls_server_name\x18\x0f \x01(\tR\rtlsServerName\x124\n" +
+	"\x14max_conns_per_source\x18\x10 \x01(\rH\x04R\x11maxConnsPerSource\x88\x01\x01\x129\n" +
+	"\x17replay_state_idle_gc_ms\x18\x11 \x01(\x04H\x05R\x13replayStateIdleGcMs\x88\x01\x01\x124\n" +
+	"\x14tcp_post_accept_rate\x18\x12 \x01(\x01H\x06R\x11tcpPostAcceptRate\x88\x01\x01\x126\n" +
+	"\x15tcp_post_accept_burst\x18\x13 \x01(\rH\aR\x12tcpPostAcceptBurst\x88\x01\x01B\f\n" +
 	"\n" +
 	"_max_connsB\x12\n" +
 	"\x10_idle_timeout_msB\x15\n" +
 	"\x13_replay_state_totalB\x1a\n" +
-	"\x18_replay_state_per_sourceJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xc7\x03\n" +
+	"\x18_replay_state_per_sourceB\x17\n" +
+	"\x15_max_conns_per_sourceB\x1a\n" +
+	"\x18_replay_state_idle_gc_msB\x17\n" +
+	"\x15_tcp_post_accept_rateB\x18\n" +
+	"\x16_tcp_post_accept_burstJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x8b\x04\n" +
 	"\vTriggerSpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12!\n" +
 	"\fsource_probe\x18\x02 \x01(\tR\vsourceProbe\x12!\n" +
@@ -1270,12 +1684,14 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"\x05count\x18\t \x01(\rH\x02R\x05count\x88\x01\x01\x12$\n" +
 	"\vinterval_ms\x18\n" +
 	" \x01(\x04H\x03R\n" +
-	"intervalMs\x88\x01\x01B\x0f\n" +
+	"intervalMs\x88\x01\x01\x12!\n" +
+	"\ftarget_agent\x18\v \x01(\tR\vtargetAgent\x12\x1f\n" +
+	"\vtarget_host\x18\f \x01(\tR\n" +
+	"targetHostB\x0f\n" +
 	"\r_max_per_hourB\x0f\n" +
 	"\r_pin_dst_addrB\b\n" +
 	"\x06_countB\x0e\n" +
-	"\f_interval_msJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xcb\n" +
-	"\n" +
+	"\f_interval_msJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x8a\x11\n" +
 	"\tProbeSpec\x12\"\n" +
 	"\rtest_set_name\x18\x01 \x01(\tR\vtestSetName\x12\x1d\n" +
 	"\n" +
@@ -1293,8 +1709,8 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	" \x01(\x04R\n" +
 	"intervalMs\x12\x1d\n" +
 	"\n" +
-	"timeout_ms\x18\v \x01(\x04R\ttimeoutMs\x12\x19\n" +
-	"\x05count\x18\f \x01(\rH\x00R\x05count\x88\x01\x01\x12(\n" +
+	"timeout_ms\x18\v \x01(\x04R\ttimeoutMs\x12\x1d\n" +
+	"\x05count\x18\f \x01(\rB\x02\x18\x01H\x00R\x05count\x88\x01\x01\x12(\n" +
 	"\rpayload_bytes\x18\r \x01(\rH\x01R\fpayloadBytes\x88\x01\x01\x12\x17\n" +
 	"\x04dscp\x18\x0e \x01(\rH\x02R\x04dscp\x88\x01\x01\x12(\n" +
 	"\rdont_fragment\x18\x0f \x01(\bH\x03R\fdontFragment\x88\x01\x01\x12+\n" +
@@ -1313,7 +1729,30 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"\amax_mtu\x18\x1a \x01(\rH\vR\x06maxMtu\x88\x01\x01\x12:\n" +
 	"\x17log_icmp_anomaly_events\x18\x1b \x01(\bH\fR\x14logIcmpAnomalyEvents\x88\x01\x01\x12<\n" +
 	"\x06labels\x18\x1c \x03(\v2$.routesight.v1.ProbeSpec.LabelsEntryR\x06labels\x126\n" +
-	"\btriggers\x18\x1d \x03(\v2\x1a.routesight.v1.TriggerSpecR\btriggers\x1a9\n" +
+	"\btriggers\x18\x1d \x03(\v2\x1a.routesight.v1.TriggerSpecR\btriggers\x12\x16\n" +
+	"\x06family\x18\x1e \x01(\tR\x06family\x12!\n" +
+	"\fallow_egress\x18\x1f \x03(\tR\vallowEgress\x12\x1d\n" +
+	"\n" +
+	"tls_option\x18  \x01(\tR\ttlsOption\x12\x1c\n" +
+	"\n" +
+	"tls_ca_pem\x18! \x01(\fR\btlsCaPem\x12\"\n" +
+	"\rtls_cert_path\x18\" \x01(\tR\vtlsCertPath\x12 \n" +
+	"\ftls_key_path\x18# \x01(\tR\n" +
+	"tlsKeyPath\x12\x1e\n" +
+	"\n" +
+	"histograms\x18$ \x01(\tR\n" +
+	"histograms\x12\x1f\n" +
+	"\vpmtud_sizes\x18% \x03(\rR\n" +
+	"pmtudSizes\x12/\n" +
+	"\x11sweep_interval_ms\x18& \x01(\x04H\rR\x0fsweepIntervalMs\x88\x01\x01\x122\n" +
+	"\x13intra_sweep_pace_ms\x18' \x01(\x04H\x0eR\x10intraSweepPaceMs\x88\x01\x01\x12@\n" +
+	"\x1aconnection_max_lifetime_ms\x18( \x01(\x04H\x0fR\x17connectionMaxLifetimeMs\x88\x01\x01\x122\n" +
+	"\x13tcp_user_timeout_ms\x18) \x01(\x04H\x10R\x10tcpUserTimeoutMs\x88\x01\x01\x124\n" +
+	"\x14app_ping_interval_ms\x18* \x01(\x04H\x11R\x11appPingIntervalMs\x88\x01\x01\x12\x19\n" +
+	"\bsrc_site\x18+ \x01(\tR\asrcSite\x12\x19\n" +
+	"\bdst_site\x18, \x01(\tR\adstSite\x12 \n" +
+	"\vunscheduled\x18- \x01(\bR\vunscheduled\x128\n" +
+	"\x16schedule_jitter_max_ms\x18. \x01(\x04H\x12R\x13scheduleJitterMaxMs\x88\x01\x01\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\b\n" +
@@ -1331,18 +1770,26 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	"\b_min_mtuB\n" +
 	"\n" +
 	"\b_max_mtuB\x1a\n" +
-	"\x18_log_icmp_anomaly_eventsJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xaf\x02\n" +
+	"\x18_log_icmp_anomaly_eventsB\x14\n" +
+	"\x12_sweep_interval_msB\x16\n" +
+	"\x14_intra_sweep_pace_msB\x1d\n" +
+	"\x1b_connection_max_lifetime_msB\x16\n" +
+	"\x14_tcp_user_timeout_msB\x17\n" +
+	"\x15_app_ping_interval_msB\x19\n" +
+	"\x17_schedule_jitter_max_msJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x81\x03\n" +
 	"\x14EgressPolicySnapshot\x12)\n" +
 	"\x10denylist_exclude\x18\x01 \x03(\tR\x0fdenylistExclude\x12\x12\n" +
 	"\x04deny\x18\x02 \x03(\tR\x04deny\x12\x14\n" +
 	"\x05allow\x18\x03 \x03(\tR\x05allow\x12W\n" +
-	"\faddress_sets\x18\x04 \x03(\v24.routesight.v1.EgressPolicySnapshot.AddressSetsEntryR\vaddressSets\x1aY\n" +
+	"\faddress_sets\x18\x04 \x03(\v24.routesight.v1.EgressPolicySnapshot.AddressSetsEntryR\vaddressSets\x12)\n" +
+	"\x10egress_relaxable\x18\x05 \x03(\tR\x0fegressRelaxable\x12%\n" +
+	"\x0eegress_ceiling\x18\x06 \x03(\tR\regressCeiling\x1aY\n" +
 	"\x10AddressSetsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12/\n" +
 	"\x05value\x18\x02 \x01(\v2\x19.routesight.v1.StringListR\x05value:\x028\x01J\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"$\n" +
 	"\n" +
 	"StringList\x12\x16\n" +
-	"\x06values\x18\x01 \x03(\tR\x06values\"\xf7\x04\n" +
+	"\x06values\x18\x01 \x03(\tR\x06values\"\xfb\t\n" +
 	"\vAgentBundle\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12&\n" +
 	"\x0fsender_agent_id\x18\x02 \x01(\rR\rsenderAgentId\x12\x1b\n" +
@@ -1357,7 +1804,19 @@ const file_routesight_v1_shared_proto_rawDesc = "" +
 	" \x03(\v2\x18.routesight.v1.ProbeSpecR\x06probes\x12+\n" +
 	"\x04keys\x18\v \x03(\v2\x17.routesight.v1.KeyEntryR\x04keys\x125\n" +
 	"\x17max_trigger_chain_depth\x18\f \x01(\rR\x14maxTriggerChainDepth\x121\n" +
-	"\x15max_trigger_window_ms\x18\r \x01(\x04R\x12maxTriggerWindowMsJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'*M\n" +
+	"\x15max_trigger_window_ms\x18\r \x01(\x04R\x12maxTriggerWindowMs\x122\n" +
+	"\x15reconcile_interval_ms\x18\x0e \x01(\x04R\x13reconcileIntervalMs\x121\n" +
+	"\x15inbound_skew_grace_ms\x18\x0f \x01(\x04R\x12inboundSkewGraceMs\x123\n" +
+	"\x16inbound_drift_grace_ms\x18\x10 \x01(\x04R\x13inboundDriftGraceMs\x12?\n" +
+	"\x1ctrigger_max_concurrent_fires\x18\x11 \x01(\rR\x19triggerMaxConcurrentFires\x12.\n" +
+	"\x13trigger_fire_budget\x18\x12 \x01(\rR\x11triggerFireBudget\x127\n" +
+	"\x18trigger_eval_deadline_ms\x18\x13 \x01(\x04R\x15triggerEvalDeadlineMs\x123\n" +
+	"\x16expected_pps_per_agent\x18\x14 \x01(\rR\x13expectedPpsPerAgent\x12!\n" +
+	"\fallowed_dscp\x18\x15 \x03(\rR\vallowedDscp\x12;\n" +
+	"\x1atrigger_max_window_samples\x18\x16 \x01(\rR\x17triggerMaxWindowSamples\x12.\n" +
+	"\x13icmperr_queue_depth\x18\x17 \x01(\rR\x11icmperrQueueDepth\x121\n" +
+	"\x15stale_quote_window_ms\x18\x18 \x01(\x04R\x12staleQuoteWindowMs\x12D\n" +
+	"\x1fstale_quote_future_tolerance_ms\x18\x19 \x01(\x04R\x1bstaleQuoteFutureToleranceMsJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'*M\n" +
 	"\bAuthMode\x12\x19\n" +
 	"\x15AUTH_MODE_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eAUTH_MODE_HMAC\x10\x01\x12\x12\n" +
@@ -1425,6 +1884,7 @@ func file_routesight_v1_shared_proto_init() {
 	if File_routesight_v1_shared_proto != nil {
 		return
 	}
+	file_routesight_v1_shared_proto_msgTypes[3].OneofWrappers = []any{}
 	file_routesight_v1_shared_proto_msgTypes[4].OneofWrappers = []any{}
 	file_routesight_v1_shared_proto_msgTypes[5].OneofWrappers = []any{}
 	file_routesight_v1_shared_proto_msgTypes[6].OneofWrappers = []any{}

@@ -1,13 +1,15 @@
 // Package output is the sole package in internal/cli permitted to reference
-// os.Stdout and os.Stderr (enforced by internal/lint/importgraph_test.go).
+// os.Stdout, os.Stderr, and os.Stdin (enforced by internal/lint/importgraph_test.go).
 // All untrusted strings are sanitized through internal/render before printing.
 package output
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/jacobcase/routesight/go/internal/render"
@@ -15,16 +17,18 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Streams bundles sanitized stdout/stderr writers and output format selection.
+// Streams bundles sanitized stdout/stderr/stdin writers and output format selection.
 type Streams struct {
-	Out  io.Writer
-	Err  io.Writer
-	JSON bool
+	In    io.Reader
+	Out   io.Writer
+	Err   io.Writer
+	JSON  bool
+	Quiet bool
 }
 
-// Std returns Streams bound to os.Stdout and os.Stderr.
+// Std returns Streams bound to os.Stdin, os.Stdout, and os.Stderr.
 func Std(jsonOut bool) *Streams {
-	return &Streams{Out: os.Stdout, Err: os.Stderr, JSON: jsonOut}
+	return &Streams{In: os.Stdin, Out: os.Stdout, Err: os.Stderr, JSON: jsonOut}
 }
 
 // Println writes a sanitized line to stdout.
@@ -50,6 +54,32 @@ func (s *Streams) Errf(format string, a ...any) {
 	_, _ = fmt.Fprintf(s.Err, format, sanitizeArgs(a)...)
 }
 
+// Bannerf writes a status banner to stderr unless Quiet or JSON output is active.
+func (s *Streams) Bannerf(format string, a ...any) {
+	if s.Quiet || s.JSON {
+		return
+	}
+	s.Errf(format, a...)
+}
+
+// Confirm prompts on stderr and reads a single line from s.In, returning true
+// iff the trimmed response equals expected (or "y"/"yes" when expected == "y").
+func (s *Streams) Confirm(prompt, expected string) bool {
+	if s.In == nil {
+		return false
+	}
+	s.Errf("%s", prompt)
+	sc := bufio.NewScanner(s.In)
+	if !sc.Scan() {
+		return false
+	}
+	ans := strings.TrimSpace(sc.Text())
+	if expected == "y" {
+		return strings.EqualFold(ans, "y") || strings.EqualFold(ans, "yes")
+	}
+	return ans == expected
+}
+
 func sanitizeArgs(a []any) []any {
 	parts := make([]any, len(a))
 	for i, v := range a {
@@ -68,6 +98,16 @@ func sanitizeArgs(a []any) []any {
 // WriteRaw writes raw bytes (e.g. YAML export) to stdout.
 func (s *Streams) WriteRaw(b []byte) {
 	_, _ = s.Out.Write(b)
+}
+
+// WriteSanitizedLines writes raw text lines to stdout after passing every line
+// through render.Untrusted (preventing terminal escape / bidi injection).
+func (s *Streams) WriteSanitizedLines(raw []byte) {
+	sc := bufio.NewScanner(strings.NewReader(string(raw)))
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		_, _ = fmt.Fprintln(s.Out, render.Untrusted(sc.Text()))
+	}
 }
 
 // WriteJSON emits v as a single-line newline-terminated JSON document (NDJSON).

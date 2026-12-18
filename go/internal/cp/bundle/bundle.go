@@ -1,5 +1,6 @@
 // Package bundle renders per-agent AgentBundles with scoped HKDF pair keys,
-// deterministic SHA-256 version tokens, and analytic 32 MiB size bounds
+// relative PSK validity durations, deterministic key-free SHA-256 version tokens,
+// multi-hop cross-protocol trigger resolution, and 32 MiB size bounds
 // (docs/design.md §Config delivery, docs/security-spec.md §Pair keys).
 package bundle
 
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jacobcase/routesight/go/internal/config"
 	"github.com/jacobcase/routesight/go/internal/cp/keys"
@@ -24,10 +26,12 @@ const MaxBundleBytes = 32 * 1024 * 1024
 type RenderInput struct {
 	AgentID    string
 	Validated  *config.ValidatedMesh
+	HostPolicy *config.HostPolicy
 	Meta       store.MetaSnapshot
 	RegMap     map[string]store.AgentRegRecord
 	KeyMgr     *keys.Manager
 	RedactKeys bool
+	Now        time.Time
 }
 
 // Render builds a self-contained, content-hashed AgentBundle for in.AgentID.
@@ -36,37 +40,98 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 	if !ok {
 		return nil, fmt.Errorf("agent %q is not registered", in.AgentID)
 	}
-
-	b := &v1.AgentBundle{
-		AgentId:             in.AgentID,
-		SenderAgentId:       reg.SenderAgentID,
-		KeyEpoch:            reg.KeyEpoch,
-		ConfigGeneration:    in.Meta.MeshGen,
-		InventoryGeneration: in.Meta.InventoryGen,
-		PskGeneration:       in.Meta.PSKGen,
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	effNowNS := now.UnixNano()
+	if in.Meta.MaxLeaderTimeNS > effNowNS {
+		effNowNS = in.Meta.MaxLeaderTimeNS
 	}
 
+	b := &v1.AgentBundle{
+		AgentId:                   in.AgentID,
+		SenderAgentId:             reg.SenderAgentID,
+		KeyEpoch:                  reg.KeyEpoch,
+		ConfigGeneration:          in.Meta.MeshGen,
+		InventoryGeneration:       in.Meta.InventoryGen,
+		PskGeneration:             in.Meta.PSKGen,
+		ReconcileIntervalMs:       uint64((60 * time.Second).Milliseconds()),
+		InboundSkewGraceMs:        uint64((30 * time.Second).Milliseconds()),
+		InboundDriftGraceMs:       uint64((60 * time.Second).Milliseconds()),
+		TriggerMaxConcurrentFires: 32,
+		TriggerFireBudget:         60,
+		TriggerEvalDeadlineMs:     50,
+		TriggerMaxWindowSamples:   10000,
+		AllowedDscp:               []uint32{0},
+	}
+
+	var srcSite string
+	if in.Validated != nil && in.Validated.Inventory != nil {
+		if ag, ok := in.Validated.Inventory.Agents[in.AgentID]; ok {
+			srcSite = ag.Labels["site"]
+			if ag.ReconcileInterval.Duration > 0 {
+				b.ReconcileIntervalMs = uint64(ag.ReconcileInterval.Milliseconds())
+			}
+		}
+	}
+
+	if in.HostPolicy != nil && in.HostPolicy.Ceilings != nil && len(in.HostPolicy.Ceilings.DSCP) > 0 {
+		b.AllowedDscp = make([]uint32, 0, len(in.HostPolicy.Ceilings.DSCP))
+		for _, d := range in.HostPolicy.Ceilings.DSCP {
+			b.AllowedDscp = append(b.AllowedDscp, uint32(d))
+		}
+	}
+
+	driftGrace := 60 * time.Second
 	if in.Validated != nil {
+		mesh := in.Validated.Mesh
 		b.MaxTriggerChainDepth = uint32(in.Validated.Limits.MaxTriggerChainDepth)
 		b.MaxTriggerWindowMs = uint64(in.Validated.Limits.MaxTriggerWindow.Milliseconds())
-		b.EgressPolicy = snapshotEgress(in.Validated.Mesh)
+		b.ExpectedPpsPerAgent = uint32(in.Validated.Limits.MaxPPSPerAgent)
+		if mesh != nil {
+			if mesh.ReconcileInterval.Duration > 0 && b.ReconcileIntervalMs == uint64((60*time.Second).Milliseconds()) {
+				b.ReconcileIntervalMs = uint64(mesh.ReconcileInterval.Milliseconds())
+			}
+			if mesh.InboundSkewGrace.Duration > 0 {
+				b.InboundSkewGraceMs = uint64(mesh.InboundSkewGrace.Milliseconds())
+			}
+			if mesh.InboundDriftGrace.Duration > 0 {
+				driftGrace = mesh.InboundDriftGrace.Duration
+				b.InboundDriftGraceMs = uint64(driftGrace.Milliseconds())
+			}
+			if mesh.TriggersConfig != nil {
+				tc := mesh.TriggersConfig
+				if tc.MaxConcurrentFires > 0 {
+					b.TriggerMaxConcurrentFires = uint32(tc.MaxConcurrentFires)
+				}
+				if tc.FireBudget > 0 {
+					b.TriggerFireBudget = uint32(tc.FireBudget)
+				}
+				if tc.EvalDeadline.Duration > 0 {
+					b.TriggerEvalDeadlineMs = uint64(tc.EvalDeadline.Milliseconds())
+				}
+				if tc.MaxWindowSamples > 0 {
+					b.TriggerMaxWindowSamples = uint32(tc.MaxWindowSamples)
+				}
+			}
+		}
+		b.EgressPolicy = snapshotEgress(mesh, in.HostPolicy)
 
 		if plan, hasPlan := in.Validated.AgentPlans[in.AgentID]; hasPlan {
 			for _, l := range plan.Listeners {
-				b.Listeners = append(b.Listeners, toListenerSpec(l))
+				b.Listeners = append(b.Listeners, toListenerSpec(l, mesh))
 			}
 			for _, inst := range plan.Instances {
-				b.Probes = append(b.Probes, toProbeSpec(inst, in.RegMap))
+				b.Probes = append(b.Probes, toProbeSpec(inst, srcSite, in.Validated, in.RegMap))
 			}
 		}
 	}
 
 	// Derive scoped HKDF directional pair keys (request + reply, separated by protocol)
-	// strictly for active scheduled and trigger-reachable pairs:
-	//   - Outbound HMAC probes targeting another registered agent (src=self, dst=peer)
-	//   - Inbound HMAC listeners receiving probes from peer agents in Validated.AgentPlans (src=peer, dst=self)
+	// strictly for active scheduled and multi-hop trigger-reachable pairs.
 	if in.KeyMgr != nil {
-		activeKeys, _, err := in.KeyMgr.ActiveKeys()
+		activeKeys, _, err := in.KeyMgr.ActiveKeysAt(time.Unix(0, effNowNS), driftGrace)
 		if err != nil {
 			return nil, fmt.Errorf("load active PSKs: %w", err)
 		}
@@ -79,9 +144,9 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 		needed := make(map[pairNeed]struct{})
 
 		addProbeSpecNeeds := func(p *v1.ProbeSpec, srcReg store.AgentRegRecord) {
-			var visit func(ps *v1.ProbeSpec)
-			visit = func(ps *v1.ProbeSpec) {
-				if ps == nil {
+			var visit func(ps *v1.ProbeSpec, depth int)
+			visit = func(ps *v1.ProbeSpec, depth int) {
+				if ps == nil || depth > 4 {
 					return
 				}
 				if ps.Auth == v1.AuthMode_AUTH_MODE_HMAC && ps.TargetAgentId != 0 {
@@ -98,19 +163,17 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 					}
 				}
 				for _, tr := range ps.Triggers {
-					visit(tr.GetTargetProbeSpec())
+					visit(tr.GetTargetProbeSpec(), depth+1)
 				}
 			}
-			visit(p)
+			visit(p, 0)
 		}
 
-		// Outbound pairs initiated by this agent.
 		for _, p := range b.Probes {
 			addProbeSpecNeeds(p, reg)
 		}
 
-		// Inbound pairs targeting this agent's HMAC listeners, scoped strictly to
-		// peers that actually have scheduled or trigger-reachable HMAC probes targeting in.AgentID.
+		// Inbound pairs targeting this agent's HMAC listeners, walking full trigger chains (depth 1..4).
 		hmacListenerProtos := make(map[crypto.Protocol]bool)
 		for _, l := range b.Listeners {
 			if l.Auth != v1.AuthMode_AUTH_MODE_HMAC {
@@ -123,7 +186,7 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 				hmacListenerProtos[crypto.ProtocolTCPAppPing] = true
 			}
 		}
-		if len(hmacListenerProtos) > 0 && in.Validated != nil {
+		if len(hmacListenerProtos) > 0 && in.Validated != nil && in.Validated.Mesh != nil {
 			peerIDs := make([]string, 0, len(in.Validated.AgentPlans))
 			for aid := range in.Validated.AgentPlans {
 				if aid != in.AgentID {
@@ -138,32 +201,42 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 				}
 				peerPlan := in.Validated.AgentPlans[peerID]
 				for _, inst := range peerPlan.Instances {
-					if inst.TargetAgent != in.AgentID {
-						continue
-					}
-					checkProbe := func(pd config.ProbeDef) {
-						if pd.Auth != config.AuthHMAC {
+					var walkProbe func(probeName string, pdef config.ProbeDef, targetAgent string, depth int)
+					walkProbe = func(probeName string, pdef config.ProbeDef, targetAgent string, depth int) {
+						if depth > 4 {
 							return
 						}
-						if proto, ok := probeDefKeyProtocol(pd); ok && hmacListenerProtos[proto] {
-							needed[pairNeed{
-								proto:    proto,
-								srcID:    peerReg.SenderAgentID,
-								dstID:    reg.SenderAgentID,
-								srcEpoch: peerReg.KeyEpoch,
-								dstEpoch: reg.KeyEpoch,
-							}] = struct{}{}
+						if targetAgent == in.AgentID && pdef.Auth == config.AuthHMAC {
+							if proto, ok := probeDefKeyProtocol(pdef); ok && hmacListenerProtos[proto] {
+								needed[pairNeed{
+									proto:    proto,
+									srcID:    peerReg.SenderAgentID,
+									dstID:    reg.SenderAgentID,
+									srcEpoch: peerReg.KeyEpoch,
+									dstEpoch: reg.KeyEpoch,
+								}] = struct{}{}
+							}
+						}
+						for _, tr := range in.Validated.Mesh.Triggers {
+							if tr.SourceProbe != probeName {
+								continue
+							}
+							nextTarget := targetAgent
+							if tr.TargetAgent != "" {
+								nextTarget = tr.TargetAgent
+							} else if tr.TargetHost != "" {
+								nextTarget = ""
+							}
+							if nextDef, ok := in.Validated.Mesh.Probes[tr.TargetProbe]; ok {
+								walkProbe(tr.TargetProbe, nextDef, nextTarget, depth+1)
+							}
 						}
 					}
-					checkProbe(inst.Probe)
-					for _, tr := range inst.Triggers {
-						checkProbe(tr.TargetProbe)
-					}
+					walkProbe(inst.ProbeName, inst.Probe, inst.TargetAgent, 0)
 				}
 			}
 		}
 
-		// Deterministic ordering of derived KeyEntries.
 		needsList := make([]pairNeed, 0, len(needed))
 		for n := range needed {
 			needsList = append(needsList, n)
@@ -182,6 +255,12 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 		})
 
 		for _, ak := range activeKeys {
+			activatesIn := ak.ValidFromNS - effNowNS
+			var expiresIn *int64
+			if ak.ExpiresAtNS > 0 {
+				v := ak.ExpiresAtNS - effNowNS
+				expiresIn = &v
+			}
 			for _, pn := range needsList {
 				reqKey, err := in.KeyMgr.DerivePairKey(ak.KeyID, pn.proto, crypto.DirectionRequest, pn.srcID, pn.dstID, uint64(pn.srcEpoch), uint64(pn.dstEpoch))
 				if err != nil {
@@ -195,6 +274,7 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 				repBytes := append([]byte(nil), repKey[:]...)
 				b.Keys = append(b.Keys, &v1.KeyEntry{
 					KeyId:         ak.KeyID,
+					Generation:    ak.Generation,
 					KeyEpoch:      pn.srcEpoch,
 					SenderAgentId: pn.srcID,
 					PeerAgentId:   pn.dstID,
@@ -202,22 +282,42 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 					ReplyPairKey:  repBytes,
 					Protocol:      protocolString(pn.proto),
 					Primary:       ak.Primary,
+					ActivatesInNs: activatesIn,
+					ExpiresInNs:   expiresIn,
+					Revoked:       ak.Revoked,
 				})
 			}
 		}
 	}
 
-	// Compute deterministic SHA-256 version token over the full (unredacted) bundle
-	// so operator `inspect bundle` matches the live agent's version_token.
+	// Enforce 32 MiB serialized bundle ceiling on the wire payload.
 	b.VersionToken = ""
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(b)
+	wireRaw, err := proto.MarshalOptions{Deterministic: true}.Marshal(b)
 	if err != nil {
 		return nil, fmt.Errorf("marshal bundle: %w", err)
 	}
-	if len(raw) > MaxBundleBytes {
-		return nil, fmt.Errorf("rendered bundle for %s is %d bytes (exceeds 32 MiB ceiling)", in.AgentID, len(raw))
+	if len(wireRaw) > MaxBundleBytes {
+		return nil, &config.CapacityError{
+			AgentID: in.AgentID,
+			Limit:   "bundle_max_bytes",
+			Detail:  fmt.Sprintf("rendered bundle for %s is %d bytes (exceeds 32 MiB ceiling)", in.AgentID, len(wireRaw)),
+		}
 	}
-	sum := sha256.Sum256(raw)
+
+	// Compute deterministic VersionToken WITHOUT raw PairKey/ReplyPairKey bytes or
+	// time-varying relative durations (docs/design.md §301: "never key bytes").
+	hashClone := proto.Clone(b).(*v1.AgentBundle)
+	for _, k := range hashClone.Keys {
+		k.PairKey = nil
+		k.ReplyPairKey = nil
+		k.ActivatesInNs = 0
+		k.ExpiresInNs = nil
+	}
+	hashRaw, err := proto.MarshalOptions{Deterministic: true}.Marshal(hashClone)
+	if err != nil {
+		return nil, fmt.Errorf("marshal bundle for hash: %w", err)
+	}
+	sum := sha256.Sum256(hashRaw)
 	b.VersionToken = hex.EncodeToString(sum[:])
 
 	if in.RedactKeys {
@@ -229,6 +329,31 @@ func Render(in RenderInput) (*v1.AgentBundle, error) {
 		}
 	}
 	return b, nil
+}
+
+// PreflightSizeCheck verifies every active agent's rendered bundle stays under MaxBundleBytes
+// (32 MiB) before committing a MeshConfig or Inventory update.
+func PreflightSizeCheck(validated *config.ValidatedMesh, hp *config.HostPolicy, meta store.MetaSnapshot, regMap map[string]store.AgentRegRecord, keyMgr *keys.Manager) error {
+	if validated == nil {
+		return nil
+	}
+	for aid := range validated.AgentPlans {
+		if _, ok := regMap[aid]; !ok {
+			continue
+		}
+		if _, err := Render(RenderInput{
+			AgentID:    aid,
+			Validated:  validated,
+			HostPolicy: hp,
+			Meta:       meta,
+			RegMap:     regMap,
+			KeyMgr:     keyMgr,
+			RedactKeys: true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func protocolString(p crypto.Protocol) string {
@@ -270,33 +395,57 @@ func probeDefKeyProtocol(pd config.ProbeDef) (crypto.Protocol, bool) {
 	}
 }
 
-func snapshotEgress(m *config.MeshConfig) *v1.EgressPolicySnapshot {
-	if m == nil {
+func snapshotEgress(m *config.MeshConfig, hp *config.HostPolicy) *v1.EgressPolicySnapshot {
+	if m == nil && hp == nil {
 		return nil
 	}
 	snap := &v1.EgressPolicySnapshot{
-		DenylistExclude: append([]string(nil), m.EgressPolicy.DenylistExclude...),
-		Deny:            append([]string(nil), m.EgressPolicy.Deny...),
-		Allow:           append([]string(nil), m.EgressPolicy.Allow...),
-		AddressSets:     make(map[string]*v1.StringList, len(m.AddressSets)),
+		AddressSets: make(map[string]*v1.StringList),
 	}
-	for k, v := range m.AddressSets {
-		snap.AddressSets[k] = &v1.StringList{Values: append([]string(nil), v...)}
+	if m != nil {
+		snap.DenylistExclude = append([]string(nil), m.EgressPolicy.DenylistExclude...)
+		snap.Deny = append([]string(nil), m.EgressPolicy.Deny...)
+		snap.Allow = append([]string(nil), m.EgressPolicy.Allow...)
+		for k, v := range m.AddressSets {
+			snap.AddressSets[k] = &v1.StringList{Values: append([]string(nil), v...)}
+		}
+	}
+	if hp != nil {
+		snap.EgressRelaxable = append([]string(nil), hp.EgressRelaxable...)
+		snap.EgressCeiling = append([]string(nil), hp.EgressCeiling...)
 	}
 	return snap
 }
 
-func toListenerSpec(l config.ResolvedListener) *v1.ListenerSpec {
+func toListenerSpec(l config.ResolvedListener, mesh *config.MeshConfig) *v1.ListenerSpec {
 	spec := &v1.ListenerSpec{
-		Name:     l.Name,
-		Protocol: l.Def.Protocol,
-		Bind:     l.Def.Bind,
-		Port:     uint32(l.Def.Port),
-		Auth:     toProtoAuth(l.Def.Auth),
+		Name:      l.Name,
+		Protocol:  l.Def.Protocol,
+		Bind:      l.Def.Bind,
+		Port:      uint32(l.Def.Port),
+		Auth:      toProtoAuth(l.Def.Auth),
+		TlsOption: l.Def.TLSOption,
+	}
+	if l.Def.ACL != nil && len(l.Def.ACL.SourceCIDRs) > 0 {
+		spec.AclSourceCidrs = append([]string(nil), l.Def.ACL.SourceCIDRs...)
+	}
+	if l.Def.TLSOption != "" && mesh != nil {
+		if opt, ok := mesh.TLSOptions[l.Def.TLSOption]; ok {
+			if opt.CABundlePEM != "" {
+				spec.TlsCaPem = []byte(opt.CABundlePEM)
+			}
+			spec.TlsCertPath = opt.CertPath
+			spec.TlsKeyPath = opt.KeyPath
+			spec.TlsServerName = opt.ServerName
+		}
 	}
 	if l.Def.MaxConns > 0 {
 		v := uint32(l.Def.MaxConns)
 		spec.MaxConns = &v
+	}
+	if l.Def.MaxConnsPerSource > 0 {
+		v := uint32(l.Def.MaxConnsPerSource)
+		spec.MaxConnsPerSource = &v
 	}
 	if l.Def.IdleTimeout.Duration > 0 {
 		v := uint64(l.Def.IdleTimeout.Milliseconds())
@@ -310,17 +459,86 @@ func toListenerSpec(l config.ResolvedListener) *v1.ListenerSpec {
 		v := uint32(l.Def.ReplayStatePerSource)
 		spec.ReplayStatePerSource = &v
 	}
+	if l.Def.ReplayStateIdleGC.Duration > 0 {
+		v := uint64(l.Def.ReplayStateIdleGC.Milliseconds())
+		spec.ReplayStateIdleGcMs = &v
+	}
+	if l.Def.TCPPostAcceptRate > 0 {
+		v := l.Def.TCPPostAcceptRate
+		spec.TcpPostAcceptRate = &v
+	}
+	if l.Def.TCPPostAcceptBurst > 0 {
+		v := uint32(l.Def.TCPPostAcceptBurst)
+		spec.TcpPostAcceptBurst = &v
+	}
 	return spec
 }
 
-func toProbeSpec(inst config.ResolvedInstance, regMap map[string]store.AgentRegRecord) *v1.ProbeSpec {
+func resolveTriggerEndpoint(tr config.TriggerDef, targetProbe config.ProbeDef, fallbackAddr string, fallbackAgent string, fallbackName string, validated *config.ValidatedMesh) (addr string, port uint16, lref string, tgtAgent string, tgtName string) {
+	tgtAgent = fallbackAgent
+	tgtName = fallbackName
+	addr = fallbackAddr
+	if tr.TargetHost != "" {
+		tgtAgent = ""
+		tgtName = tr.TargetHost
+		addr = tr.TargetHost
+	} else if tr.TargetAgent != "" {
+		tgtAgent = tr.TargetAgent
+		tgtName = tr.TargetAgent
+	}
+
+	// Resolve listener_ref and port strictly from the TARGET probe (never inheriting
+	// an incompatible source probe's port/listener_ref — fixes H2).
+	lref = targetProbe.ListenerRef
+	port = targetProbe.Port
+	if lref != "" && validated != nil && validated.Mesh != nil {
+		if ldef, ok := validated.Mesh.Listeners[lref]; ok && port == 0 {
+			port = ldef.Port
+		}
+	}
+	if tgtAgent != "" && validated != nil && validated.Inventory != nil {
+		if ag, ok := validated.Inventory.Agents[tgtAgent]; ok {
+			if lref != "" {
+				if adv, ok := ag.AdvertisedEndpoints[lref]; ok {
+					addr = adv.Address
+					if adv.Port != 0 {
+						port = adv.Port
+					}
+					return addr, port, lref, tgtAgent, tgtName
+				}
+			}
+			if adv, ok := ag.AdvertisedEndpoints["default"]; ok {
+				addr = adv.Address
+				if adv.Port != 0 {
+					port = adv.Port
+				}
+			}
+		}
+	}
+	return addr, port, lref, tgtAgent, tgtName
+}
+
+func toProbeSpec(inst config.ResolvedInstance, srcSite string, validated *config.ValidatedMesh, regMap map[string]store.AgentRegRecord) *v1.ProbeSpec {
+	var mesh *config.MeshConfig
+	var inv *config.Inventory
+	if validated != nil {
+		mesh = validated.Mesh
+		inv = validated.Inventory
+	}
+
 	var targetAgentID uint32
+	var dstSite string
 	if inst.TargetAgent != "" {
 		if r, ok := regMap[inst.TargetAgent]; ok {
 			targetAgentID = r.SenderAgentID
 		}
+		if inv != nil {
+			if ag, ok := inv.Agents[inst.TargetAgent]; ok {
+				dstSite = ag.Labels["site"]
+			}
+		}
 	}
-	spec := probeDefToProto(inst.Probe)
+	spec := probeDefToProto(inst.Probe, mesh)
 	spec.TestSetName = inst.TestSetName
 	spec.ProbeName = inst.ProbeName
 	spec.TargetName = inst.TargetName
@@ -329,65 +547,136 @@ func toProbeSpec(inst config.ResolvedInstance, regMap map[string]store.AgentRegR
 	spec.TargetAgentId = targetAgentID
 	spec.TargetPort = uint32(inst.TargetPort)
 	spec.ListenerRef = inst.ListenerRef
+	spec.SrcSite = srcSite
+	spec.DstSite = dstSite
 	if len(inst.Labels) > 0 {
 		spec.Labels = make(map[string]string, len(inst.Labels))
 		for k, v := range inst.Labels {
 			spec.Labels[k] = v
 		}
 	}
-	for _, tr := range inst.Triggers {
-		targetSpec := probeDefToProto(tr.TargetProbe)
-		targetSpec.TestSetName = inst.TestSetName
-		targetSpec.ProbeName = tr.Def.TargetProbe
-		targetSpec.TargetName = inst.TargetName
-		targetSpec.TargetAddress = inst.TargetAddr
-		targetSpec.TargetAgent = inst.TargetAgent
-		targetSpec.TargetAgentId = targetAgentID
-		targetSpec.TargetPort = uint32(inst.TargetPort)
-		targetSpec.ListenerRef = inst.ListenerRef
-		if len(inst.Labels) > 0 {
-			targetSpec.Labels = make(map[string]string, len(inst.Labels))
-			for k, v := range inst.Labels {
-				targetSpec.Labels[k] = v
+
+	// Build triggers recursively up to depth 4 with cross-protocol target resolution.
+	var attachTriggers func(parent *v1.ProbeSpec, parentProbeName string, depth int)
+	attachTriggers = func(parent *v1.ProbeSpec, parentProbeName string, depth int) {
+		if depth >= 4 || mesh == nil {
+			return
+		}
+		var triggerNames []string
+		if depth == 0 {
+			for _, tr := range inst.Triggers {
+				triggerNames = append(triggerNames, tr.Name)
 			}
+		} else {
+			for tname, tdef := range mesh.Triggers {
+				if tdef.SourceProbe == parentProbeName {
+					triggerNames = append(triggerNames, tname)
+				}
+			}
+			slices.Sort(triggerNames)
 		}
-		ts := &v1.TriggerSpec{
-			Name:            tr.Name,
-			SourceProbe:     tr.Def.SourceProbe,
-			TargetProbe:     tr.Def.TargetProbe,
-			Condition:       tr.Def.Condition,
-			CooldownMs:      uint64(tr.Def.Cooldown.Milliseconds()),
-			TargetProbeSpec: targetSpec,
+		for _, tname := range triggerNames {
+			trDef, ok := mesh.Triggers[tname]
+			if !ok {
+				continue
+			}
+			tgtProbeDef, ok := mesh.Probes[trDef.TargetProbe]
+			if !ok {
+				continue
+			}
+			tAddr, tPort, tLref, tAgent, tName := resolveTriggerEndpoint(
+				trDef, tgtProbeDef, parent.TargetAddress, parent.TargetAgent, parent.TargetName, validated,
+			)
+			var tAgentID uint32
+			var tDstSite string
+			if tAgent != "" {
+				if r, ok := regMap[tAgent]; ok {
+					tAgentID = r.SenderAgentID
+				}
+				if inv != nil {
+					if ag, ok := inv.Agents[tAgent]; ok {
+						tDstSite = ag.Labels["site"]
+					}
+				}
+			}
+			targetSpec := probeDefToProto(tgtProbeDef, mesh)
+			targetSpec.TestSetName = inst.TestSetName
+			targetSpec.ProbeName = trDef.TargetProbe
+			targetSpec.TargetName = tName
+			targetSpec.TargetAddress = tAddr
+			targetSpec.TargetAgent = tAgent
+			targetSpec.TargetAgentId = tAgentID
+			targetSpec.TargetPort = uint32(tPort)
+			targetSpec.ListenerRef = tLref
+			targetSpec.SrcSite = srcSite
+			targetSpec.DstSite = tDstSite
+			if len(inst.Labels) > 0 {
+				targetSpec.Labels = make(map[string]string, len(inst.Labels))
+				for k, v := range inst.Labels {
+					targetSpec.Labels[k] = v
+				}
+			}
+			attachTriggers(targetSpec, trDef.TargetProbe, depth+1)
+
+			ts := &v1.TriggerSpec{
+				Name:            tname,
+				SourceProbe:     trDef.SourceProbe,
+				TargetProbe:     trDef.TargetProbe,
+				Condition:       trDef.Condition,
+				CooldownMs:      uint64(trDef.Cooldown.Milliseconds()),
+				TargetProbeSpec: targetSpec,
+				TargetAgent:     trDef.TargetAgent,
+				TargetHost:      trDef.TargetHost,
+			}
+			if trDef.MaxPerHour > 0 {
+				v := uint32(trDef.MaxPerHour)
+				ts.MaxPerHour = &v
+			}
+			if trDef.PinDstAddr != nil {
+				v := bool(*trDef.PinDstAddr)
+				ts.PinDstAddr = &v
+			}
+			if trDef.Count > 0 {
+				v := uint32(trDef.Count)
+				ts.Count = &v
+			}
+			if trDef.Interval.Duration > 0 {
+				v := uint64(trDef.Interval.Milliseconds())
+				ts.IntervalMs = &v
+			}
+			parent.Triggers = append(parent.Triggers, ts)
 		}
-		if tr.Def.MaxPerHour > 0 {
-			v := uint32(tr.Def.MaxPerHour)
-			ts.MaxPerHour = &v
-		}
-		if tr.Def.PinDstAddr != nil {
-			v := bool(*tr.Def.PinDstAddr)
-			ts.PinDstAddr = &v
-		}
-		if tr.Def.Count > 0 {
-			v := uint32(tr.Def.Count)
-			ts.Count = &v
-		}
-		if tr.Def.Interval.Duration > 0 {
-			v := uint64(tr.Def.Interval.Milliseconds())
-			ts.IntervalMs = &v
-		}
-		spec.Triggers = append(spec.Triggers, ts)
 	}
+	attachTriggers(spec, inst.ProbeName, 0)
 	return spec
 }
 
-func probeDefToProto(p config.ProbeDef) *v1.ProbeSpec {
+func probeDefToProto(p config.ProbeDef, mesh *config.MeshConfig) *v1.ProbeSpec {
 	spec := &v1.ProbeSpec{
 		Type:          toProtoProbeType(p.Type),
+		Family:        p.Family,
 		IntervalMs:    uint64(p.Interval.Milliseconds()),
 		TimeoutMs:     uint64(p.Timeout.Milliseconds()),
 		Auth:          toProtoAuth(p.Auth),
+		TlsOption:     p.TLSOption,
 		TlsServerName: p.TLSServerName,
 		PathProtocol:  p.PathProtocol,
+		Histograms:    p.Histograms,
+		AllowEgress:   append([]string(nil), p.AllowEgress...),
+	}
+	if p.TLSOption != "" && mesh != nil {
+		if opt, ok := mesh.TLSOptions[p.TLSOption]; ok {
+			if opt.CABundlePEM != "" {
+				spec.TlsCaPem = []byte(opt.CABundlePEM)
+			}
+			spec.TlsCertPath = opt.CertPath
+			spec.TlsKeyPath = opt.KeyPath
+			if spec.TlsServerName == "" {
+				spec.TlsServerName = opt.ServerName
+			}
+			t := true
+			spec.Tls = &t
+		}
 	}
 	if p.PayloadBytes > 0 {
 		v := uint32(p.PayloadBytes)
@@ -404,6 +693,18 @@ func probeDefToProto(p config.ProbeDef) *v1.ProbeSpec {
 	if p.AppPing != nil {
 		v := bool(*p.AppPing)
 		spec.AppPing = &v
+	}
+	if p.AppPingInterval.Duration > 0 {
+		v := uint64(p.AppPingInterval.Milliseconds())
+		spec.AppPingIntervalMs = &v
+	}
+	if p.ConnectionMaxLifetime.Duration > 0 {
+		v := uint64(p.ConnectionMaxLifetime.Milliseconds())
+		spec.ConnectionMaxLifetimeMs = &v
+	}
+	if p.TCPUserTimeout.Duration > 0 {
+		v := uint64(p.TCPUserTimeout.Milliseconds())
+		spec.TcpUserTimeoutMs = &v
 	}
 	if p.Bare != nil {
 		v := bool(*p.Bare)
@@ -432,6 +733,21 @@ func probeDefToProto(p config.ProbeDef) *v1.ProbeSpec {
 	if p.MaxMTU > 0 {
 		v := uint32(p.MaxMTU)
 		spec.MaxMtu = &v
+	}
+	for _, sz := range p.PMTUDSizes {
+		spec.PmtudSizes = append(spec.PmtudSizes, uint32(sz))
+	}
+	if p.SweepInterval.Duration > 0 {
+		v := uint64(p.SweepInterval.Milliseconds())
+		spec.SweepIntervalMs = &v
+	}
+	if p.IntraSweepPace.Duration > 0 {
+		v := uint64(p.IntraSweepPace.Milliseconds())
+		spec.IntraSweepPaceMs = &v
+	}
+	if p.ScheduleJitterMax.Duration > 0 {
+		v := uint64(p.ScheduleJitterMax.Milliseconds())
+		spec.ScheduleJitterMaxMs = &v
 	}
 	if p.LogICMPAnomalyEvents != nil {
 		v := bool(*p.LogICMPAnomalyEvents)

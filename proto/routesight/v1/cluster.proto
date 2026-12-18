@@ -2,12 +2,15 @@ syntax = "proto3";
 
 package routesight.v1;
 
+import "routesight/v1/shared.proto";
+
 option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
 
-// ClusterService handles peer-to-peer control-plane membership announcement and forwarding.
+// ClusterService handles peer-to-peer control-plane membership announcement, version check, and forwarding.
 service ClusterService {
   rpc Announce(AnnounceRequest) returns (AnnounceResponse);
   rpc Forward(ForwardRequest) returns (ForwardResponse);
+  rpc GetVersion(ClusterServiceGetVersionRequest) returns (ClusterServiceGetVersionResponse);
 }
 
 message AnnounceRequest {
@@ -16,6 +19,10 @@ message AnnounceRequest {
   string api_address = 3;
   uint32 feature_level = 4;
   string cluster_epoch = 5;
+  string server_id = 6;
+  string identity = 7;
+  string master_key_check_fingerprint = 8;
+  bool check_rejoin_only = 9;
 }
 
 message AnnounceResponse {
@@ -23,6 +30,10 @@ message AnnounceResponse {
   string leader_address = 2;
   string cluster_epoch = 3;
   uint32 feature_level = 4;
+  string role = 5; // "nonvoter" | "voter" | "referral"
+  bool promoted = 6;
+  bool rejoin_eligible = 7;
+  string message = 8;
 }
 
 message ForwardRequest {
@@ -30,8 +41,22 @@ message ForwardRequest {
   bytes payload = 2;
   string principal = 3;
   string role = 4;
+  string principal_type = 5;
+  optional uint32 local_uid = 6;
+  optional int32 local_pid = 7;
+  string cert_san = 8;
+  string cert_fingerprint = 9;
+  string source_ip = 10;
+  string local_file_path = 11;
+  string local_file_sha256 = 12;
 }
 
 message ForwardResponse {
   bytes payload = 1;
+}
+
+message ClusterServiceGetVersionRequest {}
+
+message ClusterServiceGetVersionResponse {
+  BuildVersion version = 1;
 }

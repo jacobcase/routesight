@@ -67,14 +67,14 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
     refetchInterval: 3000,
   })
 
-  // Join VictoriaMetrics loss, p95 RTT, and sample rate vectors by (agent, test_set, probe, target).
+  // Join VictoriaMetrics loss, p95 RTT, and sample rate vectors by (src/agent, family/test_set, probe, dst/target).
   const pairRows = useMemo<PairTelemetryRow[]>(() => {
     const map = new Map<string, PairTelemetryRow>()
     const ensure = (m: Record<string, string>) => {
-      const agent = m.agent || 'unknown'
-      const target = m.target || 'unknown'
+      const agent = m.src || m.agent || 'unknown'
+      const target = m.dst || m.target || 'unknown'
       const probe = m.probe || 'probe'
-      const testSet = m.test_set || ''
+      const testSet = m.family || m.test_set || ''
       const key = `${agent}|${testSet}|${probe}|${target}`
       let row = map.get(key)
       if (!row) {
@@ -308,7 +308,7 @@ export function AuditTelemetryView({ mode }: { mode: 'audit' | 'telemetry' }) {
               />
               <StatTile
                 label="Worst p95 RTT (1m)"
-                help="Highest 95th-percentile round-trip latency across all active pairs computed from routesight_probe_rtt_seconds_bucket."
+                help="Highest 95th-percentile round-trip latency across all active pairs computed from routesight_rtt_seconds_bucket."
                 value={worstRttMs !== null ? `${worstRttMs.toFixed(1)} ms` : '—'}
                 tone={
                   worstRttMs === null

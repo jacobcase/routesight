@@ -19,7 +19,6 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	HostAdmin_GetHostPolicy_FullMethodName       = "/routesight.v1.HostAdmin/GetHostPolicy"
 	HostAdmin_ApplyHostPolicy_FullMethodName     = "/routesight.v1.HostAdmin/ApplyHostPolicy"
 	HostAdmin_RevokeCert_FullMethodName          = "/routesight.v1.HostAdmin/RevokeCert"
 	HostAdmin_ResetHWM_FullMethodName            = "/routesight.v1.HostAdmin/ResetHWM"
@@ -27,7 +26,6 @@ const (
 	HostAdmin_InspectAudit_FullMethodName        = "/routesight.v1.HostAdmin/InspectAudit"
 	HostAdmin_InspectStore_FullMethodName        = "/routesight.v1.HostAdmin/InspectStore"
 	HostAdmin_BootstrapCluster_FullMethodName    = "/routesight.v1.HostAdmin/BootstrapCluster"
-	HostAdmin_RecoverCluster_FullMethodName      = "/routesight.v1.HostAdmin/RecoverCluster"
 	HostAdmin_GetClusterStatus_FullMethodName    = "/routesight.v1.HostAdmin/GetClusterStatus"
 	HostAdmin_JoinVoter_FullMethodName           = "/routesight.v1.HostAdmin/JoinVoter"
 	HostAdmin_RemoveServer_FullMethodName        = "/routesight.v1.HostAdmin/RemoveServer"
@@ -40,10 +38,9 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// HostAdmin serves host-local security policy, revocation, audit inspection,
+// HostAdmin serves host-policy mutations, revocation, audit inspection,
 // and Raft cluster lifecycle operations (default bound to local Unix socket).
 type HostAdminClient interface {
-	GetHostPolicy(ctx context.Context, in *GetHostPolicyRequest, opts ...grpc.CallOption) (*GetHostPolicyResponse, error)
 	ApplyHostPolicy(ctx context.Context, in *ApplyHostPolicyRequest, opts ...grpc.CallOption) (*ApplyHostPolicyResponse, error)
 	RevokeCert(ctx context.Context, in *RevokeCertRequest, opts ...grpc.CallOption) (*RevokeCertResponse, error)
 	ResetHWM(ctx context.Context, in *ResetHWMRequest, opts ...grpc.CallOption) (*ResetHWMResponse, error)
@@ -51,7 +48,6 @@ type HostAdminClient interface {
 	InspectAudit(ctx context.Context, in *InspectAuditRequest, opts ...grpc.CallOption) (*InspectAuditResponse, error)
 	InspectStore(ctx context.Context, in *InspectStoreRequest, opts ...grpc.CallOption) (*InspectStoreResponse, error)
 	BootstrapCluster(ctx context.Context, in *BootstrapClusterRequest, opts ...grpc.CallOption) (*BootstrapClusterResponse, error)
-	RecoverCluster(ctx context.Context, in *RecoverClusterRequest, opts ...grpc.CallOption) (*RecoverClusterResponse, error)
 	GetClusterStatus(ctx context.Context, in *GetClusterStatusRequest, opts ...grpc.CallOption) (*GetClusterStatusResponse, error)
 	JoinVoter(ctx context.Context, in *JoinVoterRequest, opts ...grpc.CallOption) (*JoinVoterResponse, error)
 	RemoveServer(ctx context.Context, in *RemoveServerRequest, opts ...grpc.CallOption) (*RemoveServerResponse, error)
@@ -66,16 +62,6 @@ type hostAdminClient struct {
 
 func NewHostAdminClient(cc grpc.ClientConnInterface) HostAdminClient {
 	return &hostAdminClient{cc}
-}
-
-func (c *hostAdminClient) GetHostPolicy(ctx context.Context, in *GetHostPolicyRequest, opts ...grpc.CallOption) (*GetHostPolicyResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(GetHostPolicyResponse)
-	err := c.cc.Invoke(ctx, HostAdmin_GetHostPolicy_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 func (c *hostAdminClient) ApplyHostPolicy(ctx context.Context, in *ApplyHostPolicyRequest, opts ...grpc.CallOption) (*ApplyHostPolicyResponse, error) {
@@ -148,16 +134,6 @@ func (c *hostAdminClient) BootstrapCluster(ctx context.Context, in *BootstrapClu
 	return out, nil
 }
 
-func (c *hostAdminClient) RecoverCluster(ctx context.Context, in *RecoverClusterRequest, opts ...grpc.CallOption) (*RecoverClusterResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RecoverClusterResponse)
-	err := c.cc.Invoke(ctx, HostAdmin_RecoverCluster_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
 func (c *hostAdminClient) GetClusterStatus(ctx context.Context, in *GetClusterStatusRequest, opts ...grpc.CallOption) (*GetClusterStatusResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetClusterStatusResponse)
@@ -222,10 +198,9 @@ func (c *hostAdminClient) TakeSnapshot(ctx context.Context, in *TakeSnapshotRequ
 // All implementations must embed UnimplementedHostAdminServer
 // for forward compatibility.
 //
-// HostAdmin serves host-local security policy, revocation, audit inspection,
+// HostAdmin serves host-policy mutations, revocation, audit inspection,
 // and Raft cluster lifecycle operations (default bound to local Unix socket).
 type HostAdminServer interface {
-	GetHostPolicy(context.Context, *GetHostPolicyRequest) (*GetHostPolicyResponse, error)
 	ApplyHostPolicy(context.Context, *ApplyHostPolicyRequest) (*ApplyHostPolicyResponse, error)
 	RevokeCert(context.Context, *RevokeCertRequest) (*RevokeCertResponse, error)
 	ResetHWM(context.Context, *ResetHWMRequest) (*ResetHWMResponse, error)
@@ -233,7 +208,6 @@ type HostAdminServer interface {
 	InspectAudit(context.Context, *InspectAuditRequest) (*InspectAuditResponse, error)
 	InspectStore(context.Context, *InspectStoreRequest) (*InspectStoreResponse, error)
 	BootstrapCluster(context.Context, *BootstrapClusterRequest) (*BootstrapClusterResponse, error)
-	RecoverCluster(context.Context, *RecoverClusterRequest) (*RecoverClusterResponse, error)
 	GetClusterStatus(context.Context, *GetClusterStatusRequest) (*GetClusterStatusResponse, error)
 	JoinVoter(context.Context, *JoinVoterRequest) (*JoinVoterResponse, error)
 	RemoveServer(context.Context, *RemoveServerRequest) (*RemoveServerResponse, error)
@@ -250,9 +224,6 @@ type HostAdminServer interface {
 // pointer dereference when methods are called.
 type UnimplementedHostAdminServer struct{}
 
-func (UnimplementedHostAdminServer) GetHostPolicy(context.Context, *GetHostPolicyRequest) (*GetHostPolicyResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetHostPolicy not implemented")
-}
 func (UnimplementedHostAdminServer) ApplyHostPolicy(context.Context, *ApplyHostPolicyRequest) (*ApplyHostPolicyResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ApplyHostPolicy not implemented")
 }
@@ -273,9 +244,6 @@ func (UnimplementedHostAdminServer) InspectStore(context.Context, *InspectStoreR
 }
 func (UnimplementedHostAdminServer) BootstrapCluster(context.Context, *BootstrapClusterRequest) (*BootstrapClusterResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method BootstrapCluster not implemented")
-}
-func (UnimplementedHostAdminServer) RecoverCluster(context.Context, *RecoverClusterRequest) (*RecoverClusterResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method RecoverCluster not implemented")
 }
 func (UnimplementedHostAdminServer) GetClusterStatus(context.Context, *GetClusterStatusRequest) (*GetClusterStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetClusterStatus not implemented")
@@ -314,24 +282,6 @@ func RegisterHostAdminServer(s grpc.ServiceRegistrar, srv HostAdminServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&HostAdmin_ServiceDesc, srv)
-}
-
-func _HostAdmin_GetHostPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetHostPolicyRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(HostAdminServer).GetHostPolicy(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: HostAdmin_GetHostPolicy_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(HostAdminServer).GetHostPolicy(ctx, req.(*GetHostPolicyRequest))
-	}
-	return interceptor(ctx, in, info, handler)
 }
 
 func _HostAdmin_ApplyHostPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -460,24 +410,6 @@ func _HostAdmin_BootstrapCluster_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
-func _HostAdmin_RecoverCluster_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RecoverClusterRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(HostAdminServer).RecoverCluster(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: HostAdmin_RecoverCluster_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(HostAdminServer).RecoverCluster(ctx, req.(*RecoverClusterRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
 func _HostAdmin_GetClusterStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetClusterStatusRequest)
 	if err := dec(in); err != nil {
@@ -594,10 +526,6 @@ var HostAdmin_ServiceDesc = grpc.ServiceDesc{
 	HandlerType: (*HostAdminServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
-			MethodName: "GetHostPolicy",
-			Handler:    _HostAdmin_GetHostPolicy_Handler,
-		},
-		{
 			MethodName: "ApplyHostPolicy",
 			Handler:    _HostAdmin_ApplyHostPolicy_Handler,
 		},
@@ -624,10 +552,6 @@ var HostAdmin_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "BootstrapCluster",
 			Handler:    _HostAdmin_BootstrapCluster_Handler,
-		},
-		{
-			MethodName: "RecoverCluster",
-			Handler:    _HostAdmin_RecoverCluster_Handler,
 		},
 		{
 			MethodName: "GetClusterStatus",

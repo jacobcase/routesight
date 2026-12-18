@@ -19,8 +19,16 @@ message PSKMetadata {
 
   uint32 key_id = 1;
   string fingerprint = 2;
-  string state = 3; // "primary" | "secondary" | "revoked"
+  string state = 3; // "active" | "pending" | "expired" | "revoked"
   uint64 created_generation = 4;
+  string psk_name = 5;
+  uint64 generation = 6;
+  string valid_from = 7;
+  string expires_at = 8;
+  bool revoked = 9;
+  bool emergency = 10;
+  string reason = 11;
+  string idempotency_token = 12;
 }
 
 message ListPSKsRequest {
@@ -36,6 +44,9 @@ message ListPSKsResponse {
 message RotatePSKRequest {
   string reason = 1;
   optional uint64 expected_generation = 2;
+  string psk_name = 3;
+  bool emergency = 4;
+  string idempotency_token = 5;
 }
 
 message RotatePSKResponse {
@@ -46,6 +57,9 @@ message RotatePSKResponse {
 message EmergencyRevokePSKRequest {
   uint32 key_id = 1;
   string reason = 2;
+  string psk_name = 3;
+  optional uint64 expected_generation = 4;
+  string idempotency_token = 5;
 }
 
 message EmergencyRevokePSKResponse {

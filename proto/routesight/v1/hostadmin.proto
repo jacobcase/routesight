@@ -7,10 +7,9 @@ import "routesight/v1/shared.proto";
 
 option go_package = "github.com/jacobcase/routesight/go/internal/proto/v1;v1";
 
-// HostAdmin serves host-local security policy, revocation, audit inspection,
+// HostAdmin serves host-policy mutations, revocation, audit inspection,
 // and Raft cluster lifecycle operations (default bound to local Unix socket).
 service HostAdmin {
-  rpc GetHostPolicy(GetHostPolicyRequest) returns (GetHostPolicyResponse);
   rpc ApplyHostPolicy(ApplyHostPolicyRequest) returns (ApplyHostPolicyResponse);
   rpc RevokeCert(RevokeCertRequest) returns (RevokeCertResponse);
   rpc ResetHWM(ResetHWMRequest) returns (ResetHWMResponse);
@@ -18,7 +17,6 @@ service HostAdmin {
   rpc InspectAudit(InspectAuditRequest) returns (InspectAuditResponse);
   rpc InspectStore(InspectStoreRequest) returns (InspectStoreResponse);
   rpc BootstrapCluster(BootstrapClusterRequest) returns (BootstrapClusterResponse);
-  rpc RecoverCluster(RecoverClusterRequest) returns (RecoverClusterResponse);
   rpc GetClusterStatus(GetClusterStatusRequest) returns (GetClusterStatusResponse);
   rpc JoinVoter(JoinVoterRequest) returns (JoinVoterResponse);
   rpc RemoveServer(RemoveServerRequest) returns (RemoveServerResponse);
@@ -27,17 +25,12 @@ service HostAdmin {
   rpc TakeSnapshot(TakeSnapshotRequest) returns (TakeSnapshotResponse);
 }
 
-message GetHostPolicyRequest {}
-
-message GetHostPolicyResponse {
-  uint64 serial = 1;
-  string sha256 = 2;
-  bytes yaml_bytes = 3;
-}
-
 message ApplyHostPolicyRequest {
   bytes yaml_bytes = 1;
   bool dry_run = 2;
+  string reason = 3;
+  optional uint64 expected_generation = 4;
+  repeated string unrevoke = 5;
 }
 
 message ApplyHostPolicyResponse {
@@ -45,16 +38,19 @@ message ApplyHostPolicyResponse {
   uint64 serial = 2;
   string sha256 = 3;
   bool changed = 4;
+  uint64 generation = 5;
 }
 
 message RevokeCertRequest {
   string cert_serial_hex = 1;
   string reason = 2;
+  string entry = 3; // "sha256:<hex>" | "spki-sha256:<hex>" | "agent:<name>"
 }
 
 message RevokeCertResponse {
   MutationReceipt receipt = 1;
   string cert_serial_hex = 2;
+  string entry = 3;
 }
 
 message ResetHWMRequest {
@@ -65,6 +61,7 @@ message ResetHWMRequest {
 message ResetHWMResponse {
   MutationReceipt receipt = 1;
   uint64 reset_to_generation = 2;
+  bool held = 3;
 }
 
 message CompleteRecoveryRequest {
@@ -102,6 +99,7 @@ message InspectAuditResponse {
 
 message BootstrapClusterRequest {
   bool force = 1;
+  string reason = 2;
 }
 
 message BootstrapClusterResponse {
@@ -110,21 +108,14 @@ message BootstrapClusterResponse {
   string node_id = 3;
 }
 
-message RecoverClusterRequest {
-  string reason = 1;
-  bool confirm = 2;
-}
-
-message RecoverClusterResponse {
-  MutationReceipt receipt = 1;
-  string cluster_epoch = 2;
-}
-
 message ClusterMember {
   string node_id = 1;
   string address = 2;
   string suffrage = 3; // "voter" | "nonvoter"
   bool is_leader = 4;
+  string identity = 5;
+  uint32 feature_level = 6;
+  int64 last_contact_ms = 7;
 }
 
 message GetClusterStatusRequest {}
@@ -140,11 +131,23 @@ message GetClusterStatusResponse {
   string cluster_epoch = 8;
   uint32 feature_level = 9;
   repeated ClusterMember members = 10;
+  bool serving = 11;
+  bool safe_mode = 12;
+  map<string, string> safe_mode_reasons = 13;
+  bool audit_mutations_blocked = 14;
+  string audit_block_reason = 15;
+  bool server_cert_expired = 16;
+  double audit_forwarder_lag_seconds = 17;
+  double clock_skew_seconds = 18;
+  string host_policy_file_refused_reason = 19;
+  int64 leader_last_contact_ms = 20;
 }
 
 message JoinVoterRequest {
   string node_id = 1;
   string address = 2;
+  string identity = 3;
+  string reason = 4;
 }
 
 message JoinVoterResponse {
@@ -153,6 +156,7 @@ message JoinVoterResponse {
 
 message RemoveServerRequest {
   string node_id = 1;
+  string reason = 2;
 }
 
 message RemoveServerResponse {
@@ -161,6 +165,7 @@ message RemoveServerResponse {
 
 message TransferLeadershipRequest {
   string target_node_id = 1;
+  string reason = 2;
 }
 
 message TransferLeadershipResponse {
@@ -170,6 +175,7 @@ message TransferLeadershipResponse {
 
 message UpgradeFeatureLevelRequest {
   uint32 target_feature_level = 1;
+  string reason = 2;
 }
 
 message UpgradeFeatureLevelResponse {
@@ -177,11 +183,14 @@ message UpgradeFeatureLevelResponse {
   uint32 feature_level = 2;
 }
 
-message TakeSnapshotRequest {}
+message TakeSnapshotRequest {
+  string reason = 1;
+}
 
 message TakeSnapshotResponse {
   MutationReceipt receipt = 1;
   uint64 snapshot_index = 2;
+  bytes archive_bytes = 3;
 }
 
 message StoreBucketEntry {

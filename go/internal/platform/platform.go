@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Role identifies a routesight daemon role for default directory paths.
@@ -221,14 +223,17 @@ func HardenStateFile(path string) (healed bool, err error) {
 	return false, nil
 }
 
-// CheckStateDirNotWorldWritable refuses a world-writable StateDirectory.
+// CheckStateDirNotWorldWritable refuses a symlink or world-writable StateDirectory.
 func CheckStateDirNotWorldWritable(dir string) error {
-	st, err := os.Stat(dir)
+	st, err := os.Lstat(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("state directory %s must not be a symlink", dir)
 	}
 	if !st.IsDir() {
 		return fmt.Errorf("%s is not a directory", dir)
@@ -305,9 +310,14 @@ func CheckAgentRoleSeparation() error {
 		}
 	}
 	for _, d := range []string{cpCfg, cpState, cpRun} {
+		if _, err := os.Stat(d); err != nil {
+			continue
+		}
+		if unix.Access(d, unix.W_OK) == nil {
+			return &RoleSeparationError{Code: "cp_secrets_readable", Path: d}
+		}
 		if _, err := os.ReadDir(d); err == nil {
-			// Also check write access; listing a 0700 CP state dir should fail for agent UID.
-			if d == cpState {
+			if d == cpState || d == cpRun {
 				return &RoleSeparationError{Code: "cp_secrets_readable", Path: d}
 			}
 		}
@@ -324,11 +334,24 @@ func CheckAgentRoleSeparation() error {
 
 // CheckCPRoleSeparation symmetrically verifies the CP cannot read/write agent state or connect to agent socket.
 func CheckCPRoleSeparation() error {
-	_, agState, agRun := fixedRoleDirs(RoleAgent)
+	agCfg, agState, agRun := fixedRoleDirs(RoleAgent)
 	p := filepath.Join(agState, "sender.state")
 	if f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
 		_ = f.Close()
 		return &RoleSeparationError{Code: "agent_state_readable", Path: p}
+	}
+	for _, d := range []string{agCfg, agState, agRun} {
+		if _, err := os.Stat(d); err != nil {
+			continue
+		}
+		if unix.Access(d, unix.W_OK) == nil {
+			return &RoleSeparationError{Code: "agent_state_readable", Path: d}
+		}
+		if d == agState || d == agRun {
+			if _, err := os.ReadDir(d); err == nil {
+				return &RoleSeparationError{Code: "agent_state_readable", Path: d}
+			}
+		}
 	}
 	for _, sockName := range []string{"admin.sock", "agent-admin.sock"} {
 		sock := filepath.Join(agRun, sockName)

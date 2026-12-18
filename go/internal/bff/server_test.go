@@ -67,8 +67,8 @@ func TestBFFEndToEndWithDemoCluster(t *testing.T) {
 	if storeResp.Source != "host_admin_direct" {
 		t.Fatalf("expected host_admin_direct, got %q", storeResp.Source)
 	}
-	if len(storeResp.Buckets) != 8 {
-		t.Fatalf("expected 8 bbolt buckets, got %d", len(storeResp.Buckets))
+	if len(storeResp.Buckets) != 13 {
+		t.Fatalf("expected 13 bbolt buckets, got %d", len(storeResp.Buckets))
 	}
 	for _, b := range storeResp.Buckets {
 		if b.Name == "psks" {
@@ -81,10 +81,17 @@ func TestBFFEndToEndWithDemoCluster(t *testing.T) {
 				}
 			}
 		}
+		if b.Name == "key_check" {
+			for _, e := range b.Entries {
+				if !e.Redacted || !strings.Contains(e.ValueText, "[REDACTED]") {
+					t.Fatalf("expected key_check ciphertext to be redacted, got: %+v", e)
+				}
+			}
+		}
 	}
 
 	// 2. CSRF protection must block POST without X-RouteSight-CSRF header.
-	csrfReq := httptest.NewRequest(http.MethodPost, "/api/v1/triggers/validate", strings.NewReader(`{"condition":"loss_rate(\"1m\") > 0.1"}`))
+	csrfReq := httptest.NewRequest(http.MethodPost, "/api/v1/triggers/validate", strings.NewReader(`{"condition":"loss_ratio(\"1m\") > 0.1"}`))
 	csrfRec := httptest.NewRecorder()
 	h.ServeHTTP(csrfRec, csrfReq)
 	if csrfRec.Code != http.StatusForbidden {
@@ -92,7 +99,7 @@ func TestBFFEndToEndWithDemoCluster(t *testing.T) {
 	}
 
 	// 3. Trigger expression validator works with CSRF header.
-	trReq := httptest.NewRequest(http.MethodPost, "/api/v1/triggers/validate", strings.NewReader(`{"condition":"loss_rate(\"1m\") > 0.05 && consecutive_failures() >= 2"}`))
+	trReq := httptest.NewRequest(http.MethodPost, "/api/v1/triggers/validate", strings.NewReader(`{"condition":"loss_ratio(\"1m\") > 0.05 && consecutive_losses >= 2"}`))
 	trReq.Header.Set("X-RouteSight-CSRF", "1")
 	trRec := httptest.NewRecorder()
 	h.ServeHTTP(trRec, trReq)

@@ -12,34 +12,108 @@ interface Clause {
   joiner: '&&' | '||'
 }
 
-const TRIGGER_FUNCS = [
-  { id: 'loss_rate', label: 'loss_rate(window)', arity: 1, hint: '0.0–1.0 (e.g. 0.05 = 5%)' },
-  { id: 'avg_rtt', label: 'avg_rtt(window)', arity: 1, hint: 'seconds (e.g. 0.08 = 80ms)' },
-  { id: 'p95_rtt', label: 'p95_rtt(window)', arity: 1, hint: 'seconds (e.g. 0.12 = 120ms)' },
-  { id: 'p99_rtt', label: 'p99_rtt(window)', arity: 1, hint: 'seconds (e.g. 0.25 = 250ms)' },
-  { id: 'max_rtt', label: 'max_rtt(window)', arity: 1, hint: 'seconds' },
-  { id: 'min_rtt', label: 'min_rtt(window)', arity: 1, hint: 'seconds' },
-  { id: 'jitter_p95', label: 'jitter_p95(window)', arity: 1, hint: 'seconds (e.g. 0.025 = 25ms)' },
-  { id: 'sample_count', label: 'sample_count(window)', arity: 1, hint: 'integer samples' },
-  { id: 'consecutive_failures', label: 'consecutive_failures()', arity: 0, hint: 'integer streak' },
+const TRIGGER_FUNCS: Array<{
+  id: string
+  label: string
+  hasWindow: boolean
+  render: (win: string) => string
+  hint: string
+}> = [
+  {
+    id: 'loss_ratio',
+    label: 'loss_ratio(window)',
+    hasWindow: true,
+    render: (w) => `loss_ratio("${w}")`,
+    hint: '0.0–1.0 (e.g. 0.05 = 5%)',
+  },
+  {
+    id: 'loss_count',
+    label: 'loss_count(window)',
+    hasWindow: true,
+    render: (w) => `loss_count("${w}")`,
+    hint: 'integer lost packets',
+  },
+  {
+    id: 'count',
+    label: 'count(window)',
+    hasWindow: true,
+    render: (w) => `count("${w}")`,
+    hint: 'integer samples',
+  },
+  {
+    id: 'mean_rtt',
+    label: 'mean("rtt_ms", window)',
+    hasWindow: true,
+    render: (w) => `mean("rtt_ms", "${w}")`,
+    hint: 'milliseconds (e.g. 80)',
+  },
+  {
+    id: 'p95_rtt',
+    label: 'quantile("rtt_ms", 0.95, window)',
+    hasWindow: true,
+    render: (w) => `quantile("rtt_ms", 0.95, "${w}")`,
+    hint: 'milliseconds (e.g. 120)',
+  },
+  {
+    id: 'p99_rtt',
+    label: 'quantile("rtt_ms", 0.99, window)',
+    hasWindow: true,
+    render: (w) => `quantile("rtt_ms", 0.99, "${w}")`,
+    hint: 'milliseconds (e.g. 250)',
+  },
+  {
+    id: 'max_rtt',
+    label: 'max("rtt_ms", window)',
+    hasWindow: true,
+    render: (w) => `max("rtt_ms", "${w}")`,
+    hint: 'milliseconds',
+  },
+  {
+    id: 'min_rtt',
+    label: 'min("rtt_ms", window)',
+    hasWindow: true,
+    render: (w) => `min("rtt_ms", "${w}")`,
+    hint: 'milliseconds',
+  },
+  {
+    id: 'ipdv_p95',
+    label: 'quantile("ipdv_upstream_ms", 0.95, window)',
+    hasWindow: true,
+    render: (w) => `quantile("ipdv_upstream_ms", 0.95, "${w}")`,
+    hint: 'milliseconds (e.g. 25)',
+  },
+  {
+    id: 'consecutive_losses',
+    label: 'consecutive_losses',
+    hasWindow: false,
+    render: () => 'consecutive_losses',
+    hint: 'integer streak',
+  },
+  {
+    id: 'consecutive_connect_failures',
+    label: 'consecutive_connect_failures',
+    hasWindow: false,
+    render: () => 'consecutive_connect_failures',
+    hint: 'TCP connect streak',
+  },
 ]
 
 const PRESETS = [
   {
     name: '5% Loss (min 10 samples)',
-    expr: 'loss_rate("1m") > 0.05 && sample_count("1m") >= 10',
+    expr: 'loss_ratio("1m") > 0.05 && count("1m") >= 10',
   },
   {
     name: 'p95 Latency > 100ms',
-    expr: 'p95_rtt("2m") > 0.10 && sample_count("2m") >= 5',
+    expr: 'quantile("rtt_ms", 0.95, "2m") > 100 && count("2m") >= 5',
   },
   {
     name: 'Jitter > 25ms OR 2% Loss',
-    expr: 'jitter_p95("2m") > 0.025 || loss_rate("1m") > 0.02',
+    expr: 'quantile("ipdv_upstream_ms", 0.95, "2m") > 25 || loss_ratio("1m") > 0.02',
   },
   {
-    name: '3 Consecutive Failures',
-    expr: 'consecutive_failures() >= 3',
+    name: '3 Consecutive Losses',
+    expr: 'consecutive_losses >= 3',
   },
 ]
 
@@ -47,7 +121,7 @@ function buildExpr(clauses: Clause[]): string {
   return clauses
     .map((c, idx) => {
       const fnMeta = TRIGGER_FUNCS.find((f) => f.id === c.fn)
-      const call = fnMeta?.arity === 0 ? `${c.fn}()` : `${c.fn}("${c.window || '1m'}")`
+      const call = fnMeta ? fnMeta.render(c.window || '1m') : `${c.fn}("${c.window || '1m'}")`
       const part = `${call} ${c.op} ${c.value}`
       return idx === 0 ? part : `${c.joiner} ${part}`
     })
@@ -65,8 +139,8 @@ export function TriggerConditionBuilder({
 }) {
   const [mode, setMode] = useState<'visual' | 'raw'>('raw')
   const [clauses, setClauses] = useState<Clause[]>([
-    { id: 1, fn: 'loss_rate', window: '1m', op: '>', value: '0.05', joiner: '&&' },
-    { id: 2, fn: 'sample_count', window: '1m', op: '>=', value: '10', joiner: '&&' },
+    { id: 1, fn: 'loss_ratio', window: '1m', op: '>', value: '0.05', joiner: '&&' },
+    { id: 2, fn: 'count', window: '1m', op: '>=', value: '10', joiner: '&&' },
   ])
   const [validation, setValidation] = useState<{
     checking: boolean
@@ -202,7 +276,7 @@ export function TriggerConditionBuilder({
                     </option>
                   ))}
                 </Select>
-                {fnMeta?.arity === 1 && (
+                {fnMeta?.hasWindow && (
                   <Select
                     value={c.window}
                     onChange={(e) => {
@@ -267,7 +341,7 @@ export function TriggerConditionBuilder({
                 ...clauses,
                 {
                   id: Date.now(),
-                  fn: 'sample_count',
+                  fn: 'count',
                   window: '1m',
                   op: '>=',
                   value: '5',
@@ -289,7 +363,7 @@ export function TriggerConditionBuilder({
             onChange={(e) => onChange(e.target.value)}
             rows={2}
             spellCheck={false}
-            placeholder='loss_rate("1m") > 0.05 && sample_count("1m") >= 10'
+            placeholder='loss_ratio("1m") > 0.05 && count("1m") >= 10'
             className="w-full rounded-lg border border-slate-700/90 bg-[#050810] p-2.5 font-mono text-xs text-cyan-200 outline-none focus:border-cyan-500/70"
           />
           <div className="flex flex-wrap gap-1 text-[10px]">
@@ -299,7 +373,7 @@ export function TriggerConditionBuilder({
                 type="button"
                 title={f.hint}
                 onClick={() => {
-                  const snippet = f.arity === 0 ? `${f.id}()` : `${f.id}("1m")`
+                  const snippet = f.render('1m')
                   onChange(value ? `${value} && ${snippet} > 0` : `${snippet} > 0`)
                 }}
                 className="cursor-pointer rounded bg-slate-900 px-1.5 py-0.5 font-mono text-slate-400 hover:bg-slate-800 hover:text-cyan-300"

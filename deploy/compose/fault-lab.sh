@@ -217,13 +217,8 @@ schema_version: 1
 serial: 1
 host_admin_uids: [0, 65532]
 writer_cert_max_lifetime: 48h
-agent_allowlist:
-  - cp-1
-  - cp-2
-  - cp-3
-  - agent-1
-  - agent-2
-  - agent-3
+egress_relaxable:
+  - "172.30.0.0/24"
 cluster_peers:
   - node_id: cp-1
     address: "172.30.0.11:9444"
@@ -235,10 +230,10 @@ cluster_peers:
     address: "172.30.0.13:9444"
     san: "dns:cp-3.cluster.routesight.local"
 principals:
-  admins: ["dns:admin.routesight.local", "uri:cli:*:admin"]
-  operators: ["uri:cli:*"]
-  inventory: ["uri:inventory:*"]
-  agents: ["dns:*.agents.routesight.local"]
+  admins: ["dns:admin.routesight.local", "uri:cli:{name}:admin"]
+  operators: ["uri:cli:{name}"]
+  inventory: ["uri:inventory:{name}"]
+  agents: ["dns:{name}.agents.routesight.local"]
 EOF
 
   for idx in 1 2 3; do
@@ -410,21 +405,21 @@ triggers:
   loss_to_path:
     source_probe: icmp_mesh
     target_probe: path_diag
-    condition: 'loss_rate("30s") > 0.05 && sample_count("30s") >= 5'
+    condition: 'loss_ratio("30s") > 0.05 && count("30s") >= 5'
     cooldown: 30s
     max_per_hour: 30
     pin_dst_addr: true
   jitter_to_pmtud:
     source_probe: udp_mesh
     target_probe: pmtud_diag
-    condition: 'jitter_p95("30s") > 0.025 || loss_rate("30s") > 0.10'
+    condition: 'quantile("ipdv_upstream_ms", 0.95, "30s") > 25 || loss_ratio("30s") > 0.10'
     cooldown: 45s
     max_per_hour: 30
     pin_dst_addr: true
   tcp_fail_to_path:
     source_probe: tcp_mesh
     target_probe: path_diag
-    condition: 'consecutive_failures() >= 2'
+    condition: 'consecutive_losses >= 2'
     cooldown: 30s
     max_per_hour: 30
     pin_dst_addr: true

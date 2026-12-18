@@ -4,6 +4,7 @@ package platform
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -12,7 +13,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -120,13 +120,17 @@ func ApplySocketOpts(raw syscall.RawConn, opts SocketOpts) (clampedBuf bool, err
 			if opts.DontFragment {
 				df = 1
 			}
-			_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_DONTFRAG, df)
+			if err := unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_DONTFRAG, df); err != nil && opts.DontFragment {
+				ctrlErr = err
+			}
 			_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_TOS, int(opts.DSCP)<<2)
 			if opts.RecvPktInfo {
 				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_RECVPKTINFO, 1)
 			}
 			if opts.TTL > 0 {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_TTL, opts.TTL)
+				if err := unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_TTL, opts.TTL); err != nil {
+					ctrlErr = err
+				}
 			}
 			if opts.RecvTTL {
 				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_RECVTTL, 1)
@@ -190,9 +194,6 @@ func GetTCPRetransmits(conn *net.TCPConn) (uint64, error) {
 // NotifySystemd is a no-op on macOS.
 func NotifySystemd(_ string) error { return nil }
 
-// Unused unsafe reference safeguard for platform builds.
-var _ = unsafe.Sizeof(0)
-
 // NewDNSResolver returns the macOS resolver (uses net.DefaultResolver with 30 s TTL fallback
 // when built without Darwin cgo, stripping IPv6 zone IDs).
 func NewDNSResolver() DNSResolver {
@@ -215,7 +216,7 @@ func (d *darwinFallbackResolver) Query(ctx context.Context, name string, ipv6 bo
 	ips, err := d.r.LookupIP(ctx, network, qname)
 	if err != nil {
 		var dnsErr *net.DNSError
-		if ok := errorAs(err, &dnsErr); ok && dnsErr.IsNotFound {
+		if errors.As(err, &dnsErr) && dnsErr.IsNotFound {
 			return DNSResult{Negative: true, NegTTL: 30 * time.Second}, nil
 		}
 		return DNSResult{}, fmt.Errorf("darwin dns lookup %s: %w", name, err)
@@ -233,19 +234,4 @@ func (d *darwinFallbackResolver) Query(ctx context.Context, name string, ipv6 bo
 		return DNSResult{Negative: true, NegTTL: 30 * time.Second}, nil
 	}
 	return DNSResult{Addrs: out, TTL: 30 * time.Second}, nil
-}
-
-func errorAs[T any](err error, target *T) bool {
-	if err == nil {
-		return false
-	}
-	if v, ok := err.(T); ok {
-		*target = v
-		return true
-	}
-	type unwrapper interface{ Unwrap() error }
-	if u, ok := err.(unwrapper); ok {
-		return errorAs(u.Unwrap(), target)
-	}
-	return false
 }

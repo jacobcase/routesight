@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcase/routesight/go/internal/auth"
 	"github.com/jacobcase/routesight/go/internal/bff"
 	"github.com/jacobcase/routesight/go/internal/cli/client"
 	"github.com/jacobcase/routesight/go/internal/config"
@@ -651,29 +652,27 @@ serial: 1
 writer_cert_max_lifetime: 24h
 host_admin_uids: [0, %d]
 principals:
-  admins: ["uri:spiffe://corp.example/admin/*"]
-  operators: ["uri:spiffe://corp.example/ui/*"]
-  inventory: ["uri:spiffe://corp.example/inv/*"]
-  agents: ["uri:spiffe://corp.example/agent/*"]
+  admins: ["uri:spiffe://corp.example/admin/{name}"]
+  operators: ["uri:spiffe://corp.example/ui/{name}"]
+  inventory: ["uri:spiffe://corp.example/inv/{name}"]
+  agents: ["uri:spiffe://corp.example/agent/{name}"]
 `, os.Geteuid())
 	if err := os.WriteFile(hpPath, []byte(hpYAML), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	bTrue := config.StrictBool(true)
 	cpSrv, err := cp.New(cp.Options{
 		Config: &config.CPConfig{
-			Kind:                config.KindCPConfig,
-			SchemaVersion:       1,
-			NodeID:              "cp-ro-1",
-			StateDir:            filepath.Join(dir, "state"),
-			RuntimeDir:          runDir,
-			MasterKeyPath:       mkPath,
-			HostPolicyPath:      hpPath,
-			CertPath:            srvCert,
-			KeyPath:             srvKey,
-			TrustBundlePath:     caPath,
-			BootstrapSingleNode: &bTrue,
+			Kind:            config.KindCPConfig,
+			SchemaVersion:   1,
+			NodeID:          "cp-ro-1",
+			StateDir:        filepath.Join(dir, "state"),
+			RuntimeDir:      runDir,
+			MasterKeyPath:   mkPath,
+			HostPolicyPath:  hpPath,
+			CertPath:        srvCert,
+			KeyPath:         srvKey,
+			TrustBundlePath: caPath,
 			APIListeners: []config.APIListenerConfig{
 				{
 					Name:            "tcp-mtls",
@@ -692,6 +691,11 @@ principals:
 		t.Fatalf("cpSrv.Start: %v", err)
 	}
 	defer func() { _ = cpSrv.Stop() }()
+
+	hostAdminCtx := auth.WithPrincipal(ctx, auth.Principal{Role: auth.RoleHostAdmin, Identity: "uid:0", AuthType: "local_uid"})
+	if _, err := cpSrv.BootstrapCluster(hostAdminCtx, &v1.BootstrapClusterRequest{Reason: "test bootstrap"}); err != nil {
+		t.Fatalf("BootstrapCluster: %v", err)
+	}
 
 	dialOpts := client.DialOptions{
 		Endpoint:        tcpAddr,

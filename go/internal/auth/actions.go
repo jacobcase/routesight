@@ -5,6 +5,7 @@ package auth
 
 import (
 	"fmt"
+	"strings"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -43,6 +44,9 @@ const (
 	ActionAuditRead            Action = "audit.read"
 	ActionStoreRead            Action = "store.read"
 	ActionAgentAdminRead       Action = "agent_admin.read"
+	ActionVersionRead          Action = "version.read"
+	ActionProbeAdhoc           Action = "probe.adhoc"
+	ActionAddressSetsRead      Action = "address_sets.read"
 )
 
 // IsReadOnly reports whether the action does not mutate durable state.
@@ -50,19 +54,21 @@ func (a Action) IsReadOnly() bool {
 	switch a {
 	case ActionAgentFetchConfig, ActionMeshRead, ActionInventoryRead,
 		ActionPSKRead, ActionClusterRead, ActionHostPolicyRead,
-		ActionAuditRead, ActionStoreRead, ActionAgentAdminRead:
+		ActionAuditRead, ActionStoreRead, ActionAgentAdminRead,
+		ActionVersionRead, ActionAddressSetsRead:
 		return true
 	default:
 		return false
 	}
 }
 
-// IsHostAdminOnly reports whether the action requires the local host_admin role.
+// IsHostAdminOnly reports whether the action requires the local_uid or opt-in
+// dedicated host_admin role (docs/security-spec.md §Actions and RPC mapping).
 func (a Action) IsHostAdminOnly() bool {
 	switch a {
-	case ActionHostPolicyRead, ActionHostPolicyWrite, ActionHostRevoke,
-		ActionHostHWMReset, ActionHostRecoveryComplete, ActionAuditRead,
-		ActionStoreRead, ActionClusterAdmin:
+	case ActionHostPolicyWrite, ActionHostRevoke,
+		ActionHostHWMReset, ActionHostRecoveryComplete,
+		ActionAuditRead, ActionStoreRead, ActionClusterAdmin:
 		return true
 	default:
 		return false
@@ -77,27 +83,29 @@ func RoleAllows(r Role, a Action) bool {
 	case RoleAdmin:
 		switch a {
 		case ActionMeshRead, ActionMeshWrite, ActionInventoryRead, ActionInventoryWrite,
-			ActionPSKRead, ActionPSKRotate, ActionClusterRead, ActionHostPolicyRead:
+			ActionPSKRead, ActionPSKRotate, ActionClusterRead, ActionHostPolicyRead,
+			ActionVersionRead, ActionProbeAdhoc, ActionAddressSetsRead:
 			return true
 		default:
 			return false
 		}
 	case RoleInventory:
 		switch a {
-		case ActionMeshRead, ActionInventoryRead, ActionInventoryWrite, ActionClusterRead:
+		case ActionMeshRead, ActionInventoryRead, ActionInventoryWrite, ActionVersionRead:
 			return true
 		default:
 			return false
 		}
 	case RoleOperator:
 		switch a {
-		case ActionMeshRead, ActionInventoryRead, ActionPSKRead, ActionClusterRead:
+		case ActionMeshRead, ActionInventoryRead, ActionPSKRead, ActionClusterRead,
+			ActionHostPolicyRead, ActionVersionRead, ActionProbeAdhoc, ActionAddressSetsRead:
 			return true
 		default:
 			return false
 		}
 	case RoleAgent:
-		return a == ActionAgentFetchConfig
+		return a == ActionAgentFetchConfig || a == ActionVersionRead
 	default:
 		return false
 	}
@@ -121,8 +129,12 @@ var RPCActionMap = map[string]Action{
 	"/routesight.v1.ControlPlane/ListAgents":            ActionInventoryRead,
 	"/routesight.v1.ControlPlane/GetAgentBundle":        ActionMeshRead,
 	"/routesight.v1.ControlPlane/GetStatus":             ActionClusterRead,
-	"/routesight.v1.ControlPlane/GetVersion":            ActionClusterRead,
+	"/routesight.v1.ControlPlane/GetVersion":            ActionVersionRead,
 	"/routesight.v1.ControlPlane/ExplainEgress":         ActionMeshRead,
+	"/routesight.v1.ControlPlane/GetHostPolicy":         ActionHostPolicyRead,
+	"/routesight.v1.ControlPlane/DiffHostPolicy":        ActionHostPolicyRead,
+	"/routesight.v1.ControlPlane/RegisterAdhocProbe":    ActionProbeAdhoc,
+	"/routesight.v1.ControlPlane/InspectAddressSets":    ActionAddressSetsRead,
 
 	// PSKService
 	"/routesight.v1.PSKService/ListPSKs":           ActionPSKRead,
@@ -130,7 +142,6 @@ var RPCActionMap = map[string]Action{
 	"/routesight.v1.PSKService/EmergencyRevokePSK": ActionPSKRotate,
 
 	// HostAdmin service
-	"/routesight.v1.HostAdmin/GetHostPolicy":       ActionHostPolicyRead,
 	"/routesight.v1.HostAdmin/ApplyHostPolicy":     ActionHostPolicyWrite,
 	"/routesight.v1.HostAdmin/RevokeCert":          ActionHostRevoke,
 	"/routesight.v1.HostAdmin/ResetHWM":            ActionHostHWMReset,
@@ -138,7 +149,6 @@ var RPCActionMap = map[string]Action{
 	"/routesight.v1.HostAdmin/InspectAudit":        ActionAuditRead,
 	"/routesight.v1.HostAdmin/InspectStore":        ActionStoreRead,
 	"/routesight.v1.HostAdmin/BootstrapCluster":    ActionClusterAdmin,
-	"/routesight.v1.HostAdmin/RecoverCluster":      ActionClusterAdmin,
 	"/routesight.v1.HostAdmin/GetClusterStatus":    ActionClusterRead,
 	"/routesight.v1.HostAdmin/JoinVoter":           ActionClusterAdmin,
 	"/routesight.v1.HostAdmin/RemoveServer":        ActionClusterAdmin,
@@ -147,8 +157,9 @@ var RPCActionMap = map[string]Action{
 	"/routesight.v1.HostAdmin/TakeSnapshot":        ActionClusterAdmin,
 
 	// ClusterService (peer-to-peer mTLS; authenticated separately by cluster SAN check)
-	"/routesight.v1.ClusterService/Announce": ActionClusterAdmin,
-	"/routesight.v1.ClusterService/Forward":  ActionClusterAdmin,
+	"/routesight.v1.ClusterService/Announce":   ActionClusterAdmin,
+	"/routesight.v1.ClusterService/Forward":    ActionClusterAdmin,
+	"/routesight.v1.ClusterService/GetVersion": ActionClusterAdmin,
 
 	// AgentAdmin service (local agent read-only socket)
 	"/routesight.v1.AgentAdmin/GetStatus":  ActionAgentAdminRead,
@@ -189,7 +200,8 @@ func NewStatusError(code codes.Code, reason, msg string, metadata map[string]str
 
 // CheckInventorySourceOwner enforces per-source ownership for RoleInventory principals.
 // Admins and host_admins may mutate any inventory source; an inventory principal
-// with identity "<src>" or "inventory/<src>" may only mutate source "<src>".
+// with identity "<src>", "inventory/<src>", or exact SAN ending in ":<src>" or "/<src>"
+// may only mutate source "<src>".
 func CheckInventorySourceOwner(p Principal, source string) error {
 	if p.Role != RoleInventory {
 		return nil
@@ -197,7 +209,11 @@ func CheckInventorySourceOwner(p Principal, source string) error {
 	if source == "" {
 		source = "default"
 	}
-	if p.Identity == source || p.Identity == "inventory/"+source {
+	if p.Identity == source || p.Identity == "inventory/"+source || p.Identity == "inventory:"+source {
+		return nil
+	}
+	// Handle exact-match inventory SAN templates like "uri:inventory:k8s-sync" or "dns:k8s-sync.inv.corp".
+	if strings.HasSuffix(p.Identity, ":"+source) || strings.HasSuffix(p.Identity, "/"+source) {
 		return nil
 	}
 	return NewStatusError(codes.PermissionDenied, "SOURCE_NOT_OWNED",

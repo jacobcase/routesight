@@ -21,113 +21,20 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type GetHostPolicyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetHostPolicyRequest) Reset() {
-	*x = GetHostPolicyRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetHostPolicyRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetHostPolicyRequest) ProtoMessage() {}
-
-func (x *GetHostPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetHostPolicyRequest.ProtoReflect.Descriptor instead.
-func (*GetHostPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{0}
-}
-
-type GetHostPolicyResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Serial        uint64                 `protobuf:"varint,1,opt,name=serial,proto3" json:"serial,omitempty"`
-	Sha256        string                 `protobuf:"bytes,2,opt,name=sha256,proto3" json:"sha256,omitempty"`
-	YamlBytes     []byte                 `protobuf:"bytes,3,opt,name=yaml_bytes,json=yamlBytes,proto3" json:"yaml_bytes,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *GetHostPolicyResponse) Reset() {
-	*x = GetHostPolicyResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[1]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *GetHostPolicyResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*GetHostPolicyResponse) ProtoMessage() {}
-
-func (x *GetHostPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[1]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use GetHostPolicyResponse.ProtoReflect.Descriptor instead.
-func (*GetHostPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *GetHostPolicyResponse) GetSerial() uint64 {
-	if x != nil {
-		return x.Serial
-	}
-	return 0
-}
-
-func (x *GetHostPolicyResponse) GetSha256() string {
-	if x != nil {
-		return x.Sha256
-	}
-	return ""
-}
-
-func (x *GetHostPolicyResponse) GetYamlBytes() []byte {
-	if x != nil {
-		return x.YamlBytes
-	}
-	return nil
-}
-
 type ApplyHostPolicyRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	YamlBytes     []byte                 `protobuf:"bytes,1,opt,name=yaml_bytes,json=yamlBytes,proto3" json:"yaml_bytes,omitempty"`
-	DryRun        bool                   `protobuf:"varint,2,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	YamlBytes          []byte                 `protobuf:"bytes,1,opt,name=yaml_bytes,json=yamlBytes,proto3" json:"yaml_bytes,omitempty"`
+	DryRun             bool                   `protobuf:"varint,2,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	Reason             string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	ExpectedGeneration *uint64                `protobuf:"varint,4,opt,name=expected_generation,json=expectedGeneration,proto3,oneof" json:"expected_generation,omitempty"`
+	Unrevoke           []string               `protobuf:"bytes,5,rep,name=unrevoke,proto3" json:"unrevoke,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ApplyHostPolicyRequest) Reset() {
 	*x = ApplyHostPolicyRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[2]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -139,7 +46,7 @@ func (x *ApplyHostPolicyRequest) String() string {
 func (*ApplyHostPolicyRequest) ProtoMessage() {}
 
 func (x *ApplyHostPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[2]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -152,7 +59,7 @@ func (x *ApplyHostPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyHostPolicyRequest.ProtoReflect.Descriptor instead.
 func (*ApplyHostPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{2}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *ApplyHostPolicyRequest) GetYamlBytes() []byte {
@@ -169,19 +76,41 @@ func (x *ApplyHostPolicyRequest) GetDryRun() bool {
 	return false
 }
 
+func (x *ApplyHostPolicyRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *ApplyHostPolicyRequest) GetExpectedGeneration() uint64 {
+	if x != nil && x.ExpectedGeneration != nil {
+		return *x.ExpectedGeneration
+	}
+	return 0
+}
+
+func (x *ApplyHostPolicyRequest) GetUnrevoke() []string {
+	if x != nil {
+		return x.Unrevoke
+	}
+	return nil
+}
+
 type ApplyHostPolicyResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Receipt       *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
 	Serial        uint64                 `protobuf:"varint,2,opt,name=serial,proto3" json:"serial,omitempty"`
 	Sha256        string                 `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
 	Changed       bool                   `protobuf:"varint,4,opt,name=changed,proto3" json:"changed,omitempty"`
+	Generation    uint64                 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ApplyHostPolicyResponse) Reset() {
 	*x = ApplyHostPolicyResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[3]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -193,7 +122,7 @@ func (x *ApplyHostPolicyResponse) String() string {
 func (*ApplyHostPolicyResponse) ProtoMessage() {}
 
 func (x *ApplyHostPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[3]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -206,7 +135,7 @@ func (x *ApplyHostPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApplyHostPolicyResponse.ProtoReflect.Descriptor instead.
 func (*ApplyHostPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{3}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *ApplyHostPolicyResponse) GetReceipt() *MutationReceipt {
@@ -237,17 +166,25 @@ func (x *ApplyHostPolicyResponse) GetChanged() bool {
 	return false
 }
 
+func (x *ApplyHostPolicyResponse) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
 type RevokeCertRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CertSerialHex string                 `protobuf:"bytes,1,opt,name=cert_serial_hex,json=certSerialHex,proto3" json:"cert_serial_hex,omitempty"`
 	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	Entry         string                 `protobuf:"bytes,3,opt,name=entry,proto3" json:"entry,omitempty"` // "sha256:<hex>" | "spki-sha256:<hex>" | "agent:<name>"
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RevokeCertRequest) Reset() {
 	*x = RevokeCertRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[4]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -259,7 +196,7 @@ func (x *RevokeCertRequest) String() string {
 func (*RevokeCertRequest) ProtoMessage() {}
 
 func (x *RevokeCertRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[4]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -272,7 +209,7 @@ func (x *RevokeCertRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeCertRequest.ProtoReflect.Descriptor instead.
 func (*RevokeCertRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{4}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *RevokeCertRequest) GetCertSerialHex() string {
@@ -289,17 +226,25 @@ func (x *RevokeCertRequest) GetReason() string {
 	return ""
 }
 
+func (x *RevokeCertRequest) GetEntry() string {
+	if x != nil {
+		return x.Entry
+	}
+	return ""
+}
+
 type RevokeCertResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Receipt       *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
 	CertSerialHex string                 `protobuf:"bytes,2,opt,name=cert_serial_hex,json=certSerialHex,proto3" json:"cert_serial_hex,omitempty"`
+	Entry         string                 `protobuf:"bytes,3,opt,name=entry,proto3" json:"entry,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RevokeCertResponse) Reset() {
 	*x = RevokeCertResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[5]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -311,7 +256,7 @@ func (x *RevokeCertResponse) String() string {
 func (*RevokeCertResponse) ProtoMessage() {}
 
 func (x *RevokeCertResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[5]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -324,7 +269,7 @@ func (x *RevokeCertResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeCertResponse.ProtoReflect.Descriptor instead.
 func (*RevokeCertResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{5}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *RevokeCertResponse) GetReceipt() *MutationReceipt {
@@ -341,6 +286,13 @@ func (x *RevokeCertResponse) GetCertSerialHex() string {
 	return ""
 }
 
+func (x *RevokeCertResponse) GetEntry() string {
+	if x != nil {
+		return x.Entry
+	}
+	return ""
+}
+
 type ResetHWMRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
@@ -351,7 +303,7 @@ type ResetHWMRequest struct {
 
 func (x *ResetHWMRequest) Reset() {
 	*x = ResetHWMRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[6]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -363,7 +315,7 @@ func (x *ResetHWMRequest) String() string {
 func (*ResetHWMRequest) ProtoMessage() {}
 
 func (x *ResetHWMRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[6]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -376,7 +328,7 @@ func (x *ResetHWMRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetHWMRequest.ProtoReflect.Descriptor instead.
 func (*ResetHWMRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{6}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *ResetHWMRequest) GetReason() string {
@@ -397,13 +349,14 @@ type ResetHWMResponse struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Receipt           *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
 	ResetToGeneration uint64                 `protobuf:"varint,2,opt,name=reset_to_generation,json=resetToGeneration,proto3" json:"reset_to_generation,omitempty"`
+	Held              bool                   `protobuf:"varint,3,opt,name=held,proto3" json:"held,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *ResetHWMResponse) Reset() {
 	*x = ResetHWMResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[7]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -415,7 +368,7 @@ func (x *ResetHWMResponse) String() string {
 func (*ResetHWMResponse) ProtoMessage() {}
 
 func (x *ResetHWMResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[7]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -428,7 +381,7 @@ func (x *ResetHWMResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetHWMResponse.ProtoReflect.Descriptor instead.
 func (*ResetHWMResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{7}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ResetHWMResponse) GetReceipt() *MutationReceipt {
@@ -445,6 +398,13 @@ func (x *ResetHWMResponse) GetResetToGeneration() uint64 {
 	return 0
 }
 
+func (x *ResetHWMResponse) GetHeld() bool {
+	if x != nil {
+		return x.Held
+	}
+	return false
+}
+
 type CompleteRecoveryRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
@@ -454,7 +414,7 @@ type CompleteRecoveryRequest struct {
 
 func (x *CompleteRecoveryRequest) Reset() {
 	*x = CompleteRecoveryRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[8]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -466,7 +426,7 @@ func (x *CompleteRecoveryRequest) String() string {
 func (*CompleteRecoveryRequest) ProtoMessage() {}
 
 func (x *CompleteRecoveryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[8]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -479,7 +439,7 @@ func (x *CompleteRecoveryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteRecoveryRequest.ProtoReflect.Descriptor instead.
 func (*CompleteRecoveryRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{8}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CompleteRecoveryRequest) GetReason() string {
@@ -499,7 +459,7 @@ type CompleteRecoveryResponse struct {
 
 func (x *CompleteRecoveryResponse) Reset() {
 	*x = CompleteRecoveryResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[9]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -511,7 +471,7 @@ func (x *CompleteRecoveryResponse) String() string {
 func (*CompleteRecoveryResponse) ProtoMessage() {}
 
 func (x *CompleteRecoveryResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[9]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -524,7 +484,7 @@ func (x *CompleteRecoveryResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteRecoveryResponse.ProtoReflect.Descriptor instead.
 func (*CompleteRecoveryResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{9}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CompleteRecoveryResponse) GetReceipt() *MutationReceipt {
@@ -559,7 +519,7 @@ type AuditRecordView struct {
 
 func (x *AuditRecordView) Reset() {
 	*x = AuditRecordView{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[10]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -571,7 +531,7 @@ func (x *AuditRecordView) String() string {
 func (*AuditRecordView) ProtoMessage() {}
 
 func (x *AuditRecordView) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[10]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -584,7 +544,7 @@ func (x *AuditRecordView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditRecordView.ProtoReflect.Descriptor instead.
 func (*AuditRecordView) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{10}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *AuditRecordView) GetSeq() uint64 {
@@ -669,7 +629,7 @@ type InspectAuditRequest struct {
 
 func (x *InspectAuditRequest) Reset() {
 	*x = InspectAuditRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[11]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -681,7 +641,7 @@ func (x *InspectAuditRequest) String() string {
 func (*InspectAuditRequest) ProtoMessage() {}
 
 func (x *InspectAuditRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[11]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -694,7 +654,7 @@ func (x *InspectAuditRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectAuditRequest.ProtoReflect.Descriptor instead.
 func (*InspectAuditRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{11}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *InspectAuditRequest) GetSinceSeq() uint64 {
@@ -734,7 +694,7 @@ type InspectAuditResponse struct {
 
 func (x *InspectAuditResponse) Reset() {
 	*x = InspectAuditResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[12]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -746,7 +706,7 @@ func (x *InspectAuditResponse) String() string {
 func (*InspectAuditResponse) ProtoMessage() {}
 
 func (x *InspectAuditResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[12]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -759,7 +719,7 @@ func (x *InspectAuditResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectAuditResponse.ProtoReflect.Descriptor instead.
 func (*InspectAuditResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{12}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *InspectAuditResponse) GetRecords() []*AuditRecordView {
@@ -772,13 +732,14 @@ func (x *InspectAuditResponse) GetRecords() []*AuditRecordView {
 type BootstrapClusterRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Force         bool                   `protobuf:"varint,1,opt,name=force,proto3" json:"force,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BootstrapClusterRequest) Reset() {
 	*x = BootstrapClusterRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[13]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -790,7 +751,7 @@ func (x *BootstrapClusterRequest) String() string {
 func (*BootstrapClusterRequest) ProtoMessage() {}
 
 func (x *BootstrapClusterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[13]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -803,7 +764,7 @@ func (x *BootstrapClusterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BootstrapClusterRequest.ProtoReflect.Descriptor instead.
 func (*BootstrapClusterRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{13}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *BootstrapClusterRequest) GetForce() bool {
@@ -811,6 +772,13 @@ func (x *BootstrapClusterRequest) GetForce() bool {
 		return x.Force
 	}
 	return false
+}
+
+func (x *BootstrapClusterRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
 }
 
 type BootstrapClusterResponse struct {
@@ -824,7 +792,7 @@ type BootstrapClusterResponse struct {
 
 func (x *BootstrapClusterResponse) Reset() {
 	*x = BootstrapClusterResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[14]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -836,7 +804,7 @@ func (x *BootstrapClusterResponse) String() string {
 func (*BootstrapClusterResponse) ProtoMessage() {}
 
 func (x *BootstrapClusterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[14]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -849,7 +817,7 @@ func (x *BootstrapClusterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BootstrapClusterResponse.ProtoReflect.Descriptor instead.
 func (*BootstrapClusterResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{14}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *BootstrapClusterResponse) GetReceipt() *MutationReceipt {
@@ -873,123 +841,22 @@ func (x *BootstrapClusterResponse) GetNodeId() string {
 	return ""
 }
 
-type RecoverClusterRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
-	Confirm       bool                   `protobuf:"varint,2,opt,name=confirm,proto3" json:"confirm,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RecoverClusterRequest) Reset() {
-	*x = RecoverClusterRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[15]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RecoverClusterRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RecoverClusterRequest) ProtoMessage() {}
-
-func (x *RecoverClusterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[15]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RecoverClusterRequest.ProtoReflect.Descriptor instead.
-func (*RecoverClusterRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{15}
-}
-
-func (x *RecoverClusterRequest) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
-func (x *RecoverClusterRequest) GetConfirm() bool {
-	if x != nil {
-		return x.Confirm
-	}
-	return false
-}
-
-type RecoverClusterResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Receipt       *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
-	ClusterEpoch  string                 `protobuf:"bytes,2,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *RecoverClusterResponse) Reset() {
-	*x = RecoverClusterResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[16]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *RecoverClusterResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*RecoverClusterResponse) ProtoMessage() {}
-
-func (x *RecoverClusterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[16]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use RecoverClusterResponse.ProtoReflect.Descriptor instead.
-func (*RecoverClusterResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{16}
-}
-
-func (x *RecoverClusterResponse) GetReceipt() *MutationReceipt {
-	if x != nil {
-		return x.Receipt
-	}
-	return nil
-}
-
-func (x *RecoverClusterResponse) GetClusterEpoch() string {
-	if x != nil {
-		return x.ClusterEpoch
-	}
-	return ""
-}
-
 type ClusterMember struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	Address       string                 `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
 	Suffrage      string                 `protobuf:"bytes,3,opt,name=suffrage,proto3" json:"suffrage,omitempty"` // "voter" | "nonvoter"
 	IsLeader      bool                   `protobuf:"varint,4,opt,name=is_leader,json=isLeader,proto3" json:"is_leader,omitempty"`
+	Identity      string                 `protobuf:"bytes,5,opt,name=identity,proto3" json:"identity,omitempty"`
+	FeatureLevel  uint32                 `protobuf:"varint,6,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
+	LastContactMs int64                  `protobuf:"varint,7,opt,name=last_contact_ms,json=lastContactMs,proto3" json:"last_contact_ms,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ClusterMember) Reset() {
 	*x = ClusterMember{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[17]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1001,7 +868,7 @@ func (x *ClusterMember) String() string {
 func (*ClusterMember) ProtoMessage() {}
 
 func (x *ClusterMember) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[17]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1014,7 +881,7 @@ func (x *ClusterMember) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterMember.ProtoReflect.Descriptor instead.
 func (*ClusterMember) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{17}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ClusterMember) GetNodeId() string {
@@ -1045,6 +912,27 @@ func (x *ClusterMember) GetIsLeader() bool {
 	return false
 }
 
+func (x *ClusterMember) GetIdentity() string {
+	if x != nil {
+		return x.Identity
+	}
+	return ""
+}
+
+func (x *ClusterMember) GetFeatureLevel() uint32 {
+	if x != nil {
+		return x.FeatureLevel
+	}
+	return 0
+}
+
+func (x *ClusterMember) GetLastContactMs() int64 {
+	if x != nil {
+		return x.LastContactMs
+	}
+	return 0
+}
+
 type GetClusterStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -1053,7 +941,7 @@ type GetClusterStatusRequest struct {
 
 func (x *GetClusterStatusRequest) Reset() {
 	*x = GetClusterStatusRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[18]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1065,7 +953,7 @@ func (x *GetClusterStatusRequest) String() string {
 func (*GetClusterStatusRequest) ProtoMessage() {}
 
 func (x *GetClusterStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[18]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1078,28 +966,38 @@ func (x *GetClusterStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClusterStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetClusterStatusRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{18}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{14}
 }
 
 type GetClusterStatusResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	RaftState     string                 `protobuf:"bytes,2,opt,name=raft_state,json=raftState,proto3" json:"raft_state,omitempty"`
-	LeaderId      string                 `protobuf:"bytes,3,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
-	LeaderAddress string                 `protobuf:"bytes,4,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"`
-	Term          uint64                 `protobuf:"varint,5,opt,name=term,proto3" json:"term,omitempty"`
-	LastIndex     uint64                 `protobuf:"varint,6,opt,name=last_index,json=lastIndex,proto3" json:"last_index,omitempty"`
-	AppliedIndex  uint64                 `protobuf:"varint,7,opt,name=applied_index,json=appliedIndex,proto3" json:"applied_index,omitempty"`
-	ClusterEpoch  string                 `protobuf:"bytes,8,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
-	FeatureLevel  uint32                 `protobuf:"varint,9,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
-	Members       []*ClusterMember       `protobuf:"bytes,10,rep,name=members,proto3" json:"members,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	NodeId                      string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	RaftState                   string                 `protobuf:"bytes,2,opt,name=raft_state,json=raftState,proto3" json:"raft_state,omitempty"`
+	LeaderId                    string                 `protobuf:"bytes,3,opt,name=leader_id,json=leaderId,proto3" json:"leader_id,omitempty"`
+	LeaderAddress               string                 `protobuf:"bytes,4,opt,name=leader_address,json=leaderAddress,proto3" json:"leader_address,omitempty"`
+	Term                        uint64                 `protobuf:"varint,5,opt,name=term,proto3" json:"term,omitempty"`
+	LastIndex                   uint64                 `protobuf:"varint,6,opt,name=last_index,json=lastIndex,proto3" json:"last_index,omitempty"`
+	AppliedIndex                uint64                 `protobuf:"varint,7,opt,name=applied_index,json=appliedIndex,proto3" json:"applied_index,omitempty"`
+	ClusterEpoch                string                 `protobuf:"bytes,8,opt,name=cluster_epoch,json=clusterEpoch,proto3" json:"cluster_epoch,omitempty"`
+	FeatureLevel                uint32                 `protobuf:"varint,9,opt,name=feature_level,json=featureLevel,proto3" json:"feature_level,omitempty"`
+	Members                     []*ClusterMember       `protobuf:"bytes,10,rep,name=members,proto3" json:"members,omitempty"`
+	Serving                     bool                   `protobuf:"varint,11,opt,name=serving,proto3" json:"serving,omitempty"`
+	SafeMode                    bool                   `protobuf:"varint,12,opt,name=safe_mode,json=safeMode,proto3" json:"safe_mode,omitempty"`
+	SafeModeReasons             map[string]string      `protobuf:"bytes,13,rep,name=safe_mode_reasons,json=safeModeReasons,proto3" json:"safe_mode_reasons,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	AuditMutationsBlocked       bool                   `protobuf:"varint,14,opt,name=audit_mutations_blocked,json=auditMutationsBlocked,proto3" json:"audit_mutations_blocked,omitempty"`
+	AuditBlockReason            string                 `protobuf:"bytes,15,opt,name=audit_block_reason,json=auditBlockReason,proto3" json:"audit_block_reason,omitempty"`
+	ServerCertExpired           bool                   `protobuf:"varint,16,opt,name=server_cert_expired,json=serverCertExpired,proto3" json:"server_cert_expired,omitempty"`
+	AuditForwarderLagSeconds    float64                `protobuf:"fixed64,17,opt,name=audit_forwarder_lag_seconds,json=auditForwarderLagSeconds,proto3" json:"audit_forwarder_lag_seconds,omitempty"`
+	ClockSkewSeconds            float64                `protobuf:"fixed64,18,opt,name=clock_skew_seconds,json=clockSkewSeconds,proto3" json:"clock_skew_seconds,omitempty"`
+	HostPolicyFileRefusedReason string                 `protobuf:"bytes,19,opt,name=host_policy_file_refused_reason,json=hostPolicyFileRefusedReason,proto3" json:"host_policy_file_refused_reason,omitempty"`
+	LeaderLastContactMs         int64                  `protobuf:"varint,20,opt,name=leader_last_contact_ms,json=leaderLastContactMs,proto3" json:"leader_last_contact_ms,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *GetClusterStatusResponse) Reset() {
 	*x = GetClusterStatusResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[19]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1111,7 +1009,7 @@ func (x *GetClusterStatusResponse) String() string {
 func (*GetClusterStatusResponse) ProtoMessage() {}
 
 func (x *GetClusterStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[19]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1124,7 +1022,7 @@ func (x *GetClusterStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetClusterStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetClusterStatusResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{19}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetClusterStatusResponse) GetNodeId() string {
@@ -1197,17 +1095,89 @@ func (x *GetClusterStatusResponse) GetMembers() []*ClusterMember {
 	return nil
 }
 
+func (x *GetClusterStatusResponse) GetServing() bool {
+	if x != nil {
+		return x.Serving
+	}
+	return false
+}
+
+func (x *GetClusterStatusResponse) GetSafeMode() bool {
+	if x != nil {
+		return x.SafeMode
+	}
+	return false
+}
+
+func (x *GetClusterStatusResponse) GetSafeModeReasons() map[string]string {
+	if x != nil {
+		return x.SafeModeReasons
+	}
+	return nil
+}
+
+func (x *GetClusterStatusResponse) GetAuditMutationsBlocked() bool {
+	if x != nil {
+		return x.AuditMutationsBlocked
+	}
+	return false
+}
+
+func (x *GetClusterStatusResponse) GetAuditBlockReason() string {
+	if x != nil {
+		return x.AuditBlockReason
+	}
+	return ""
+}
+
+func (x *GetClusterStatusResponse) GetServerCertExpired() bool {
+	if x != nil {
+		return x.ServerCertExpired
+	}
+	return false
+}
+
+func (x *GetClusterStatusResponse) GetAuditForwarderLagSeconds() float64 {
+	if x != nil {
+		return x.AuditForwarderLagSeconds
+	}
+	return 0
+}
+
+func (x *GetClusterStatusResponse) GetClockSkewSeconds() float64 {
+	if x != nil {
+		return x.ClockSkewSeconds
+	}
+	return 0
+}
+
+func (x *GetClusterStatusResponse) GetHostPolicyFileRefusedReason() string {
+	if x != nil {
+		return x.HostPolicyFileRefusedReason
+	}
+	return ""
+}
+
+func (x *GetClusterStatusResponse) GetLeaderLastContactMs() int64 {
+	if x != nil {
+		return x.LeaderLastContactMs
+	}
+	return 0
+}
+
 type JoinVoterRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	Address       string                 `protobuf:"bytes,2,opt,name=address,proto3" json:"address,omitempty"`
+	Identity      string                 `protobuf:"bytes,3,opt,name=identity,proto3" json:"identity,omitempty"`
+	Reason        string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *JoinVoterRequest) Reset() {
 	*x = JoinVoterRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[20]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1219,7 +1189,7 @@ func (x *JoinVoterRequest) String() string {
 func (*JoinVoterRequest) ProtoMessage() {}
 
 func (x *JoinVoterRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[20]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1232,7 +1202,7 @@ func (x *JoinVoterRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinVoterRequest.ProtoReflect.Descriptor instead.
 func (*JoinVoterRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{20}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *JoinVoterRequest) GetNodeId() string {
@@ -1249,6 +1219,20 @@ func (x *JoinVoterRequest) GetAddress() string {
 	return ""
 }
 
+func (x *JoinVoterRequest) GetIdentity() string {
+	if x != nil {
+		return x.Identity
+	}
+	return ""
+}
+
+func (x *JoinVoterRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type JoinVoterResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Receipt       *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
@@ -1258,7 +1242,7 @@ type JoinVoterResponse struct {
 
 func (x *JoinVoterResponse) Reset() {
 	*x = JoinVoterResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[21]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1270,7 +1254,7 @@ func (x *JoinVoterResponse) String() string {
 func (*JoinVoterResponse) ProtoMessage() {}
 
 func (x *JoinVoterResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[21]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1283,7 +1267,7 @@ func (x *JoinVoterResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use JoinVoterResponse.ProtoReflect.Descriptor instead.
 func (*JoinVoterResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{21}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *JoinVoterResponse) GetReceipt() *MutationReceipt {
@@ -1296,13 +1280,14 @@ func (x *JoinVoterResponse) GetReceipt() *MutationReceipt {
 type RemoveServerRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RemoveServerRequest) Reset() {
 	*x = RemoveServerRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[22]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1314,7 +1299,7 @@ func (x *RemoveServerRequest) String() string {
 func (*RemoveServerRequest) ProtoMessage() {}
 
 func (x *RemoveServerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[22]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1327,12 +1312,19 @@ func (x *RemoveServerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveServerRequest.ProtoReflect.Descriptor instead.
 func (*RemoveServerRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{22}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *RemoveServerRequest) GetNodeId() string {
 	if x != nil {
 		return x.NodeId
+	}
+	return ""
+}
+
+func (x *RemoveServerRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
 	}
 	return ""
 }
@@ -1346,7 +1338,7 @@ type RemoveServerResponse struct {
 
 func (x *RemoveServerResponse) Reset() {
 	*x = RemoveServerResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[23]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1358,7 +1350,7 @@ func (x *RemoveServerResponse) String() string {
 func (*RemoveServerResponse) ProtoMessage() {}
 
 func (x *RemoveServerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[23]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1371,7 +1363,7 @@ func (x *RemoveServerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveServerResponse.ProtoReflect.Descriptor instead.
 func (*RemoveServerResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{23}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RemoveServerResponse) GetReceipt() *MutationReceipt {
@@ -1384,13 +1376,14 @@ func (x *RemoveServerResponse) GetReceipt() *MutationReceipt {
 type TransferLeadershipRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TargetNodeId  string                 `protobuf:"bytes,1,opt,name=target_node_id,json=targetNodeId,proto3" json:"target_node_id,omitempty"`
+	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TransferLeadershipRequest) Reset() {
 	*x = TransferLeadershipRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[24]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1402,7 +1395,7 @@ func (x *TransferLeadershipRequest) String() string {
 func (*TransferLeadershipRequest) ProtoMessage() {}
 
 func (x *TransferLeadershipRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[24]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1415,12 +1408,19 @@ func (x *TransferLeadershipRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferLeadershipRequest.ProtoReflect.Descriptor instead.
 func (*TransferLeadershipRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{24}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *TransferLeadershipRequest) GetTargetNodeId() string {
 	if x != nil {
 		return x.TargetNodeId
+	}
+	return ""
+}
+
+func (x *TransferLeadershipRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
 	}
 	return ""
 }
@@ -1435,7 +1435,7 @@ type TransferLeadershipResponse struct {
 
 func (x *TransferLeadershipResponse) Reset() {
 	*x = TransferLeadershipResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[25]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1447,7 +1447,7 @@ func (x *TransferLeadershipResponse) String() string {
 func (*TransferLeadershipResponse) ProtoMessage() {}
 
 func (x *TransferLeadershipResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[25]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1460,7 +1460,7 @@ func (x *TransferLeadershipResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferLeadershipResponse.ProtoReflect.Descriptor instead.
 func (*TransferLeadershipResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{25}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *TransferLeadershipResponse) GetReceipt() *MutationReceipt {
@@ -1480,13 +1480,14 @@ func (x *TransferLeadershipResponse) GetNewLeaderId() string {
 type UpgradeFeatureLevelRequest struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	TargetFeatureLevel uint32                 `protobuf:"varint,1,opt,name=target_feature_level,json=targetFeatureLevel,proto3" json:"target_feature_level,omitempty"`
+	Reason             string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UpgradeFeatureLevelRequest) Reset() {
 	*x = UpgradeFeatureLevelRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[26]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1498,7 +1499,7 @@ func (x *UpgradeFeatureLevelRequest) String() string {
 func (*UpgradeFeatureLevelRequest) ProtoMessage() {}
 
 func (x *UpgradeFeatureLevelRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[26]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1511,7 +1512,7 @@ func (x *UpgradeFeatureLevelRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpgradeFeatureLevelRequest.ProtoReflect.Descriptor instead.
 func (*UpgradeFeatureLevelRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{26}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *UpgradeFeatureLevelRequest) GetTargetFeatureLevel() uint32 {
@@ -1519,6 +1520,13 @@ func (x *UpgradeFeatureLevelRequest) GetTargetFeatureLevel() uint32 {
 		return x.TargetFeatureLevel
 	}
 	return 0
+}
+
+func (x *UpgradeFeatureLevelRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
 }
 
 type UpgradeFeatureLevelResponse struct {
@@ -1531,7 +1539,7 @@ type UpgradeFeatureLevelResponse struct {
 
 func (x *UpgradeFeatureLevelResponse) Reset() {
 	*x = UpgradeFeatureLevelResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[27]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1543,7 +1551,7 @@ func (x *UpgradeFeatureLevelResponse) String() string {
 func (*UpgradeFeatureLevelResponse) ProtoMessage() {}
 
 func (x *UpgradeFeatureLevelResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[27]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1556,7 +1564,7 @@ func (x *UpgradeFeatureLevelResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpgradeFeatureLevelResponse.ProtoReflect.Descriptor instead.
 func (*UpgradeFeatureLevelResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{27}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *UpgradeFeatureLevelResponse) GetReceipt() *MutationReceipt {
@@ -1575,13 +1583,14 @@ func (x *UpgradeFeatureLevelResponse) GetFeatureLevel() uint32 {
 
 type TakeSnapshotRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TakeSnapshotRequest) Reset() {
 	*x = TakeSnapshotRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[28]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1593,7 +1602,7 @@ func (x *TakeSnapshotRequest) String() string {
 func (*TakeSnapshotRequest) ProtoMessage() {}
 
 func (x *TakeSnapshotRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[28]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1606,20 +1615,28 @@ func (x *TakeSnapshotRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakeSnapshotRequest.ProtoReflect.Descriptor instead.
 func (*TakeSnapshotRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{28}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *TakeSnapshotRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
 }
 
 type TakeSnapshotResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Receipt       *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
 	SnapshotIndex uint64                 `protobuf:"varint,2,opt,name=snapshot_index,json=snapshotIndex,proto3" json:"snapshot_index,omitempty"`
+	ArchiveBytes  []byte                 `protobuf:"bytes,3,opt,name=archive_bytes,json=archiveBytes,proto3" json:"archive_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TakeSnapshotResponse) Reset() {
 	*x = TakeSnapshotResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[29]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1631,7 +1648,7 @@ func (x *TakeSnapshotResponse) String() string {
 func (*TakeSnapshotResponse) ProtoMessage() {}
 
 func (x *TakeSnapshotResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[29]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1644,7 +1661,7 @@ func (x *TakeSnapshotResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TakeSnapshotResponse.ProtoReflect.Descriptor instead.
 func (*TakeSnapshotResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{29}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *TakeSnapshotResponse) GetReceipt() *MutationReceipt {
@@ -1661,6 +1678,13 @@ func (x *TakeSnapshotResponse) GetSnapshotIndex() uint64 {
 	return 0
 }
 
+func (x *TakeSnapshotResponse) GetArchiveBytes() []byte {
+	if x != nil {
+		return x.ArchiveBytes
+	}
+	return nil
+}
+
 type StoreBucketEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
@@ -1674,7 +1698,7 @@ type StoreBucketEntry struct {
 
 func (x *StoreBucketEntry) Reset() {
 	*x = StoreBucketEntry{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[30]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1686,7 +1710,7 @@ func (x *StoreBucketEntry) String() string {
 func (*StoreBucketEntry) ProtoMessage() {}
 
 func (x *StoreBucketEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[30]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1699,7 +1723,7 @@ func (x *StoreBucketEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreBucketEntry.ProtoReflect.Descriptor instead.
 func (*StoreBucketEntry) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{30}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *StoreBucketEntry) GetKey() string {
@@ -1750,7 +1774,7 @@ type StoreBucketView struct {
 
 func (x *StoreBucketView) Reset() {
 	*x = StoreBucketView{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[31]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1762,7 +1786,7 @@ func (x *StoreBucketView) String() string {
 func (*StoreBucketView) ProtoMessage() {}
 
 func (x *StoreBucketView) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[31]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1775,7 +1799,7 @@ func (x *StoreBucketView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreBucketView.ProtoReflect.Descriptor instead.
 func (*StoreBucketView) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{31}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *StoreBucketView) GetName() string {
@@ -1830,7 +1854,7 @@ type StoreMetaView struct {
 
 func (x *StoreMetaView) Reset() {
 	*x = StoreMetaView{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[32]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1842,7 +1866,7 @@ func (x *StoreMetaView) String() string {
 func (*StoreMetaView) ProtoMessage() {}
 
 func (x *StoreMetaView) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[32]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1855,7 +1879,7 @@ func (x *StoreMetaView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreMetaView.ProtoReflect.Descriptor instead.
 func (*StoreMetaView) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{32}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *StoreMetaView) GetAppliedIndex() uint64 {
@@ -1936,7 +1960,7 @@ type StoreLocalMetaView struct {
 
 func (x *StoreLocalMetaView) Reset() {
 	*x = StoreLocalMetaView{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[33]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1948,7 +1972,7 @@ func (x *StoreLocalMetaView) String() string {
 func (*StoreLocalMetaView) ProtoMessage() {}
 
 func (x *StoreLocalMetaView) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[33]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1961,7 +1985,7 @@ func (x *StoreLocalMetaView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreLocalMetaView.ProtoReflect.Descriptor instead.
 func (*StoreLocalMetaView) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{33}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *StoreLocalMetaView) GetHwmGeneration() uint64 {
@@ -2024,7 +2048,7 @@ type StoreAgentRegView struct {
 
 func (x *StoreAgentRegView) Reset() {
 	*x = StoreAgentRegView{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[34]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2036,7 +2060,7 @@ func (x *StoreAgentRegView) String() string {
 func (*StoreAgentRegView) ProtoMessage() {}
 
 func (x *StoreAgentRegView) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[34]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2049,7 +2073,7 @@ func (x *StoreAgentRegView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreAgentRegView.ProtoReflect.Descriptor instead.
 func (*StoreAgentRegView) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{34}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *StoreAgentRegView) GetAgentId() string {
@@ -2084,7 +2108,7 @@ type StoreAgentRuntimeView struct {
 
 func (x *StoreAgentRuntimeView) Reset() {
 	*x = StoreAgentRuntimeView{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[35]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2096,7 +2120,7 @@ func (x *StoreAgentRuntimeView) String() string {
 func (*StoreAgentRuntimeView) ProtoMessage() {}
 
 func (x *StoreAgentRuntimeView) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[35]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2109,7 +2133,7 @@ func (x *StoreAgentRuntimeView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreAgentRuntimeView.ProtoReflect.Descriptor instead.
 func (*StoreAgentRuntimeView) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{35}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *StoreAgentRuntimeView) GetAgentId() string {
@@ -2143,7 +2167,7 @@ type StoreRevocationView struct {
 
 func (x *StoreRevocationView) Reset() {
 	*x = StoreRevocationView{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[36]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2155,7 +2179,7 @@ func (x *StoreRevocationView) String() string {
 func (*StoreRevocationView) ProtoMessage() {}
 
 func (x *StoreRevocationView) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[36]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2168,7 +2192,7 @@ func (x *StoreRevocationView) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StoreRevocationView.ProtoReflect.Descriptor instead.
 func (*StoreRevocationView) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{36}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StoreRevocationView) GetCertSerialHex() string {
@@ -2193,7 +2217,7 @@ type InspectStoreRequest struct {
 
 func (x *InspectStoreRequest) Reset() {
 	*x = InspectStoreRequest{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[37]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2205,7 +2229,7 @@ func (x *InspectStoreRequest) String() string {
 func (*InspectStoreRequest) ProtoMessage() {}
 
 func (x *InspectStoreRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[37]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2218,7 +2242,7 @@ func (x *InspectStoreRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectStoreRequest.ProtoReflect.Descriptor instead.
 func (*InspectStoreRequest) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{37}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{33}
 }
 
 type InspectStoreResponse struct {
@@ -2236,7 +2260,7 @@ type InspectStoreResponse struct {
 
 func (x *InspectStoreResponse) Reset() {
 	*x = InspectStoreResponse{}
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[38]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2248,7 +2272,7 @@ func (x *InspectStoreResponse) String() string {
 func (*InspectStoreResponse) ProtoMessage() {}
 
 func (x *InspectStoreResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routesight_v1_hostadmin_proto_msgTypes[38]
+	mi := &file_routesight_v1_hostadmin_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2261,7 +2285,7 @@ func (x *InspectStoreResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InspectStoreResponse.ProtoReflect.Descriptor instead.
 func (*InspectStoreResponse) Descriptor() ([]byte, []int) {
-	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{38}
+	return file_routesight_v1_hostadmin_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *InspectStoreResponse) GetMeta() *StoreMetaView {
@@ -2317,34 +2341,38 @@ var File_routesight_v1_hostadmin_proto protoreflect.FileDescriptor
 
 const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"\n" +
-	"\x1droutesight/v1/hostadmin.proto\x12\rroutesight.v1\x1a\x17routesight/v1/psk.proto\x1a\x1aroutesight/v1/shared.proto\"\x16\n" +
-	"\x14GetHostPolicyRequest\"f\n" +
-	"\x15GetHostPolicyResponse\x12\x16\n" +
-	"\x06serial\x18\x01 \x01(\x04R\x06serial\x12\x16\n" +
-	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12\x1d\n" +
-	"\n" +
-	"yaml_bytes\x18\x03 \x01(\fR\tyamlBytes\"P\n" +
+	"\x1droutesight/v1/hostadmin.proto\x12\rroutesight.v1\x1a\x17routesight/v1/psk.proto\x1a\x1aroutesight/v1/shared.proto\"\xd2\x01\n" +
 	"\x16ApplyHostPolicyRequest\x12\x1d\n" +
 	"\n" +
 	"yaml_bytes\x18\x01 \x01(\fR\tyamlBytes\x12\x17\n" +
-	"\adry_run\x18\x02 \x01(\bR\x06dryRun\"\x9d\x01\n" +
+	"\adry_run\x18\x02 \x01(\bR\x06dryRun\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x124\n" +
+	"\x13expected_generation\x18\x04 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01\x12\x1a\n" +
+	"\bunrevoke\x18\x05 \x03(\tR\bunrevokeB\x16\n" +
+	"\x14_expected_generation\"\xbd\x01\n" +
 	"\x17ApplyHostPolicyResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12\x16\n" +
 	"\x06serial\x18\x02 \x01(\x04R\x06serial\x12\x16\n" +
 	"\x06sha256\x18\x03 \x01(\tR\x06sha256\x12\x18\n" +
-	"\achanged\x18\x04 \x01(\bR\achanged\"S\n" +
+	"\achanged\x18\x04 \x01(\bR\achanged\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x05 \x01(\x04R\n" +
+	"generation\"i\n" +
 	"\x11RevokeCertRequest\x12&\n" +
 	"\x0fcert_serial_hex\x18\x01 \x01(\tR\rcertSerialHex\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"v\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x14\n" +
+	"\x05entry\x18\x03 \x01(\tR\x05entry\"\x8c\x01\n" +
 	"\x12RevokeCertResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12&\n" +
-	"\x0fcert_serial_hex\x18\x02 \x01(\tR\rcertSerialHex\"C\n" +
+	"\x0fcert_serial_hex\x18\x02 \x01(\tR\rcertSerialHex\x12\x14\n" +
+	"\x05entry\x18\x03 \x01(\tR\x05entry\"C\n" +
 	"\x0fResetHWMRequest\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x18\n" +
-	"\aconfirm\x18\x02 \x01(\bR\aconfirm\"|\n" +
+	"\aconfirm\x18\x02 \x01(\bR\aconfirm\"\x90\x01\n" +
 	"\x10ResetHWMResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12.\n" +
-	"\x13reset_to_generation\x18\x02 \x01(\x04R\x11resetToGeneration\"1\n" +
+	"\x13reset_to_generation\x18\x02 \x01(\x04R\x11resetToGeneration\x12\x12\n" +
+	"\x04held\x18\x03 \x01(\bR\x04held\"1\n" +
 	"\x17CompleteRecoveryRequest\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x80\x01\n" +
 	"\x18CompleteRecoveryResponse\x128\n" +
@@ -2369,25 +2397,23 @@ const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"\x10principal_filter\x18\x03 \x01(\tR\x0fprincipalFilter\x12\x14\n" +
 	"\x05limit\x18\x04 \x01(\rR\x05limit\"P\n" +
 	"\x14InspectAuditResponse\x128\n" +
-	"\arecords\x18\x01 \x03(\v2\x1e.routesight.v1.AuditRecordViewR\arecords\"/\n" +
+	"\arecords\x18\x01 \x03(\v2\x1e.routesight.v1.AuditRecordViewR\arecords\"G\n" +
 	"\x17BootstrapClusterRequest\x12\x14\n" +
-	"\x05force\x18\x01 \x01(\bR\x05force\"\x92\x01\n" +
+	"\x05force\x18\x01 \x01(\bR\x05force\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"\x92\x01\n" +
 	"\x18BootstrapClusterResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12#\n" +
 	"\rcluster_epoch\x18\x02 \x01(\tR\fclusterEpoch\x12\x17\n" +
-	"\anode_id\x18\x03 \x01(\tR\x06nodeId\"I\n" +
-	"\x15RecoverClusterRequest\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x18\n" +
-	"\aconfirm\x18\x02 \x01(\bR\aconfirm\"w\n" +
-	"\x16RecoverClusterResponse\x128\n" +
-	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12#\n" +
-	"\rcluster_epoch\x18\x02 \x01(\tR\fclusterEpoch\"{\n" +
+	"\anode_id\x18\x03 \x01(\tR\x06nodeId\"\xe4\x01\n" +
 	"\rClusterMember\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1a\n" +
 	"\bsuffrage\x18\x03 \x01(\tR\bsuffrage\x12\x1b\n" +
-	"\tis_leader\x18\x04 \x01(\bR\bisLeader\"\x19\n" +
-	"\x17GetClusterStatusRequest\"\xf0\x02\n" +
+	"\tis_leader\x18\x04 \x01(\bR\bisLeader\x12\x1a\n" +
+	"\bidentity\x18\x05 \x01(\tR\bidentity\x12#\n" +
+	"\rfeature_level\x18\x06 \x01(\rR\ffeatureLevel\x12&\n" +
+	"\x0flast_contact_ms\x18\a \x01(\x03R\rlastContactMs\"\x19\n" +
+	"\x17GetClusterStatusRequest\"\xd3\a\n" +
 	"\x18GetClusterStatusResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
 	"\n" +
@@ -2401,30 +2427,50 @@ const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"\rcluster_epoch\x18\b \x01(\tR\fclusterEpoch\x12#\n" +
 	"\rfeature_level\x18\t \x01(\rR\ffeatureLevel\x126\n" +
 	"\amembers\x18\n" +
-	" \x03(\v2\x1c.routesight.v1.ClusterMemberR\amembers\"E\n" +
+	" \x03(\v2\x1c.routesight.v1.ClusterMemberR\amembers\x12\x18\n" +
+	"\aserving\x18\v \x01(\bR\aserving\x12\x1b\n" +
+	"\tsafe_mode\x18\f \x01(\bR\bsafeMode\x12h\n" +
+	"\x11safe_mode_reasons\x18\r \x03(\v2<.routesight.v1.GetClusterStatusResponse.SafeModeReasonsEntryR\x0fsafeModeReasons\x126\n" +
+	"\x17audit_mutations_blocked\x18\x0e \x01(\bR\x15auditMutationsBlocked\x12,\n" +
+	"\x12audit_block_reason\x18\x0f \x01(\tR\x10auditBlockReason\x12.\n" +
+	"\x13server_cert_expired\x18\x10 \x01(\bR\x11serverCertExpired\x12=\n" +
+	"\x1baudit_forwarder_lag_seconds\x18\x11 \x01(\x01R\x18auditForwarderLagSeconds\x12,\n" +
+	"\x12clock_skew_seconds\x18\x12 \x01(\x01R\x10clockSkewSeconds\x12D\n" +
+	"\x1fhost_policy_file_refused_reason\x18\x13 \x01(\tR\x1bhostPolicyFileRefusedReason\x123\n" +
+	"\x16leader_last_contact_ms\x18\x14 \x01(\x03R\x13leaderLastContactMs\x1aB\n" +
+	"\x14SafeModeReasonsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"y\n" +
 	"\x10JoinVoterRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x18\n" +
-	"\aaddress\x18\x02 \x01(\tR\aaddress\"M\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress\x12\x1a\n" +
+	"\bidentity\x18\x03 \x01(\tR\bidentity\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"M\n" +
 	"\x11JoinVoterResponse\x128\n" +
-	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\".\n" +
+	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\"F\n" +
 	"\x13RemoveServerRequest\x12\x17\n" +
-	"\anode_id\x18\x01 \x01(\tR\x06nodeId\"P\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"P\n" +
 	"\x14RemoveServerResponse\x128\n" +
-	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\"A\n" +
+	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\"Y\n" +
 	"\x19TransferLeadershipRequest\x12$\n" +
-	"\x0etarget_node_id\x18\x01 \x01(\tR\ftargetNodeId\"z\n" +
+	"\x0etarget_node_id\x18\x01 \x01(\tR\ftargetNodeId\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"z\n" +
 	"\x1aTransferLeadershipResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12\"\n" +
-	"\rnew_leader_id\x18\x02 \x01(\tR\vnewLeaderId\"N\n" +
+	"\rnew_leader_id\x18\x02 \x01(\tR\vnewLeaderId\"f\n" +
 	"\x1aUpgradeFeatureLevelRequest\x120\n" +
-	"\x14target_feature_level\x18\x01 \x01(\rR\x12targetFeatureLevel\"|\n" +
+	"\x14target_feature_level\x18\x01 \x01(\rR\x12targetFeatureLevel\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"|\n" +
 	"\x1bUpgradeFeatureLevelResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12#\n" +
-	"\rfeature_level\x18\x02 \x01(\rR\ffeatureLevel\"\x15\n" +
-	"\x13TakeSnapshotRequest\"w\n" +
+	"\rfeature_level\x18\x02 \x01(\rR\ffeatureLevel\"-\n" +
+	"\x13TakeSnapshotRequest\x12\x16\n" +
+	"\x06reason\x18\x01 \x01(\tR\x06reason\"\x9c\x01\n" +
 	"\x14TakeSnapshotResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12%\n" +
-	"\x0esnapshot_index\x18\x02 \x01(\x04R\rsnapshotIndex\"\xad\x01\n" +
+	"\x0esnapshot_index\x18\x02 \x01(\x04R\rsnapshotIndex\x12#\n" +
+	"\rarchive_bytes\x18\x03 \x01(\fR\farchiveBytes\"\xad\x01\n" +
 	"\x10StoreBucketEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x1d\n" +
 	"\n" +
@@ -2481,9 +2527,8 @@ const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"\x0eagent_registry\x18\x04 \x03(\v2 .routesight.v1.StoreAgentRegViewR\ragentRegistry\x12I\n" +
 	"\ragent_runtime\x18\x05 \x03(\v2$.routesight.v1.StoreAgentRuntimeViewR\fagentRuntime\x12O\n" +
 	"\x11local_revocations\x18\x06 \x03(\v2\".routesight.v1.StoreRevocationViewR\x10localRevocations\x12.\n" +
-	"\x04psks\x18\a \x03(\v2\x1a.routesight.v1.PSKMetadataR\x04psksJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'2\x84\v\n" +
-	"\tHostAdmin\x12Z\n" +
-	"\rGetHostPolicy\x12#.routesight.v1.GetHostPolicyRequest\x1a$.routesight.v1.GetHostPolicyResponse\x12`\n" +
+	"\x04psks\x18\a \x03(\v2\x1a.routesight.v1.PSKMetadataR\x04psksJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'2\xc9\t\n" +
+	"\tHostAdmin\x12`\n" +
 	"\x0fApplyHostPolicy\x12%.routesight.v1.ApplyHostPolicyRequest\x1a&.routesight.v1.ApplyHostPolicyResponse\x12Q\n" +
 	"\n" +
 	"RevokeCert\x12 .routesight.v1.RevokeCertRequest\x1a!.routesight.v1.RevokeCertResponse\x12K\n" +
@@ -2491,8 +2536,7 @@ const file_routesight_v1_hostadmin_proto_rawDesc = "" +
 	"\x10CompleteRecovery\x12&.routesight.v1.CompleteRecoveryRequest\x1a'.routesight.v1.CompleteRecoveryResponse\x12W\n" +
 	"\fInspectAudit\x12\".routesight.v1.InspectAuditRequest\x1a#.routesight.v1.InspectAuditResponse\x12W\n" +
 	"\fInspectStore\x12\".routesight.v1.InspectStoreRequest\x1a#.routesight.v1.InspectStoreResponse\x12c\n" +
-	"\x10BootstrapCluster\x12&.routesight.v1.BootstrapClusterRequest\x1a'.routesight.v1.BootstrapClusterResponse\x12]\n" +
-	"\x0eRecoverCluster\x12$.routesight.v1.RecoverClusterRequest\x1a%.routesight.v1.RecoverClusterResponse\x12c\n" +
+	"\x10BootstrapCluster\x12&.routesight.v1.BootstrapClusterRequest\x1a'.routesight.v1.BootstrapClusterResponse\x12c\n" +
 	"\x10GetClusterStatus\x12&.routesight.v1.GetClusterStatusRequest\x1a'.routesight.v1.GetClusterStatusResponse\x12N\n" +
 	"\tJoinVoter\x12\x1f.routesight.v1.JoinVoterRequest\x1a .routesight.v1.JoinVoterResponse\x12W\n" +
 	"\fRemoveServer\x12\".routesight.v1.RemoveServerRequest\x1a#.routesight.v1.RemoveServerResponse\x12i\n" +
@@ -2512,104 +2556,97 @@ func file_routesight_v1_hostadmin_proto_rawDescGZIP() []byte {
 	return file_routesight_v1_hostadmin_proto_rawDescData
 }
 
-var file_routesight_v1_hostadmin_proto_msgTypes = make([]protoimpl.MessageInfo, 39)
+var file_routesight_v1_hostadmin_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
 var file_routesight_v1_hostadmin_proto_goTypes = []any{
-	(*GetHostPolicyRequest)(nil),        // 0: routesight.v1.GetHostPolicyRequest
-	(*GetHostPolicyResponse)(nil),       // 1: routesight.v1.GetHostPolicyResponse
-	(*ApplyHostPolicyRequest)(nil),      // 2: routesight.v1.ApplyHostPolicyRequest
-	(*ApplyHostPolicyResponse)(nil),     // 3: routesight.v1.ApplyHostPolicyResponse
-	(*RevokeCertRequest)(nil),           // 4: routesight.v1.RevokeCertRequest
-	(*RevokeCertResponse)(nil),          // 5: routesight.v1.RevokeCertResponse
-	(*ResetHWMRequest)(nil),             // 6: routesight.v1.ResetHWMRequest
-	(*ResetHWMResponse)(nil),            // 7: routesight.v1.ResetHWMResponse
-	(*CompleteRecoveryRequest)(nil),     // 8: routesight.v1.CompleteRecoveryRequest
-	(*CompleteRecoveryResponse)(nil),    // 9: routesight.v1.CompleteRecoveryResponse
-	(*AuditRecordView)(nil),             // 10: routesight.v1.AuditRecordView
-	(*InspectAuditRequest)(nil),         // 11: routesight.v1.InspectAuditRequest
-	(*InspectAuditResponse)(nil),        // 12: routesight.v1.InspectAuditResponse
-	(*BootstrapClusterRequest)(nil),     // 13: routesight.v1.BootstrapClusterRequest
-	(*BootstrapClusterResponse)(nil),    // 14: routesight.v1.BootstrapClusterResponse
-	(*RecoverClusterRequest)(nil),       // 15: routesight.v1.RecoverClusterRequest
-	(*RecoverClusterResponse)(nil),      // 16: routesight.v1.RecoverClusterResponse
-	(*ClusterMember)(nil),               // 17: routesight.v1.ClusterMember
-	(*GetClusterStatusRequest)(nil),     // 18: routesight.v1.GetClusterStatusRequest
-	(*GetClusterStatusResponse)(nil),    // 19: routesight.v1.GetClusterStatusResponse
-	(*JoinVoterRequest)(nil),            // 20: routesight.v1.JoinVoterRequest
-	(*JoinVoterResponse)(nil),           // 21: routesight.v1.JoinVoterResponse
-	(*RemoveServerRequest)(nil),         // 22: routesight.v1.RemoveServerRequest
-	(*RemoveServerResponse)(nil),        // 23: routesight.v1.RemoveServerResponse
-	(*TransferLeadershipRequest)(nil),   // 24: routesight.v1.TransferLeadershipRequest
-	(*TransferLeadershipResponse)(nil),  // 25: routesight.v1.TransferLeadershipResponse
-	(*UpgradeFeatureLevelRequest)(nil),  // 26: routesight.v1.UpgradeFeatureLevelRequest
-	(*UpgradeFeatureLevelResponse)(nil), // 27: routesight.v1.UpgradeFeatureLevelResponse
-	(*TakeSnapshotRequest)(nil),         // 28: routesight.v1.TakeSnapshotRequest
-	(*TakeSnapshotResponse)(nil),        // 29: routesight.v1.TakeSnapshotResponse
-	(*StoreBucketEntry)(nil),            // 30: routesight.v1.StoreBucketEntry
-	(*StoreBucketView)(nil),             // 31: routesight.v1.StoreBucketView
-	(*StoreMetaView)(nil),               // 32: routesight.v1.StoreMetaView
-	(*StoreLocalMetaView)(nil),          // 33: routesight.v1.StoreLocalMetaView
-	(*StoreAgentRegView)(nil),           // 34: routesight.v1.StoreAgentRegView
-	(*StoreAgentRuntimeView)(nil),       // 35: routesight.v1.StoreAgentRuntimeView
-	(*StoreRevocationView)(nil),         // 36: routesight.v1.StoreRevocationView
-	(*InspectStoreRequest)(nil),         // 37: routesight.v1.InspectStoreRequest
-	(*InspectStoreResponse)(nil),        // 38: routesight.v1.InspectStoreResponse
-	(*MutationReceipt)(nil),             // 39: routesight.v1.MutationReceipt
-	(*PSKMetadata)(nil),                 // 40: routesight.v1.PSKMetadata
+	(*ApplyHostPolicyRequest)(nil),      // 0: routesight.v1.ApplyHostPolicyRequest
+	(*ApplyHostPolicyResponse)(nil),     // 1: routesight.v1.ApplyHostPolicyResponse
+	(*RevokeCertRequest)(nil),           // 2: routesight.v1.RevokeCertRequest
+	(*RevokeCertResponse)(nil),          // 3: routesight.v1.RevokeCertResponse
+	(*ResetHWMRequest)(nil),             // 4: routesight.v1.ResetHWMRequest
+	(*ResetHWMResponse)(nil),            // 5: routesight.v1.ResetHWMResponse
+	(*CompleteRecoveryRequest)(nil),     // 6: routesight.v1.CompleteRecoveryRequest
+	(*CompleteRecoveryResponse)(nil),    // 7: routesight.v1.CompleteRecoveryResponse
+	(*AuditRecordView)(nil),             // 8: routesight.v1.AuditRecordView
+	(*InspectAuditRequest)(nil),         // 9: routesight.v1.InspectAuditRequest
+	(*InspectAuditResponse)(nil),        // 10: routesight.v1.InspectAuditResponse
+	(*BootstrapClusterRequest)(nil),     // 11: routesight.v1.BootstrapClusterRequest
+	(*BootstrapClusterResponse)(nil),    // 12: routesight.v1.BootstrapClusterResponse
+	(*ClusterMember)(nil),               // 13: routesight.v1.ClusterMember
+	(*GetClusterStatusRequest)(nil),     // 14: routesight.v1.GetClusterStatusRequest
+	(*GetClusterStatusResponse)(nil),    // 15: routesight.v1.GetClusterStatusResponse
+	(*JoinVoterRequest)(nil),            // 16: routesight.v1.JoinVoterRequest
+	(*JoinVoterResponse)(nil),           // 17: routesight.v1.JoinVoterResponse
+	(*RemoveServerRequest)(nil),         // 18: routesight.v1.RemoveServerRequest
+	(*RemoveServerResponse)(nil),        // 19: routesight.v1.RemoveServerResponse
+	(*TransferLeadershipRequest)(nil),   // 20: routesight.v1.TransferLeadershipRequest
+	(*TransferLeadershipResponse)(nil),  // 21: routesight.v1.TransferLeadershipResponse
+	(*UpgradeFeatureLevelRequest)(nil),  // 22: routesight.v1.UpgradeFeatureLevelRequest
+	(*UpgradeFeatureLevelResponse)(nil), // 23: routesight.v1.UpgradeFeatureLevelResponse
+	(*TakeSnapshotRequest)(nil),         // 24: routesight.v1.TakeSnapshotRequest
+	(*TakeSnapshotResponse)(nil),        // 25: routesight.v1.TakeSnapshotResponse
+	(*StoreBucketEntry)(nil),            // 26: routesight.v1.StoreBucketEntry
+	(*StoreBucketView)(nil),             // 27: routesight.v1.StoreBucketView
+	(*StoreMetaView)(nil),               // 28: routesight.v1.StoreMetaView
+	(*StoreLocalMetaView)(nil),          // 29: routesight.v1.StoreLocalMetaView
+	(*StoreAgentRegView)(nil),           // 30: routesight.v1.StoreAgentRegView
+	(*StoreAgentRuntimeView)(nil),       // 31: routesight.v1.StoreAgentRuntimeView
+	(*StoreRevocationView)(nil),         // 32: routesight.v1.StoreRevocationView
+	(*InspectStoreRequest)(nil),         // 33: routesight.v1.InspectStoreRequest
+	(*InspectStoreResponse)(nil),        // 34: routesight.v1.InspectStoreResponse
+	nil,                                 // 35: routesight.v1.GetClusterStatusResponse.SafeModeReasonsEntry
+	(*MutationReceipt)(nil),             // 36: routesight.v1.MutationReceipt
+	(*PSKMetadata)(nil),                 // 37: routesight.v1.PSKMetadata
 }
 var file_routesight_v1_hostadmin_proto_depIdxs = []int32{
-	39, // 0: routesight.v1.ApplyHostPolicyResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 1: routesight.v1.RevokeCertResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 2: routesight.v1.ResetHWMResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 3: routesight.v1.CompleteRecoveryResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	10, // 4: routesight.v1.InspectAuditResponse.records:type_name -> routesight.v1.AuditRecordView
-	39, // 5: routesight.v1.BootstrapClusterResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 6: routesight.v1.RecoverClusterResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	17, // 7: routesight.v1.GetClusterStatusResponse.members:type_name -> routesight.v1.ClusterMember
-	39, // 8: routesight.v1.JoinVoterResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 9: routesight.v1.RemoveServerResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 10: routesight.v1.TransferLeadershipResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 11: routesight.v1.UpgradeFeatureLevelResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	39, // 12: routesight.v1.TakeSnapshotResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	30, // 13: routesight.v1.StoreBucketView.entries:type_name -> routesight.v1.StoreBucketEntry
-	32, // 14: routesight.v1.InspectStoreResponse.meta:type_name -> routesight.v1.StoreMetaView
-	33, // 15: routesight.v1.InspectStoreResponse.local_meta:type_name -> routesight.v1.StoreLocalMetaView
-	31, // 16: routesight.v1.InspectStoreResponse.buckets:type_name -> routesight.v1.StoreBucketView
-	34, // 17: routesight.v1.InspectStoreResponse.agent_registry:type_name -> routesight.v1.StoreAgentRegView
-	35, // 18: routesight.v1.InspectStoreResponse.agent_runtime:type_name -> routesight.v1.StoreAgentRuntimeView
-	36, // 19: routesight.v1.InspectStoreResponse.local_revocations:type_name -> routesight.v1.StoreRevocationView
-	40, // 20: routesight.v1.InspectStoreResponse.psks:type_name -> routesight.v1.PSKMetadata
-	0,  // 21: routesight.v1.HostAdmin.GetHostPolicy:input_type -> routesight.v1.GetHostPolicyRequest
-	2,  // 22: routesight.v1.HostAdmin.ApplyHostPolicy:input_type -> routesight.v1.ApplyHostPolicyRequest
-	4,  // 23: routesight.v1.HostAdmin.RevokeCert:input_type -> routesight.v1.RevokeCertRequest
-	6,  // 24: routesight.v1.HostAdmin.ResetHWM:input_type -> routesight.v1.ResetHWMRequest
-	8,  // 25: routesight.v1.HostAdmin.CompleteRecovery:input_type -> routesight.v1.CompleteRecoveryRequest
-	11, // 26: routesight.v1.HostAdmin.InspectAudit:input_type -> routesight.v1.InspectAuditRequest
-	37, // 27: routesight.v1.HostAdmin.InspectStore:input_type -> routesight.v1.InspectStoreRequest
-	13, // 28: routesight.v1.HostAdmin.BootstrapCluster:input_type -> routesight.v1.BootstrapClusterRequest
-	15, // 29: routesight.v1.HostAdmin.RecoverCluster:input_type -> routesight.v1.RecoverClusterRequest
-	18, // 30: routesight.v1.HostAdmin.GetClusterStatus:input_type -> routesight.v1.GetClusterStatusRequest
-	20, // 31: routesight.v1.HostAdmin.JoinVoter:input_type -> routesight.v1.JoinVoterRequest
-	22, // 32: routesight.v1.HostAdmin.RemoveServer:input_type -> routesight.v1.RemoveServerRequest
-	24, // 33: routesight.v1.HostAdmin.TransferLeadership:input_type -> routesight.v1.TransferLeadershipRequest
-	26, // 34: routesight.v1.HostAdmin.UpgradeFeatureLevel:input_type -> routesight.v1.UpgradeFeatureLevelRequest
-	28, // 35: routesight.v1.HostAdmin.TakeSnapshot:input_type -> routesight.v1.TakeSnapshotRequest
-	1,  // 36: routesight.v1.HostAdmin.GetHostPolicy:output_type -> routesight.v1.GetHostPolicyResponse
-	3,  // 37: routesight.v1.HostAdmin.ApplyHostPolicy:output_type -> routesight.v1.ApplyHostPolicyResponse
-	5,  // 38: routesight.v1.HostAdmin.RevokeCert:output_type -> routesight.v1.RevokeCertResponse
-	7,  // 39: routesight.v1.HostAdmin.ResetHWM:output_type -> routesight.v1.ResetHWMResponse
-	9,  // 40: routesight.v1.HostAdmin.CompleteRecovery:output_type -> routesight.v1.CompleteRecoveryResponse
-	12, // 41: routesight.v1.HostAdmin.InspectAudit:output_type -> routesight.v1.InspectAuditResponse
-	38, // 42: routesight.v1.HostAdmin.InspectStore:output_type -> routesight.v1.InspectStoreResponse
-	14, // 43: routesight.v1.HostAdmin.BootstrapCluster:output_type -> routesight.v1.BootstrapClusterResponse
-	16, // 44: routesight.v1.HostAdmin.RecoverCluster:output_type -> routesight.v1.RecoverClusterResponse
-	19, // 45: routesight.v1.HostAdmin.GetClusterStatus:output_type -> routesight.v1.GetClusterStatusResponse
-	21, // 46: routesight.v1.HostAdmin.JoinVoter:output_type -> routesight.v1.JoinVoterResponse
-	23, // 47: routesight.v1.HostAdmin.RemoveServer:output_type -> routesight.v1.RemoveServerResponse
-	25, // 48: routesight.v1.HostAdmin.TransferLeadership:output_type -> routesight.v1.TransferLeadershipResponse
-	27, // 49: routesight.v1.HostAdmin.UpgradeFeatureLevel:output_type -> routesight.v1.UpgradeFeatureLevelResponse
-	29, // 50: routesight.v1.HostAdmin.TakeSnapshot:output_type -> routesight.v1.TakeSnapshotResponse
-	36, // [36:51] is the sub-list for method output_type
-	21, // [21:36] is the sub-list for method input_type
+	36, // 0: routesight.v1.ApplyHostPolicyResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	36, // 1: routesight.v1.RevokeCertResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	36, // 2: routesight.v1.ResetHWMResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	36, // 3: routesight.v1.CompleteRecoveryResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	8,  // 4: routesight.v1.InspectAuditResponse.records:type_name -> routesight.v1.AuditRecordView
+	36, // 5: routesight.v1.BootstrapClusterResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	13, // 6: routesight.v1.GetClusterStatusResponse.members:type_name -> routesight.v1.ClusterMember
+	35, // 7: routesight.v1.GetClusterStatusResponse.safe_mode_reasons:type_name -> routesight.v1.GetClusterStatusResponse.SafeModeReasonsEntry
+	36, // 8: routesight.v1.JoinVoterResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	36, // 9: routesight.v1.RemoveServerResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	36, // 10: routesight.v1.TransferLeadershipResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	36, // 11: routesight.v1.UpgradeFeatureLevelResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	36, // 12: routesight.v1.TakeSnapshotResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	26, // 13: routesight.v1.StoreBucketView.entries:type_name -> routesight.v1.StoreBucketEntry
+	28, // 14: routesight.v1.InspectStoreResponse.meta:type_name -> routesight.v1.StoreMetaView
+	29, // 15: routesight.v1.InspectStoreResponse.local_meta:type_name -> routesight.v1.StoreLocalMetaView
+	27, // 16: routesight.v1.InspectStoreResponse.buckets:type_name -> routesight.v1.StoreBucketView
+	30, // 17: routesight.v1.InspectStoreResponse.agent_registry:type_name -> routesight.v1.StoreAgentRegView
+	31, // 18: routesight.v1.InspectStoreResponse.agent_runtime:type_name -> routesight.v1.StoreAgentRuntimeView
+	32, // 19: routesight.v1.InspectStoreResponse.local_revocations:type_name -> routesight.v1.StoreRevocationView
+	37, // 20: routesight.v1.InspectStoreResponse.psks:type_name -> routesight.v1.PSKMetadata
+	0,  // 21: routesight.v1.HostAdmin.ApplyHostPolicy:input_type -> routesight.v1.ApplyHostPolicyRequest
+	2,  // 22: routesight.v1.HostAdmin.RevokeCert:input_type -> routesight.v1.RevokeCertRequest
+	4,  // 23: routesight.v1.HostAdmin.ResetHWM:input_type -> routesight.v1.ResetHWMRequest
+	6,  // 24: routesight.v1.HostAdmin.CompleteRecovery:input_type -> routesight.v1.CompleteRecoveryRequest
+	9,  // 25: routesight.v1.HostAdmin.InspectAudit:input_type -> routesight.v1.InspectAuditRequest
+	33, // 26: routesight.v1.HostAdmin.InspectStore:input_type -> routesight.v1.InspectStoreRequest
+	11, // 27: routesight.v1.HostAdmin.BootstrapCluster:input_type -> routesight.v1.BootstrapClusterRequest
+	14, // 28: routesight.v1.HostAdmin.GetClusterStatus:input_type -> routesight.v1.GetClusterStatusRequest
+	16, // 29: routesight.v1.HostAdmin.JoinVoter:input_type -> routesight.v1.JoinVoterRequest
+	18, // 30: routesight.v1.HostAdmin.RemoveServer:input_type -> routesight.v1.RemoveServerRequest
+	20, // 31: routesight.v1.HostAdmin.TransferLeadership:input_type -> routesight.v1.TransferLeadershipRequest
+	22, // 32: routesight.v1.HostAdmin.UpgradeFeatureLevel:input_type -> routesight.v1.UpgradeFeatureLevelRequest
+	24, // 33: routesight.v1.HostAdmin.TakeSnapshot:input_type -> routesight.v1.TakeSnapshotRequest
+	1,  // 34: routesight.v1.HostAdmin.ApplyHostPolicy:output_type -> routesight.v1.ApplyHostPolicyResponse
+	3,  // 35: routesight.v1.HostAdmin.RevokeCert:output_type -> routesight.v1.RevokeCertResponse
+	5,  // 36: routesight.v1.HostAdmin.ResetHWM:output_type -> routesight.v1.ResetHWMResponse
+	7,  // 37: routesight.v1.HostAdmin.CompleteRecovery:output_type -> routesight.v1.CompleteRecoveryResponse
+	10, // 38: routesight.v1.HostAdmin.InspectAudit:output_type -> routesight.v1.InspectAuditResponse
+	34, // 39: routesight.v1.HostAdmin.InspectStore:output_type -> routesight.v1.InspectStoreResponse
+	12, // 40: routesight.v1.HostAdmin.BootstrapCluster:output_type -> routesight.v1.BootstrapClusterResponse
+	15, // 41: routesight.v1.HostAdmin.GetClusterStatus:output_type -> routesight.v1.GetClusterStatusResponse
+	17, // 42: routesight.v1.HostAdmin.JoinVoter:output_type -> routesight.v1.JoinVoterResponse
+	19, // 43: routesight.v1.HostAdmin.RemoveServer:output_type -> routesight.v1.RemoveServerResponse
+	21, // 44: routesight.v1.HostAdmin.TransferLeadership:output_type -> routesight.v1.TransferLeadershipResponse
+	23, // 45: routesight.v1.HostAdmin.UpgradeFeatureLevel:output_type -> routesight.v1.UpgradeFeatureLevelResponse
+	25, // 46: routesight.v1.HostAdmin.TakeSnapshot:output_type -> routesight.v1.TakeSnapshotResponse
+	34, // [34:47] is the sub-list for method output_type
+	21, // [21:34] is the sub-list for method input_type
 	21, // [21:21] is the sub-list for extension type_name
 	21, // [21:21] is the sub-list for extension extendee
 	0,  // [0:21] is the sub-list for field type_name
@@ -2622,13 +2659,14 @@ func file_routesight_v1_hostadmin_proto_init() {
 	}
 	file_routesight_v1_psk_proto_init()
 	file_routesight_v1_shared_proto_init()
+	file_routesight_v1_hostadmin_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_routesight_v1_hostadmin_proto_rawDesc), len(file_routesight_v1_hostadmin_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   39,
+			NumMessages:   36,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

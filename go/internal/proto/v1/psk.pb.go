@@ -25,8 +25,16 @@ type PSKMetadata struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	KeyId             uint32                 `protobuf:"varint,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
 	Fingerprint       string                 `protobuf:"bytes,2,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
-	State             string                 `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"` // "primary" | "secondary" | "revoked"
+	State             string                 `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"` // "active" | "pending" | "expired" | "revoked"
 	CreatedGeneration uint64                 `protobuf:"varint,4,opt,name=created_generation,json=createdGeneration,proto3" json:"created_generation,omitempty"`
+	PskName           string                 `protobuf:"bytes,5,opt,name=psk_name,json=pskName,proto3" json:"psk_name,omitempty"`
+	Generation        uint64                 `protobuf:"varint,6,opt,name=generation,proto3" json:"generation,omitempty"`
+	ValidFrom         string                 `protobuf:"bytes,7,opt,name=valid_from,json=validFrom,proto3" json:"valid_from,omitempty"`
+	ExpiresAt         string                 `protobuf:"bytes,8,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	Revoked           bool                   `protobuf:"varint,9,opt,name=revoked,proto3" json:"revoked,omitempty"`
+	Emergency         bool                   `protobuf:"varint,10,opt,name=emergency,proto3" json:"emergency,omitempty"`
+	Reason            string                 `protobuf:"bytes,11,opt,name=reason,proto3" json:"reason,omitempty"`
+	IdempotencyToken  string                 `protobuf:"bytes,12,opt,name=idempotency_token,json=idempotencyToken,proto3" json:"idempotency_token,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -87,6 +95,62 @@ func (x *PSKMetadata) GetCreatedGeneration() uint64 {
 		return x.CreatedGeneration
 	}
 	return 0
+}
+
+func (x *PSKMetadata) GetPskName() string {
+	if x != nil {
+		return x.PskName
+	}
+	return ""
+}
+
+func (x *PSKMetadata) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *PSKMetadata) GetValidFrom() string {
+	if x != nil {
+		return x.ValidFrom
+	}
+	return ""
+}
+
+func (x *PSKMetadata) GetExpiresAt() string {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return ""
+}
+
+func (x *PSKMetadata) GetRevoked() bool {
+	if x != nil {
+		return x.Revoked
+	}
+	return false
+}
+
+func (x *PSKMetadata) GetEmergency() bool {
+	if x != nil {
+		return x.Emergency
+	}
+	return false
+}
+
+func (x *PSKMetadata) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *PSKMetadata) GetIdempotencyToken() string {
+	if x != nil {
+		return x.IdempotencyToken
+	}
+	return ""
 }
 
 type ListPSKsRequest struct {
@@ -197,6 +261,9 @@ type RotatePSKRequest struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	Reason             string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`
 	ExpectedGeneration *uint64                `protobuf:"varint,2,opt,name=expected_generation,json=expectedGeneration,proto3,oneof" json:"expected_generation,omitempty"`
+	PskName            string                 `protobuf:"bytes,3,opt,name=psk_name,json=pskName,proto3" json:"psk_name,omitempty"`
+	Emergency          bool                   `protobuf:"varint,4,opt,name=emergency,proto3" json:"emergency,omitempty"`
+	IdempotencyToken   string                 `protobuf:"bytes,5,opt,name=idempotency_token,json=idempotencyToken,proto3" json:"idempotency_token,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -243,6 +310,27 @@ func (x *RotatePSKRequest) GetExpectedGeneration() uint64 {
 		return *x.ExpectedGeneration
 	}
 	return 0
+}
+
+func (x *RotatePSKRequest) GetPskName() string {
+	if x != nil {
+		return x.PskName
+	}
+	return ""
+}
+
+func (x *RotatePSKRequest) GetEmergency() bool {
+	if x != nil {
+		return x.Emergency
+	}
+	return false
+}
+
+func (x *RotatePSKRequest) GetIdempotencyToken() string {
+	if x != nil {
+		return x.IdempotencyToken
+	}
+	return ""
 }
 
 type RotatePSKResponse struct {
@@ -298,11 +386,14 @@ func (x *RotatePSKResponse) GetNewPrimary() *PSKMetadata {
 }
 
 type EmergencyRevokePSKRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	KeyId         uint32                 `protobuf:"varint,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	KeyId              uint32                 `protobuf:"varint,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
+	Reason             string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	PskName            string                 `protobuf:"bytes,3,opt,name=psk_name,json=pskName,proto3" json:"psk_name,omitempty"`
+	ExpectedGeneration *uint64                `protobuf:"varint,4,opt,name=expected_generation,json=expectedGeneration,proto3,oneof" json:"expected_generation,omitempty"`
+	IdempotencyToken   string                 `protobuf:"bytes,5,opt,name=idempotency_token,json=idempotencyToken,proto3" json:"idempotency_token,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *EmergencyRevokePSKRequest) Reset() {
@@ -345,6 +436,27 @@ func (x *EmergencyRevokePSKRequest) GetKeyId() uint32 {
 func (x *EmergencyRevokePSKRequest) GetReason() string {
 	if x != nil {
 		return x.Reason
+	}
+	return ""
+}
+
+func (x *EmergencyRevokePSKRequest) GetPskName() string {
+	if x != nil {
+		return x.PskName
+	}
+	return ""
+}
+
+func (x *EmergencyRevokePSKRequest) GetExpectedGeneration() uint64 {
+	if x != nil && x.ExpectedGeneration != nil {
+		return *x.ExpectedGeneration
+	}
+	return 0
+}
+
+func (x *EmergencyRevokePSKRequest) GetIdempotencyToken() string {
+	if x != nil {
+		return x.IdempotencyToken
 	}
 	return ""
 }
@@ -405,29 +517,49 @@ var File_routesight_v1_psk_proto protoreflect.FileDescriptor
 
 const file_routesight_v1_psk_proto_rawDesc = "" +
 	"\n" +
-	"\x17routesight/v1/psk.proto\x12\rroutesight.v1\x1a\x1aroutesight/v1/shared.proto\"\x9b\x01\n" +
+	"\x17routesight/v1/psk.proto\x12\rroutesight.v1\x1a\x1aroutesight/v1/shared.proto\"\x91\x03\n" +
 	"\vPSKMetadata\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\rR\x05keyId\x12 \n" +
 	"\vfingerprint\x18\x02 \x01(\tR\vfingerprint\x12\x14\n" +
 	"\x05state\x18\x03 \x01(\tR\x05state\x12-\n" +
-	"\x12created_generation\x18\x04 \x01(\x04R\x11createdGenerationJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"A\n" +
+	"\x12created_generation\x18\x04 \x01(\x04R\x11createdGeneration\x12\x19\n" +
+	"\bpsk_name\x18\x05 \x01(\tR\apskName\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x06 \x01(\x04R\n" +
+	"generation\x12\x1d\n" +
+	"\n" +
+	"valid_from\x18\a \x01(\tR\tvalidFrom\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\b \x01(\tR\texpiresAt\x12\x18\n" +
+	"\arevoked\x18\t \x01(\bR\arevoked\x12\x1c\n" +
+	"\temergency\x18\n" +
+	" \x01(\bR\temergency\x12\x16\n" +
+	"\x06reason\x18\v \x01(\tR\x06reason\x12+\n" +
+	"\x11idempotency_token\x18\f \x01(\tR\x10idempotencyTokenJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"A\n" +
 	"\x0fListPSKsRequest\x12.\n" +
 	"\x13if_known_generation\x18\x01 \x01(\x04R\x11ifKnownGeneration\"\x87\x01\n" +
 	"\x10ListPSKsResponse\x12\x1c\n" +
 	"\tunchanged\x18\x01 \x01(\bR\tunchanged\x12%\n" +
 	"\x0epsk_generation\x18\x02 \x01(\x04R\rpskGeneration\x12.\n" +
-	"\x04keys\x18\x03 \x03(\v2\x1a.routesight.v1.PSKMetadataR\x04keys\"x\n" +
+	"\x04keys\x18\x03 \x03(\v2\x1a.routesight.v1.PSKMetadataR\x04keys\"\xde\x01\n" +
 	"\x10RotatePSKRequest\x12\x16\n" +
 	"\x06reason\x18\x01 \x01(\tR\x06reason\x124\n" +
-	"\x13expected_generation\x18\x02 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01B\x16\n" +
+	"\x13expected_generation\x18\x02 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01\x12\x19\n" +
+	"\bpsk_name\x18\x03 \x01(\tR\apskName\x12\x1c\n" +
+	"\temergency\x18\x04 \x01(\bR\temergency\x12+\n" +
+	"\x11idempotency_token\x18\x05 \x01(\tR\x10idempotencyTokenB\x16\n" +
 	"\x14_expected_generation\"\x8a\x01\n" +
 	"\x11RotatePSKResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12;\n" +
 	"\vnew_primary\x18\x02 \x01(\v2\x1a.routesight.v1.PSKMetadataR\n" +
-	"newPrimary\"J\n" +
+	"newPrimary\"\xe0\x01\n" +
 	"\x19EmergencyRevokePSKRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\rR\x05keyId\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"\xa3\x01\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x19\n" +
+	"\bpsk_name\x18\x03 \x01(\tR\apskName\x124\n" +
+	"\x13expected_generation\x18\x04 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01\x12+\n" +
+	"\x11idempotency_token\x18\x05 \x01(\tR\x10idempotencyTokenB\x16\n" +
+	"\x14_expected_generation\"\xa3\x01\n" +
 	"\x1aEmergencyRevokePSKResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12K\n" +
 	"\x13replacement_primary\x18\x02 \x01(\v2\x1a.routesight.v1.PSKMetadataR\x12replacementPrimary2\x94\x02\n" +
@@ -486,6 +618,7 @@ func file_routesight_v1_psk_proto_init() {
 	}
 	file_routesight_v1_shared_proto_init()
 	file_routesight_v1_psk_proto_msgTypes[3].OneofWrappers = []any{}
+	file_routesight_v1_psk_proto_msgTypes[5].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

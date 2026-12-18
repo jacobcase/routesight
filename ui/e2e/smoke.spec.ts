@@ -37,7 +37,7 @@ test.describe('RouteSight Web UI E2E Smoke Suite', () => {
     // Navigate cleanly OUT of Probe Studio to bbolt Inspector (proves no render-loop freeze).
     await nav.getByRole('link', { name: /bbolt Inspector/ }).click()
     await expect(page).toHaveURL(/\/store\/buckets/)
-    await expect(page.getByText('All 8 bbolt Buckets')).toBeVisible()
+    await expect(page.getByText(/All \d+ bbolt Buckets/)).toBeVisible()
 
     // Browser Back/Forward history must work cleanly.
     await page.goBack()
@@ -69,7 +69,7 @@ test.describe('RouteSight Web UI E2E Smoke Suite', () => {
     expect(pageErrors, `unexpected page errors: ${pageErrors.join('; ')}`).toEqual([])
   })
 
-  test('bbolt Inspector shows all 8 buckets, redacts PSK ciphertext, and supports global search', async ({
+  test('bbolt Inspector shows all buckets, redacts PSK ciphertext, and supports global search', async ({
     page,
   }) => {
     const pageErrors: string[] = []
@@ -86,7 +86,7 @@ test.describe('RouteSight Web UI E2E Smoke Suite', () => {
     ).toBeVisible()
 
     // Cross-bucket global search jumps directly to a matching key.
-    const globalSearch = page.getByPlaceholder('Search across all 8 buckets...')
+    const globalSearch = page.getByPlaceholder(/Search across all \d+ buckets\.\.\./)
     await globalSearch.fill('iad-core-01')
     await expect(page.getByText(/Global bbolt Search/)).toBeVisible()
     await page

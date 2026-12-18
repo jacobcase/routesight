@@ -158,62 +158,71 @@ func ApplySocketOpts(raw syscall.RawConn, opts SocketOpts) (clampedBuf bool, err
 	var ctrlErr error
 	err = raw.Control(func(fd uintptr) {
 		f := int(fd)
+		// Buffer sizes clamp silently to rmem_max/wmem_max without failing startup.
 		_ = unix.SetsockoptInt(f, unix.SOL_SOCKET, unix.SO_RCVBUF, bufSize)
 		_ = unix.SetsockoptInt(f, unix.SOL_SOCKET, unix.SO_SNDBUF, bufSize)
 		if actual, e := unix.GetsockoptInt(f, unix.SOL_SOCKET, unix.SO_RCVBUF); e == nil && actual < (1<<20) {
 			clampedBuf = true
 		}
+		apply := func(level, opt, val int) {
+			if ctrlErr != nil {
+				return
+			}
+			if e := unix.SetsockoptInt(f, level, opt, val); e != nil {
+				ctrlErr = e
+			}
+		}
 		if opts.ReusePort {
-			_ = unix.SetsockoptInt(f, unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+			apply(unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
 		}
 		if opts.RxQOvfl {
-			_ = unix.SetsockoptInt(f, unix.SOL_SOCKET, unix.SO_RXQ_OVFL, 1)
+			apply(unix.SOL_SOCKET, unix.SO_RXQ_OVFL, 1)
 		}
 		if opts.IPv6 {
 			if opts.DontFragment {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, 1)
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_PROBE)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, 1)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_PROBE)
 			} else {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, 0)
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_DONT)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_DONTFRAG, 0)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_DONT)
 			}
-			_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_TCLASS, int(opts.DSCP)<<2)
+			apply(unix.IPPROTO_IPV6, unix.IPV6_TCLASS, int(opts.DSCP)<<2)
 			if opts.TTL > 0 {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, opts.TTL)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, opts.TTL)
 			}
 			if opts.RecvPktInfo {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1)
 			}
 			if opts.RecvTTL {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_RECVHOPLIMIT, 1)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_RECVHOPLIMIT, 1)
 			}
 			if opts.RecvTOS {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_RECVTCLASS, 1)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_RECVTCLASS, 1)
 			}
 			if opts.RecvErr {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IPV6, unix.IPV6_RECVERR, 1)
+				apply(unix.IPPROTO_IPV6, unix.IPV6_RECVERR, 1)
 			}
 		} else {
 			if opts.DontFragment {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_PROBE)
+				apply(unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_PROBE)
 			} else {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_DONT)
+				apply(unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_DONT)
 			}
-			_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_TOS, int(opts.DSCP)<<2)
+			apply(unix.IPPROTO_IP, unix.IP_TOS, int(opts.DSCP)<<2)
 			if opts.TTL > 0 {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_TTL, opts.TTL)
+				apply(unix.IPPROTO_IP, unix.IP_TTL, opts.TTL)
 			}
 			if opts.RecvPktInfo {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_PKTINFO, 1)
+				apply(unix.IPPROTO_IP, unix.IP_PKTINFO, 1)
 			}
 			if opts.RecvTTL {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_RECVTTL, 1)
+				apply(unix.IPPROTO_IP, unix.IP_RECVTTL, 1)
 			}
 			if opts.RecvTOS {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_RECVTOS, 1)
+				apply(unix.IPPROTO_IP, unix.IP_RECVTOS, 1)
 			}
 			if opts.RecvErr {
-				_ = unix.SetsockoptInt(f, unix.IPPROTO_IP, unix.IP_RECVERR, 1)
+				apply(unix.IPPROTO_IP, unix.IP_RECVERR, 1)
 			}
 		}
 	})

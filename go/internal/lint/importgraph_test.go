@@ -91,7 +91,6 @@ func checkImport(t *testing.T, file, imp string) {
 		}
 	}
 	if strings.HasPrefix(file, "internal/cp/keys/") ||
-		strings.HasPrefix(file, "internal/cp/registry/") ||
 		strings.HasPrefix(file, "internal/cp/hostpolicy/") {
 		if imp == modPrefix+"internal/cp/bundle" || strings.HasPrefix(imp, modPrefix+"internal/cp/bundle/") {
 			t.Errorf("%s: must not import internal/cp/bundle", file)

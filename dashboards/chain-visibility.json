@@ -21,7 +21,7 @@
         "label": "Agent",
         "type": "query",
         "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-        "query": "label_values(routesight_probe_samples_total, agent)",
+        "query": "label_values(routesight_packets_sent_total, agent)",
         "includeAll": true,
         "multi": true,
         "current": {"selected": true, "text": "All", "value": "$__all"},
@@ -78,8 +78,8 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (node) (rate(routesight_audit_write_errors_total[5m]))",
-          "legendFormat": "audit write err {{node}}"
+          "expr": "sum by (node, reason) (rate(routesight_audit_emit_failures_total[5m]))",
+          "legendFormat": "audit emit err {{node}} ({{reason}})"
         }
       ]
     },
@@ -107,7 +107,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "service:=\"routesight-cp\" AND stream:=\"audit\""
+          "expr": "service:=\"audit\""
         }
       ]
     }

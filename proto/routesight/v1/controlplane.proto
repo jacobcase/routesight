@@ -24,6 +24,10 @@ service ControlPlane {
   rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
   rpc GetVersion(GetVersionRequest) returns (GetVersionResponse);
   rpc ExplainEgress(ExplainEgressRequest) returns (ExplainEgressResponse);
+  rpc GetHostPolicy(GetHostPolicyRequest) returns (GetHostPolicyResponse);
+  rpc DiffHostPolicy(DiffHostPolicyRequest) returns (DiffHostPolicyResponse);
+  rpc RegisterAdhocProbe(RegisterAdhocProbeRequest) returns (RegisterAdhocProbeResponse);
+  rpc InspectAddressSets(InspectAddressSetsRequest) returns (InspectAddressSetsResponse);
 }
 
 message FetchConfigRequest {
@@ -34,6 +38,9 @@ message FetchConfigRequest {
   string known_version_token = 2;
   uint32 wait_seconds = 3;
   repeated string bundle_features = 4;
+  string applied_version_token = 5;
+  string rejected_version_token = 6;
+  repeated string load_errors = 7;
 }
 
 message FetchConfigResponse {
@@ -43,6 +50,7 @@ message FetchConfigResponse {
   bool unchanged = 1;
   string version_token = 2;
   AgentBundle bundle = 3;
+  repeated KeyEntry keys = 4;
 }
 
 message GetMeshConfigRequest {
@@ -68,6 +76,8 @@ message ValidateMeshConfigResponse {
 
 message DiffMeshConfigRequest {
   bytes yaml_bytes = 1;
+  string remove_psk = 2;
+  map<string, bytes> tls_ca_bundles = 3;
 }
 
 message DiffMeshConfigResponse {
@@ -75,18 +85,24 @@ message DiffMeshConfigResponse {
   uint64 current_generation = 2;
   string unified_diff = 3;
   uint32 affected_agents = 4;
+  repeated string warnings = 5;
 }
 
 message ApplyMeshConfigRequest {
   bytes yaml_bytes = 1;
   optional uint64 expected_generation = 2;
   bool dry_run = 3;
+  string reason = 4;
+  string remove_psk = 5;
+  map<string, bytes> tls_ca_bundles = 6;
 }
 
 message ApplyMeshConfigResponse {
   MutationReceipt receipt = 1;
   bool changed = 2;
   uint32 affected_agents = 3;
+  string content_hash = 4;
+  repeated string warnings = 5;
 }
 
 message GetInventoryRequest {
@@ -130,6 +146,7 @@ message ApplyInventoryRequest {
   optional uint64 expected_generation = 2;
   bool dry_run = 3;
   string source = 4;
+  string reason = 5;
 }
 
 message ApplyInventoryResponse {
@@ -137,11 +154,13 @@ message ApplyInventoryResponse {
   bool changed = 2;
   uint32 agent_count = 3;
   repeated string warnings = 4;
+  string content_hash = 5;
 }
 
 message DeleteInventorySourceRequest {
   string source = 1;
   optional uint64 expected_generation = 2;
+  string reason = 3;
 }
 
 message DeleteInventorySourceResponse {
@@ -154,6 +173,7 @@ message DeleteInventoryAgentRequest {
   string agent_id = 1;
   optional uint64 expected_generation = 2;
   string source = 3;
+  string reason = 4;
 }
 
 message DeleteInventoryAgentResponse {
@@ -230,8 +250,66 @@ message GetVersionResponse {
 
 message ExplainEgressRequest {
   string address = 1;
+  string probe_name = 2;
 }
 
 message ExplainEgressResponse {
   EgressRuleDecision decision = 1;
+}
+
+message GetHostPolicyRequest {}
+
+message GetHostPolicyResponse {
+  uint64 serial = 1;
+  string sha256 = 2;
+  bytes yaml_bytes = 3;
+  uint64 generation = 4;
+}
+
+message DiffHostPolicyRequest {
+  bytes yaml_bytes = 1;
+  repeated string unrevoke = 2;
+}
+
+message DiffHostPolicyResponse {
+  bool has_changes = 1;
+  uint64 current_generation = 2;
+  uint64 stored_serial = 3;
+  string serial_status = 4; // "current" | "higher" | "stale" | "conflict"
+  string unified_diff = 5;
+  repeated string exceeded_applied_objects = 6;
+}
+
+message RegisterAdhocProbeRequest {
+  string probe_type = 1;
+  string target_agent = 2;
+  string target_host = 3;
+  uint32 target_port = 4;
+  string tls_option = 5;
+  string reason = 6;
+}
+
+message RegisterAdhocProbeResponse {
+  MutationReceipt receipt = 1;
+  string resolved_address = 2;
+  uint32 resolved_port = 3;
+  string listener_name = 4;
+  AuthMode listener_auth = 5;
+  bytes tls_ca_pem = 6;
+  string tls_server_name = 7;
+}
+
+message AgentAllowlistEntryView {
+  string agent_id = 1;
+  repeated string configured_entries = 2;
+  repeated string resolved_ips = 3;
+  repeated string unresolved_entries = 4;
+}
+
+message InspectAddressSetsRequest {
+  string agent_filter = 1;
+}
+
+message InspectAddressSetsResponse {
+  repeated AgentAllowlistEntryView agents = 1;
 }

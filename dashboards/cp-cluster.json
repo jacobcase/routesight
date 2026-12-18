@@ -10,8 +10,8 @@
   "refresh": "15s",
   "time": {"from": "now-1h", "to": "now"},
   "links": [
-    {"title": "Open CP Raft in vmui", "type": "link", "url": "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_is_leader&g0.range_input=1h", "targetBlank": true},
-    {"title": "Open CP Audit in VictoriaLogs", "type": "link", "url": "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22routesight-cp%22%20AND%20stream%3A%3D%22audit%22", "targetBlank": true},
+    {"title": "Open CP Raft in vmui", "type": "link", "url": "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_raft_leader&g0.range_input=1h", "targetBlank": true},
+    {"title": "Open CP Audit in VictoriaLogs", "type": "link", "url": "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22audit%22", "targetBlank": true},
     {"title": "RouteSight Dashboards", "type": "dashboards", "tags": ["routesight"], "asDropdown": true}
   ],
   "templating": {
@@ -21,7 +21,7 @@
         "label": "CP Node",
         "type": "query",
         "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-        "query": "label_values(routesight_cp_is_leader, node)",
+        "query": "label_values(routesight_cp_raft_leader, node)",
         "includeAll": true,
         "multi": true,
         "current": {"selected": true, "text": "All", "value": "$__all"},
@@ -44,7 +44,7 @@
       },
       "options": {"colorMode": "background", "graphMode": "none"},
       "targets": [
-        {"refId": "A", "expr": "max(routesight_cp_is_leader)", "legendFormat": "Leader Elected"},
+        {"refId": "A", "expr": "max(routesight_cp_raft_leader)", "legendFormat": "Leader Elected"},
         {"refId": "B", "expr": "max(routesight_cp_raft_voters)", "legendFormat": "Voters"}
       ]
     },
@@ -218,7 +218,7 @@
       "gridPos": {"x": 12, "y": 19, "w": 12, "h": 7},
       "options": {"showTime": true, "wrapLogMessage": true, "sortOrder": "Descending"},
       "targets": [
-        {"refId": "A", "expr": "service:=\"routesight-cp\" AND stream:=\"audit\""}
+        {"refId": "A", "expr": "service:=\"audit\""}
       ]
     }
   ]

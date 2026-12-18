@@ -100,6 +100,9 @@ func StartForwarder(parent context.Context, cfg ForwarderConfig) (*Forwarder, er
 		cfg.MaxBatchAge = 2 * time.Second
 	}
 	if cfg.Client == nil {
+		if strings.HasPrefix(strings.ToLower(cfg.Endpoint), "https://") {
+			return nil, errors.New("eventlog forwarder HTTPS endpoint requires dedicated TLS http.Client")
+		}
 		cfg.Client = &http.Client{
 			Timeout: 15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -111,6 +114,7 @@ func StartForwarder(parent context.Context, cfg ForwarderConfig) (*Forwarder, er
 	cur, err := tail.NewFileCursor(cfg.CursorPath,
 		tail.WithFlock(cfg.LockPath),
 		tail.WithFileMode(0o600),
+		tail.WithSyncMode(tail.SyncAlways),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("eventlog cursor: %w", err)
@@ -201,6 +205,9 @@ func buildVictoriaLogsURL(endpoint, streamFields string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return endpoint
+	}
+	if !strings.HasSuffix(u.Path, "/insert/jsonline") {
+		u.Path = strings.TrimRight(u.Path, "/") + "/insert/jsonline"
 	}
 	q := u.Query()
 	if q.Get("_stream_fields") == "" && streamFields != "" {

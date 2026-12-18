@@ -13,7 +13,7 @@ func main() {
 	root := cmd.NewRootCmd(out)
 	if err := root.Execute(); err != nil {
 		code, reason := exitcode.FromError(err)
-		if err.Error() != "" && code != exitcode.DiffFound && code != exitcode.SigInt && code != exitcode.SigTerm {
+		if err.Error() != "" && !exitcode.IsSilentExit(code, reason) {
 			out.Errf("error (%s): %s\n", reason, err.Error())
 		}
 		os.Exit(code)

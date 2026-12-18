@@ -69,11 +69,12 @@ schema_version: 1
 serial: 1
 writer_cert_max_lifetime: 24h
 host_admin_uids: [0, %d]
+egress_relaxable: ["10.0.0.0/8"]
 principals:
-  admins: ["uri:cli:*:admin", "dns:admin.routesight.local"]
-  operators: ["uri:cli:*", "dns:ops.routesight.local"]
-  inventory: ["uri:inventory:*"]
-  agents: ["uri:agent:*", "dns:*.agents.routesight.local"]
+  admins: ["uri:cli:{name}:admin", "dns:admin.routesight.local"]
+  operators: ["uri:cli:{name}", "dns:ops.routesight.local"]
+  inventory: ["uri:inventory:{name}"]
+  agents: ["uri:agent:{name}", "dns:{name}.agents.routesight.local"]
 `, uid)
 	if err := os.WriteFile(hpPath, []byte(hpYAML), 0o600); err != nil {
 		_ = os.RemoveAll(runDir)
@@ -84,17 +85,15 @@ principals:
 	}
 
 	stateDir := filepath.Join(baseDir, "state")
-	bTrue := config.StrictBool(true)
 	srv, err := cp.New(cp.Options{
 		Config: &config.CPConfig{
-			Kind:                config.KindCPConfig,
-			SchemaVersion:       1,
-			NodeID:              "cp-demo-1",
-			StateDir:            stateDir,
-			RuntimeDir:          runDir,
-			MasterKeyPath:       mkPath,
-			HostPolicyPath:      hpPath,
-			BootstrapSingleNode: &bTrue,
+			Kind:           config.KindCPConfig,
+			SchemaVersion:  1,
+			NodeID:         "cp-demo-1",
+			StateDir:       stateDir,
+			RuntimeDir:     runDir,
+			MasterKeyPath:  mkPath,
+			HostPolicyPath: hpPath,
 		},
 	})
 	if err != nil {
@@ -110,6 +109,22 @@ principals:
 			_ = os.RemoveAll(baseDir)
 		}
 		return nil, fmt.Errorf("start demo cp: %w", err)
+	}
+
+	adminCtx := auth.WithPrincipal(ctx, auth.Principal{
+		Role:     auth.RoleHostAdmin,
+		Identity: "demo-seed",
+		AuthType: "local_uid",
+	})
+	if cs, _ := srv.GetClusterStatus(adminCtx, &v1.GetClusterStatusRequest{}); cs == nil || cs.GetClusterEpoch() == "" {
+		if _, berr := srv.BootstrapCluster(adminCtx, &v1.BootstrapClusterRequest{Reason: "demo bootstrap"}); berr != nil {
+			_ = srv.Stop()
+			_ = os.RemoveAll(runDir)
+			if cleanBase {
+				_ = os.RemoveAll(baseDir)
+			}
+			return nil, fmt.Errorf("bootstrap demo cp: %w", berr)
+		}
 	}
 
 	// Seed realistic fleet state only if mesh has not been applied yet.
@@ -319,21 +334,21 @@ triggers:
   icmp_loss_to_path:
     source_probe: icmp_baseline
     target_probe: path_diag
-    condition: 'loss_rate("1m") > 0.05 && sample_count("1m") >= 10'
+    condition: 'loss_ratio("1m") > 0.05 && count("1m") >= 10'
     cooldown: 60s
     max_per_hour: 12
     pin_dst_addr: true
   udp_jitter_to_pmtud:
     source_probe: udp_owd_mesh
     target_probe: pmtud_diag
-    condition: 'jitter_p95("2m") > 0.025 || loss_rate("1m") > 0.02'
+    condition: 'quantile("ipdv_upstream_ms", 0.95, "2m") > 25 || loss_ratio("1m") > 0.02'
     cooldown: 120s
     max_per_hour: 6
     pin_dst_addr: true
   tcp_fail_to_path:
     source_probe: tcp_app_health
     target_probe: path_diag
-    condition: 'consecutive_failures() >= 3'
+    condition: 'consecutive_losses >= 3'
     cooldown: 45s
     max_per_hour: 10
     pin_dst_addr: true

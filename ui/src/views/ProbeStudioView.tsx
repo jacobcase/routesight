@@ -304,7 +304,7 @@ export function ProbeStudioView({
       m.triggers![name] = {
         source_probe: src,
         target_probe: dst,
-        condition: 'loss_rate("1m") > 0.05 && sample_count("1m") >= 10',
+        condition: 'loss_ratio("1m") > 0.05 && count("1m") >= 10',
         cooldown: '60s',
         max_per_hour: 12,
         pin_dst_addr: true,

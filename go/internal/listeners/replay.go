@@ -17,6 +17,7 @@ const (
 	replayWindowWords = 16
 	replayWindowBits  = replayWindowWords * 64 // 1024-bit sliding window
 	defaultUnauthLRU  = 4096
+	defaultPerSrcCap  = 16
 	defaultIdleExpiry = 5 * time.Minute
 )
 
@@ -43,8 +44,9 @@ type replayShard struct {
 	maxSlot int
 }
 
-// ReplaySlab is a 64-shard, fixed-slab anti-replay table enforcing total and
-// global per-source (/32 IPv4, /48 IPv6) caps with monotonic idle GC (auth: hmac).
+// ReplaySlab is a 64-shard, fixed-slab anti-replay table enforcing total,
+// global per-source (/24 IPv4, /48 IPv6), and optional per-sender caps with
+// cross-shard monotonic idle GC (auth: hmac).
 type ReplaySlab struct {
 	shards     [numReplayShards]replayShard
 	totalCap   int
@@ -54,6 +56,8 @@ type ReplaySlab struct {
 
 	srcMu        sync.Mutex
 	globalSrcCnt map[[16]byte]int
+	senderCnt    map[uint32]int
+	senderCaps   map[uint32]int
 }
 
 // NewReplaySlab allocates a 64-shard replay slab bounded by totalCap and perSourceCap.
@@ -62,7 +66,7 @@ func NewReplaySlab(totalCap, perSourceCap int, idleExpiry time.Duration) *Replay
 		totalCap = 65536
 	}
 	if perSourceCap <= 0 {
-		perSourceCap = 256
+		perSourceCap = defaultPerSrcCap
 	}
 	if idleExpiry <= 0 {
 		idleExpiry = defaultIdleExpiry
@@ -76,6 +80,8 @@ func NewReplaySlab(totalCap, perSourceCap int, idleExpiry time.Duration) *Replay
 		idleExpiry:   idleExpiry.Nanoseconds(),
 		perSrcCap:    perSourceCap,
 		globalSrcCnt: make(map[[16]byte]int),
+		senderCnt:    make(map[uint32]int),
+		senderCaps:   make(map[uint32]int),
 	}
 	for i := range rs.shards {
 		rs.shards[i] = replayShard{
@@ -91,20 +97,38 @@ func NewReplaySlab(totalCap, perSourceCap int, idleExpiry time.Duration) *Replay
 	return rs
 }
 
+// SetSenderCap configures a per-sender active stream ceiling (configured_instances + 4).
+func (r *ReplaySlab) SetSenderCap(senderID uint32, capVal int) {
+	r.srcMu.Lock()
+	if capVal <= 0 {
+		delete(r.senderCaps, senderID)
+	} else {
+		r.senderCaps[senderID] = capVal
+	}
+	r.srcMu.Unlock()
+}
+
 // ReplayResult reports why CheckAndAdvance accepted or rejected a sequence number.
 type ReplayResult int
 
 const (
 	ReplayAccept ReplayResult = iota
 	ReplayDuplicate
+	ReplayBelowWindow
 	ReplayPerSourceCap
 	ReplayTotalCap
 )
 
-// srcBucketKey normalizes an IP to /32 (IPv4) or /48 (IPv6) for per-source accounting.
+// srcBucketKey normalizes an IP to /24 (IPv4) or /48 (IPv6) for per-source accounting
+// per docs/security-spec.md §Replay protection.
 func srcBucketKey(addr netip.Addr) [16]byte {
 	a := addr.Unmap()
 	b := a.As16()
+	if a.Is4() {
+		// IPv4-mapped in 16-byte form: bytes 12..15 are the IPv4 octets; mask to /24.
+		b[15] = 0
+		return b
+	}
 	if a.Is6() {
 		// Mask IPv6 to /48 (keep first 6 bytes, zero remaining 10 bytes).
 		for i := 6; i < 16; i++ {
@@ -114,54 +138,88 @@ func srcBucketKey(addr netip.Addr) [16]byte {
 	return b
 }
 
+// shardIndex mixes SenderAgentID and InstanceID across all 64 shards so a single
+// high-rate sender distributes evenly without hot-spotting one shard lock.
+func shardIndex(key ReplayKey) uint32 {
+	h := key.SenderAgentID ^ 0x9e3779b9
+	h ^= uint32(key.InstanceID[0]) | uint32(key.InstanceID[1])<<8 | uint32(key.InstanceID[2])<<16 | uint32(key.InstanceID[3])<<24
+	h *= 2654435761
+	h ^= uint32(key.InstanceID[4]) | uint32(key.InstanceID[5])<<8 | uint32(key.InstanceID[6])<<16 | uint32(key.InstanceID[7])<<24
+	h *= 2246822519
+	return (h ^ (h >> 16)) & (numReplayShards - 1)
+}
+
 // CheckAndAdvance verifies seq against the 1024-bit sliding window for key,
-// allocating a slab entry if new (after enforcing global per-source and total caps).
+// allocating a slab entry if new (after enforcing global per-source, per-sender,
+// and total caps with cross-shard idle GC). Hot path is strictly zero-alloc.
 func (r *ReplaySlab) CheckAndAdvance(key ReplayKey, srcAddr netip.Addr, seq uint64, nowNs int64) ReplayResult {
 	if seq == 0 {
 		return ReplayDuplicate
 	}
-	shardIdx := (key.SenderAgentID * 2654435761) & (numReplayShards - 1)
-	sh := &r.shards[shardIdx]
+	sh := &r.shards[shardIndex(key)]
 
 	sh.mu.Lock()
-	defer sh.mu.Unlock()
-
 	// Fast hot path: existing stream stays completely shard-local and zero-alloc.
 	if idx, ok := sh.index[key]; ok {
 		sl := &sh.slots[idx]
-		if !acceptSlidingWindow1024(&sl.maxSeq, &sl.bitmap, seq) {
-			return ReplayDuplicate
+		res := acceptSlidingWindow1024(&sl.maxSeq, &sl.bitmap, seq)
+		if res != ReplayAccept {
+			sh.mu.Unlock()
+			return res
 		}
 		sl.lastSeenNs = nowNs
+		sh.mu.Unlock()
 		return ReplayAccept
 	}
 
 	srcBkt := srcBucketKey(srcAddr)
 
-	// Slow path: new stream allocation with global per-source cap + idle GC.
+	// Slow path: new stream allocation with global per-source & per-sender caps.
 	r.srcMu.Lock()
 	curSrc := r.globalSrcCnt[srcBkt]
+	curSender := r.senderCnt[key.SenderAgentID]
+	senderCap := r.senderCaps[key.SenderAgentID]
 	r.srcMu.Unlock()
 
-	if len(sh.free) == 0 || curSrc >= r.perSrcCap {
-		r.gcShardLocked(sh, nowNs-r.idleExpiry)
-		r.srcMu.Lock()
-		curSrc = r.globalSrcCnt[srcBkt]
-		r.srcMu.Unlock()
-	}
-	if curSrc >= r.perSrcCap {
-		return ReplayPerSourceCap
-	}
 	if len(sh.free) == 0 {
+		r.gcShardLocked(sh, nowNs-r.idleExpiry)
+	}
+	if curSrc >= r.perSrcCap || (senderCap > 0 && curSender >= senderCap) {
+		// Reclaim idle entries across ALL shards (not just current shard) so expired
+		// streams for this source/sender on other shards free up capacity.
+		sh.mu.Unlock()
+		r.SweepIdle(nowNs)
+		sh.mu.Lock()
+		// Re-check if key was inserted concurrently while lock was released.
+		if idx, ok := sh.index[key]; ok {
+			sl := &sh.slots[idx]
+			res := acceptSlidingWindow1024(&sl.maxSeq, &sl.bitmap, seq)
+			if res == ReplayAccept {
+				sl.lastSeenNs = nowNs
+			}
+			sh.mu.Unlock()
+			return res
+		}
+	}
+
+	if len(sh.free) == 0 {
+		sh.mu.Unlock()
 		return ReplayTotalCap
 	}
 
 	r.srcMu.Lock()
 	if r.globalSrcCnt[srcBkt] >= r.perSrcCap {
 		r.srcMu.Unlock()
+		sh.mu.Unlock()
+		return ReplayPerSourceCap
+	}
+	if capVal := r.senderCaps[key.SenderAgentID]; capVal > 0 && r.senderCnt[key.SenderAgentID] >= capVal {
+		r.srcMu.Unlock()
+		sh.mu.Unlock()
 		return ReplayPerSourceCap
 	}
 	r.globalSrcCnt[srcBkt]++
+	r.senderCnt[key.SenderAgentID]++
 	r.srcMu.Unlock()
 
 	slotIdx := sh.free[len(sh.free)-1]
@@ -178,6 +236,7 @@ func (r *ReplaySlab) CheckAndAdvance(key ReplayKey, srcAddr netip.Addr, seq uint
 	}
 	sh.index[key] = slotIdx
 	r.active.Add(1)
+	sh.mu.Unlock()
 	return ReplayAccept
 }
 
@@ -224,6 +283,11 @@ func (r *ReplaySlab) gcShardLocked(sh *replayShard, cutoffNs int64) {
 		} else {
 			r.globalSrcCnt[sl.srcBucket] = c - 1
 		}
+		if sc := r.senderCnt[sl.key.SenderAgentID]; sc <= 1 {
+			delete(r.senderCnt, sl.key.SenderAgentID)
+		} else {
+			r.senderCnt[sl.key.SenderAgentID] = sc - 1
+		}
 		r.srcMu.Unlock()
 		*sl = replaySlot{}
 		sh.free = append(sh.free, i)
@@ -231,9 +295,9 @@ func (r *ReplaySlab) gcShardLocked(sh *replayShard, cutoffNs int64) {
 	}
 }
 
-func acceptSlidingWindow1024(maxSeq *uint64, bitmap *[replayWindowWords]uint64, seq uint64) bool {
+func acceptSlidingWindow1024(maxSeq *uint64, bitmap *[replayWindowWords]uint64, seq uint64) ReplayResult {
 	if seq == 0 {
-		return false
+		return ReplayDuplicate
 	}
 	if seq > *maxSeq {
 		shift := seq - *maxSeq
@@ -244,20 +308,20 @@ func acceptSlidingWindow1024(maxSeq *uint64, bitmap *[replayWindowWords]uint64, 
 			bitmap[0] |= 1
 		}
 		*maxSeq = seq
-		return true
+		return ReplayAccept
 	}
 	diff := *maxSeq - seq
 	if diff >= replayWindowBits {
-		return false
+		return ReplayBelowWindow
 	}
 	word := diff / 64
 	bit := diff % 64
 	mask := uint64(1) << bit
 	if bitmap[word]&mask != 0 {
-		return false
+		return ReplayDuplicate
 	}
 	bitmap[word] |= mask
-	return true
+	return ReplayAccept
 }
 
 func shiftLeft1024(bm *[replayWindowWords]uint64, shift uint) {

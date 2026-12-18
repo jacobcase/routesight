@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/raft"
+	"github.com/jacobcase/routesight/go/internal/platform"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -28,13 +29,16 @@ type BoltRaftStore struct {
 	db *bolt.DB
 }
 
-// OpenBoltRaftStore opens or initializes raft.db at path.
+// OpenBoltRaftStore opens or initializes raft.db at path with 10s flock timeout and O_NOFOLLOW hardening.
 func OpenBoltRaftStore(path string) (*BoltRaftStore, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
+	if _, err := platform.HardenStateFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("harden raft.db %s: %w", path, err)
+	}
 	db, err := bolt.Open(path, 0o600, &bolt.Options{
-		Timeout:      5 * time.Second,
+		Timeout:      10 * time.Second,
 		FreelistType: bolt.FreelistMapType,
 	})
 	if err != nil {

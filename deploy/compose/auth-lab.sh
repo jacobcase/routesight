@@ -110,10 +110,10 @@ serial: 1
 writer_cert_max_lifetime: 24h
 host_admin_uids: [0, $uid]
 principals:
-  admins: ["uri:spiffe://lab.local/admin/*"]
-  operators: ["uri:spiffe://lab.local/ui/*"]
-  inventory: ["uri:spiffe://lab.local/inv/*"]
-  agents: ["uri:spiffe://lab.local/agent/*"]
+  admins: ["uri:spiffe://lab.local/admin/{name}"]
+  operators: ["uri:spiffe://lab.local/ui/{name}"]
+  inventory: ["uri:spiffe://lab.local/inv/{name}"]
+  agents: ["uri:spiffe://lab.local/agent/{name}"]
 EOF
   chmod 0600 "$LAB_DIR/host-policy.yaml"
 
@@ -128,7 +128,6 @@ host_policy_path: $LAB_DIR/host-policy.yaml
 cert_path: $LAB_DIR/pki/cp-server.crt
 key_path: $LAB_DIR/pki/cp-server.key
 trust_bundle_path: $LAB_DIR/pki/ca.crt
-bootstrap_single_node: true
 api_listeners:
   - name: host-admin-unix
     network: unix
@@ -159,6 +158,7 @@ EOF
     fi
     sleep 0.2
   done
+  "$RS_BIN" cp cluster bootstrap --host-admin-socket "$LAB_DIR/cp-run/admin.sock" --reason "auth-lab bootstrap" >/dev/null 2>&1 || true
   if [[ ! -S "$LAB_DIR/cp-run/admin.sock" ]]; then
     cat "$LAB_DIR/cp.log"
     echo "CP failed to start" >&2

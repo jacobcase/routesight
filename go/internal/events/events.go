@@ -243,7 +243,9 @@ func (e *Emitter) marshalLine(now time.Time, t Type, name string, attrs map[stri
 
 func (e *Emitter) drainLoop() {
 	defer close(e.done)
+	summaryTick := time.NewTicker(time.Minute)
 	janitor := time.NewTicker(5 * time.Minute)
+	defer summaryTick.Stop()
 	defer janitor.Stop()
 	for {
 		select {
@@ -254,9 +256,48 @@ func (e *Emitter) drainLoop() {
 			if e.out != nil {
 				_, _ = e.out.Write(line)
 			}
+		case <-summaryTick.C:
+			// Emit flood-time suppression summaries every 60s while buckets are active.
+			e.flushSuppressionSummaries(time.Now(), 60)
 		case <-janitor.C:
 			e.collectIdle(time.Now())
 		}
+	}
+}
+
+func (e *Emitter) flushSuppressionSummaries(now time.Time, windowSec int) {
+	type summary struct {
+		typ   Type
+		key   string
+		count uint64
+	}
+	var summaries []summary
+	e.mu.Lock()
+	name := e.name
+	for bk, bs := range e.buckets {
+		if bs.suppressed > 0 {
+			summaries = append(summaries, summary{typ: bk.typ, key: bk.key, count: bs.suppressed})
+			bs.suppressed = 0
+		}
+	}
+	for typ, bs := range e.globals {
+		if bs.suppressed > 0 {
+			summaries = append(summaries, summary{typ: typ, key: "", count: bs.suppressed})
+			bs.suppressed = 0
+		}
+	}
+	e.mu.Unlock()
+	if e.out == nil {
+		return
+	}
+	for _, s := range summaries {
+		line := e.marshalLine(now, EventSuppressionSummary, name, map[string]any{
+			"suppressed_event_type": string(s.typ),
+			"bucket_key":            s.key,
+			"suppressed_count":      s.count,
+			"window_seconds":        windowSec,
+		})
+		_, _ = e.out.Write(line)
 	}
 }
 

@@ -1496,15 +1496,10 @@ func (s *Server) handleExplainEgress(w http.ResponseWriter, r *http.Request) {
 // --- HostAdmin: HostPolicy, Audit, Revoke ---
 
 func (s *Server) handleGetHostPolicy(w http.ResponseWriter, r *http.Request) {
-	haCli, hasHA := s.ha()
-	if !hasHA || haCli == nil {
-		writeError(w, http.StatusNotImplemented, "HOST_ADMIN_UNAVAILABLE", "HostAdmin is not reachable on this connection", nil)
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), client.DefaultRPCTimeout)
 	defer cancel()
 
-	resp, err := haCli.GetHostPolicy(ctx, &v1.GetHostPolicyRequest{})
+	resp, err := s.cp().GetHostPolicy(ctx, &v1.GetHostPolicyRequest{})
 	if err != nil {
 		writeGRPCError(w, err)
 		return
@@ -1612,9 +1607,9 @@ func (s *Server) handleTelemetrySummary(w http.ResponseWriter, r *http.Request) 
 	}
 	if s.cfg.VMEndpoint != "" {
 		const (
-			lossExpr       = `(sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total{outcome!="ok"}[1m])) or (0 * sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[1m])))) / clamp_min(sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[1m])), 1e-9)`
-			rttExpr        = `histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_rtt_seconds_bucket[1m])))`
-			sampleRateExpr = `sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[1m]))`
+			lossExpr       = `clamp_min(1 - (sum by (agent, src, dst, probe, family) (rate(routesight_replies_received_total[1m])) / clamp_min(sum by (agent, src, dst, probe, family) (rate(routesight_packets_sent_total[1m])), 1e-9)), 0)`
+			rttExpr        = `histogram_quantile(0.95, sum by (le, agent, src, dst, probe, family) (rate(routesight_rtt_seconds_bucket[1m])))`
+			sampleRateExpr = `sum by (agent, src, dst, probe, family) (rate(routesight_packets_sent_total[1m]))`
 			triggersExpr   = `sum by (agent, trigger_id) (increase(routesight_trigger_fires_total[5m]))`
 		)
 		loss, lossErr := s.queryVM(r.Context(), lossExpr)

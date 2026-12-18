@@ -251,7 +251,7 @@ export function StoreInspectorView({
         <div className="inline-flex rounded-lg border border-slate-800 bg-[#0d1320] p-1">
           {(
             [
-              ['buckets', `/store/buckets/${encodeURIComponent(selectedBucket)}`, 'All 8 bbolt Buckets', Database],
+              ['buckets', `/store/buckets/${encodeURIComponent(selectedBucket)}`, `All ${buckets.length} bbolt Buckets`, Database],
               ['agents', '/store/agents', 'Registry & Runtime', Table2],
               ['revocations', '/store/revocations', `Local Revocations (${localRevocations.length})`, ShieldBan],
             ] as const
@@ -277,7 +277,7 @@ export function StoreInspectorView({
             <Input
               value={globalSearch}
               onChange={(e) => setGlobalSearch(e.target.value)}
-              placeholder="Search across all 8 buckets..."
+              placeholder={`Search across all ${buckets.length} buckets...`}
               className="pl-8"
             />
           </div>

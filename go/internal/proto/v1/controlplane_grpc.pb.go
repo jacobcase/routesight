@@ -35,6 +35,10 @@ const (
 	ControlPlane_GetStatus_FullMethodName             = "/routesight.v1.ControlPlane/GetStatus"
 	ControlPlane_GetVersion_FullMethodName            = "/routesight.v1.ControlPlane/GetVersion"
 	ControlPlane_ExplainEgress_FullMethodName         = "/routesight.v1.ControlPlane/ExplainEgress"
+	ControlPlane_GetHostPolicy_FullMethodName         = "/routesight.v1.ControlPlane/GetHostPolicy"
+	ControlPlane_DiffHostPolicy_FullMethodName        = "/routesight.v1.ControlPlane/DiffHostPolicy"
+	ControlPlane_RegisterAdhocProbe_FullMethodName    = "/routesight.v1.ControlPlane/RegisterAdhocProbe"
+	ControlPlane_InspectAddressSets_FullMethodName    = "/routesight.v1.ControlPlane/InspectAddressSets"
 )
 
 // ControlPlaneClient is the client API for ControlPlane service.
@@ -59,6 +63,10 @@ type ControlPlaneClient interface {
 	GetStatus(ctx context.Context, in *GetStatusRequest, opts ...grpc.CallOption) (*GetStatusResponse, error)
 	GetVersion(ctx context.Context, in *GetVersionRequest, opts ...grpc.CallOption) (*GetVersionResponse, error)
 	ExplainEgress(ctx context.Context, in *ExplainEgressRequest, opts ...grpc.CallOption) (*ExplainEgressResponse, error)
+	GetHostPolicy(ctx context.Context, in *GetHostPolicyRequest, opts ...grpc.CallOption) (*GetHostPolicyResponse, error)
+	DiffHostPolicy(ctx context.Context, in *DiffHostPolicyRequest, opts ...grpc.CallOption) (*DiffHostPolicyResponse, error)
+	RegisterAdhocProbe(ctx context.Context, in *RegisterAdhocProbeRequest, opts ...grpc.CallOption) (*RegisterAdhocProbeResponse, error)
+	InspectAddressSets(ctx context.Context, in *InspectAddressSetsRequest, opts ...grpc.CallOption) (*InspectAddressSetsResponse, error)
 }
 
 type controlPlaneClient struct {
@@ -229,6 +237,46 @@ func (c *controlPlaneClient) ExplainEgress(ctx context.Context, in *ExplainEgres
 	return out, nil
 }
 
+func (c *controlPlaneClient) GetHostPolicy(ctx context.Context, in *GetHostPolicyRequest, opts ...grpc.CallOption) (*GetHostPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetHostPolicyResponse)
+	err := c.cc.Invoke(ctx, ControlPlane_GetHostPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlPlaneClient) DiffHostPolicy(ctx context.Context, in *DiffHostPolicyRequest, opts ...grpc.CallOption) (*DiffHostPolicyResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DiffHostPolicyResponse)
+	err := c.cc.Invoke(ctx, ControlPlane_DiffHostPolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlPlaneClient) RegisterAdhocProbe(ctx context.Context, in *RegisterAdhocProbeRequest, opts ...grpc.CallOption) (*RegisterAdhocProbeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterAdhocProbeResponse)
+	err := c.cc.Invoke(ctx, ControlPlane_RegisterAdhocProbe_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlPlaneClient) InspectAddressSets(ctx context.Context, in *InspectAddressSetsRequest, opts ...grpc.CallOption) (*InspectAddressSetsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InspectAddressSetsResponse)
+	err := c.cc.Invoke(ctx, ControlPlane_InspectAddressSets_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ControlPlaneServer is the server API for ControlPlane service.
 // All implementations must embed UnimplementedControlPlaneServer
 // for forward compatibility.
@@ -251,6 +299,10 @@ type ControlPlaneServer interface {
 	GetStatus(context.Context, *GetStatusRequest) (*GetStatusResponse, error)
 	GetVersion(context.Context, *GetVersionRequest) (*GetVersionResponse, error)
 	ExplainEgress(context.Context, *ExplainEgressRequest) (*ExplainEgressResponse, error)
+	GetHostPolicy(context.Context, *GetHostPolicyRequest) (*GetHostPolicyResponse, error)
+	DiffHostPolicy(context.Context, *DiffHostPolicyRequest) (*DiffHostPolicyResponse, error)
+	RegisterAdhocProbe(context.Context, *RegisterAdhocProbeRequest) (*RegisterAdhocProbeResponse, error)
+	InspectAddressSets(context.Context, *InspectAddressSetsRequest) (*InspectAddressSetsResponse, error)
 	mustEmbedUnimplementedControlPlaneServer()
 }
 
@@ -308,6 +360,18 @@ func (UnimplementedControlPlaneServer) GetVersion(context.Context, *GetVersionRe
 }
 func (UnimplementedControlPlaneServer) ExplainEgress(context.Context, *ExplainEgressRequest) (*ExplainEgressResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ExplainEgress not implemented")
+}
+func (UnimplementedControlPlaneServer) GetHostPolicy(context.Context, *GetHostPolicyRequest) (*GetHostPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetHostPolicy not implemented")
+}
+func (UnimplementedControlPlaneServer) DiffHostPolicy(context.Context, *DiffHostPolicyRequest) (*DiffHostPolicyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DiffHostPolicy not implemented")
+}
+func (UnimplementedControlPlaneServer) RegisterAdhocProbe(context.Context, *RegisterAdhocProbeRequest) (*RegisterAdhocProbeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegisterAdhocProbe not implemented")
+}
+func (UnimplementedControlPlaneServer) InspectAddressSets(context.Context, *InspectAddressSetsRequest) (*InspectAddressSetsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method InspectAddressSets not implemented")
 }
 func (UnimplementedControlPlaneServer) mustEmbedUnimplementedControlPlaneServer() {}
 func (UnimplementedControlPlaneServer) testEmbeddedByValue()                      {}
@@ -618,6 +682,78 @@ func _ControlPlane_ExplainEgress_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ControlPlane_GetHostPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetHostPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlPlaneServer).GetHostPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ControlPlane_GetHostPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlPlaneServer).GetHostPolicy(ctx, req.(*GetHostPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ControlPlane_DiffHostPolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DiffHostPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlPlaneServer).DiffHostPolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ControlPlane_DiffHostPolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlPlaneServer).DiffHostPolicy(ctx, req.(*DiffHostPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ControlPlane_RegisterAdhocProbe_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterAdhocProbeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlPlaneServer).RegisterAdhocProbe(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ControlPlane_RegisterAdhocProbe_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlPlaneServer).RegisterAdhocProbe(ctx, req.(*RegisterAdhocProbeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ControlPlane_InspectAddressSets_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InspectAddressSetsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlPlaneServer).InspectAddressSets(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ControlPlane_InspectAddressSets_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlPlaneServer).InspectAddressSets(ctx, req.(*InspectAddressSetsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ControlPlane_ServiceDesc is the grpc.ServiceDesc for ControlPlane service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -688,6 +824,22 @@ var ControlPlane_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ExplainEgress",
 			Handler:    _ControlPlane_ExplainEgress_Handler,
+		},
+		{
+			MethodName: "GetHostPolicy",
+			Handler:    _ControlPlane_GetHostPolicy_Handler,
+		},
+		{
+			MethodName: "DiffHostPolicy",
+			Handler:    _ControlPlane_DiffHostPolicy_Handler,
+		},
+		{
+			MethodName: "RegisterAdhocProbe",
+			Handler:    _ControlPlane_RegisterAdhocProbe_Handler,
+		},
+		{
+			MethodName: "InspectAddressSets",
+			Handler:    _ControlPlane_InspectAddressSets_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

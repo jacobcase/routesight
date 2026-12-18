@@ -6,23 +6,26 @@ package icmperr
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/jacobcase/routesight/go/internal/events"
 	"github.com/jacobcase/routesight/go/internal/platform"
 	"github.com/jacobcase/routesight/go/internal/wire"
+	"github.com/jacobcase/routesight/go/internal/wire/cursor"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
 const (
-	DefaultQueueDepth = 64
-	minIPv4QuoteBytes = 28 // 20B IPv4 header + 8B transport/ICMP quote
-	minIPv6QuoteBytes = 48 // 40B IPv6 header + 8B transport/ICMP quote
+	DefaultQueueDepth     = 2048
+	minIPv4QuoteBytes     = 28 // 20B IPv4 header + 8B transport/ICMP quote
+	minIPv6QuoteBytes     = 48 // 40B IPv6 header + 8B transport/ICMP quote
+	icmpSocketBuffer4MiB  = 4 * 1024 * 1024
+	probe2QuoteMinPayload = 29 // 8B UDP header + 21B Probe 2 header prefix (magic + version + flags + instance_id_lo)
 )
 
 // MatchKey identifies an in-flight probe stream subscribed to ICMP error or Echo replies.
@@ -46,15 +49,20 @@ type Event struct {
 	Seq         uint32
 	SrcPort     uint16
 	DstPort     uint16
+	QuotedTOS   uint8
+	InstanceLo  [4]byte
+	HasProbe2ID bool
 	BootTimeNs  int64
 	IsEchoReply bool
 }
 
 // Demuxer routes incoming ICMP error/reply packets to subscribed probe instances
-// using bounded per-instance queues while counting and dropping Redirects.
+// using bounded 2,048-deep per-instance queues (drop-oldest on overflow) while
+// counting and dropping Redirects.
 type Demuxer struct {
-	emitter    *events.Emitter
-	queueDepth int
+	emitter          *events.Emitter
+	queueDepth       int
+	logAnomalyEvents atomic.Bool
 
 	mu   sync.RWMutex
 	subs map[MatchKey][]chan Event
@@ -62,12 +70,13 @@ type Demuxer struct {
 	RedirectsDropped atomic.Uint64
 	QueueDrops       atomic.Uint64
 	MalformedDrops   atomic.Uint64
+	TruncatedDrops   atomic.Uint64
 
 	redirectsCounter prometheus.Counter
 	queueDropCounter prometheus.Counter
 }
 
-// NewDemuxer creates a Demuxer with bounded per-instance subscription queues.
+// NewDemuxer creates a Demuxer with bounded per-instance subscription queues (default 2,048).
 func NewDemuxer(emitter *events.Emitter, reg prometheus.Registerer, queueDepth int) *Demuxer {
 	if queueDepth <= 0 {
 		queueDepth = DefaultQueueDepth
@@ -89,6 +98,12 @@ func NewDemuxer(emitter *events.Emitter, reg prometheus.Registerer, queueDepth i
 		reg.MustRegister(d.redirectsCounter, d.queueDropCounter)
 	}
 	return d
+}
+
+// SetLogAnomalyEvents controls whether icmperr:anomaly events (such as dropped
+// ICMP Redirects) are emitted to the event log (log_icmp_anomaly_events).
+func (d *Demuxer) SetLogAnomalyEvents(enabled bool) {
+	d.logAnomalyEvents.Store(enabled)
 }
 
 // Subscribe registers a bounded channel for events matching key (supporting fan-out).
@@ -132,13 +147,13 @@ func (d *Demuxer) HandleICMPv4(ctx context.Context, responder netip.Addr, pkt []
 		if d.redirectsCounter != nil {
 			d.redirectsCounter.Inc()
 		}
-		if d.emitter != nil {
+		if d.emitter != nil && d.logAnomalyEvents.Load() {
 			d.emitter.Emit(ctx, events.ICMPErrAnomaly, map[string]any{
 				"path":      "raw_icmpv4",
-				"responder": responder.String(),
+				"family":    "ipv4",
+				"source_ip": responder.String(),
 				"icmp_type": icmpType,
 				"icmp_code": icmpCode,
-				"reason":    "icmp_redirect_dropped",
 			})
 		}
 		return
@@ -150,8 +165,10 @@ func (d *Demuxer) HandleICMPv4(ctx context.Context, responder netip.Addr, pkt []
 			d.MalformedDrops.Add(1)
 			return
 		}
-		echoID := binary.BigEndian.Uint16(pkt[4:6])
-		seq := uint32(binary.BigEndian.Uint16(pkt[6:8]))
+		r := cursor.NewReader(pkt[4:8])
+		echoID, _ := r.ReadUint16()
+		seq16, _ := r.ReadUint16()
+		seq := uint32(seq16)
 		if len(pkt) >= 8+wire.ICMPBodyMinSize {
 			if body, err := wire.DecodeICMPBody(pkt[8:]); err == nil {
 				seq = body.Seq
@@ -186,13 +203,15 @@ func (d *Demuxer) HandleICMPv4(ctx context.Context, responder netip.Addr, pkt []
 		d.MalformedDrops.Add(1)
 		return
 	}
+	quotedTOS := quote[1]
 	origProto := quote[9]
 	origDst := netip.AddrFrom4([4]byte{quote[16], quote[17], quote[18], quote[19]})
 	inner := quote[ihl:]
 
 	var nextHopMTU uint16
 	if icmpType == 3 && icmpCode == 4 {
-		nextHopMTU = binary.BigEndian.Uint16(pkt[6:8])
+		r := cursor.NewReader(pkt[6:8])
+		nextHopMTU, _ = r.ReadUint16()
 	}
 
 	ev := Event{
@@ -202,30 +221,11 @@ func (d *Demuxer) HandleICMPv4(ctx context.Context, responder netip.Addr, pkt []
 		ICMPCode:    icmpCode,
 		NextHopMTU:  nextHopMTU,
 		Proto:       origProto,
+		QuotedTOS:   quotedTOS,
 		BootTimeNs:  nowNs,
 	}
 
-	switch origProto {
-	case 1: // Quoted ICMPv4 Echo (8-byte ICMP header: type,code,csum,id,seq)
-		if len(inner) >= 8 {
-			ev.EchoID = binary.BigEndian.Uint16(inner[4:6])
-			ev.Seq = uint32(binary.BigEndian.Uint16(inner[6:8]))
-			d.dispatch(MatchKey{Proto: 1, EchoID: ev.EchoID, TargetAddr: origDst}, ev)
-		}
-	case 17: // Quoted UDP (Probe 2 / Probe 6 Paris UDP)
-		if q, err := wire.DecodeUDPParisQuote(inner); err == nil {
-			ev.SrcPort = q.SrcPort
-			ev.DstPort = q.DstPort
-			d.dispatch(MatchKey{Proto: 17, SrcPort: q.SrcPort, DstPort: q.DstPort, TargetAddr: origDst}, ev)
-		}
-	case 6: // Quoted TCP (Probe 3 / Probe 6 TCP SYN)
-		if q, err := wire.DecodeTCPSYNQuote(inner); err == nil {
-			ev.SrcPort = q.SrcPort
-			ev.DstPort = q.DstPort
-			ev.Seq = q.Seq
-			d.dispatch(MatchKey{Proto: 6, SrcPort: q.SrcPort, DstPort: q.DstPort, TargetAddr: origDst}, ev)
-		}
-	}
+	d.parseAndDispatchInner(origProto, origDst, inner, ev)
 }
 
 // HandleICMPv6 parses one raw ICMPv6 message from responder and dispatches it.
@@ -244,13 +244,13 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 		if d.redirectsCounter != nil {
 			d.redirectsCounter.Inc()
 		}
-		if d.emitter != nil {
+		if d.emitter != nil && d.logAnomalyEvents.Load() {
 			d.emitter.Emit(ctx, events.ICMPErrAnomaly, map[string]any{
 				"path":      "raw_icmpv6",
-				"responder": responder.String(),
+				"family":    "ipv6",
+				"source_ip": responder.String(),
 				"icmp_type": icmpType,
 				"icmp_code": icmpCode,
-				"reason":    "icmpv6_redirect_dropped",
 			})
 		}
 		return
@@ -261,8 +261,10 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 			d.MalformedDrops.Add(1)
 			return
 		}
-		echoID := binary.BigEndian.Uint16(pkt[4:6])
-		seq := uint32(binary.BigEndian.Uint16(pkt[6:8]))
+		r := cursor.NewReader(pkt[4:8])
+		echoID, _ := r.ReadUint16()
+		seq16, _ := r.ReadUint16()
+		seq := uint32(seq16)
 		if len(pkt) >= 8+wire.ICMPBodyMinSize {
 			if body, err := wire.DecodeICMPBody(pkt[8:]); err == nil {
 				seq = body.Seq
@@ -292,6 +294,8 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 		d.MalformedDrops.Add(1)
 		return
 	}
+	// IPv6 Traffic Class is bits 4..11 of the first 2 bytes.
+	quotedTOS := (quote[0]&0x0f)<<4 | (quote[1] >> 4)
 	origProto := quote[6]
 	var dst16 [16]byte
 	copy(dst16[:], quote[24:40])
@@ -300,7 +304,8 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 
 	var nextHopMTU uint16
 	if icmpType == 2 {
-		mtu32 := binary.BigEndian.Uint32(pkt[4:8])
+		r := cursor.NewReader(pkt[4:8])
+		mtu32, _ := r.ReadUint32()
 		if mtu32 > 65535 {
 			mtu32 = 65535
 		}
@@ -314,23 +319,44 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 		ICMPCode:    icmpCode,
 		NextHopMTU:  nextHopMTU,
 		Proto:       origProto,
+		QuotedTOS:   quotedTOS,
 		BootTimeNs:  nowNs,
 	}
 
+	d.parseAndDispatchInner(origProto, origDst, inner, ev)
+}
+
+func (d *Demuxer) parseAndDispatchInner(origProto uint8, origDst netip.Addr, inner []byte, ev Event) {
 	switch origProto {
-	case 58:
+	case 1, 58: // Quoted ICMPv4/v6 Echo (8-byte ICMP header + optional 12B RouteSight body)
 		if len(inner) >= 8 {
-			ev.EchoID = binary.BigEndian.Uint16(inner[4:6])
-			ev.Seq = uint32(binary.BigEndian.Uint16(inner[6:8]))
-			d.dispatch(MatchKey{Proto: 58, EchoID: ev.EchoID, TargetAddr: origDst}, ev)
+			r := cursor.NewReader(inner[4:8])
+			ev.EchoID, _ = r.ReadUint16()
+			seq16, _ := r.ReadUint16()
+			ev.Seq = uint32(seq16)
+			// When a full 20-byte ICMP quote is present, validate RouteSight magic/body if present.
+			if len(inner) >= 8+wire.ICMPBodyMinSize {
+				if body, err := wire.DecodeICMPBody(inner[8:]); err == nil {
+					ev.Seq = body.Seq
+				}
+			}
+			d.dispatch(MatchKey{Proto: origProto, EchoID: ev.EchoID, TargetAddr: origDst}, ev)
 		}
-	case 17:
+	case 17: // Quoted UDP (Probe 2 / Probe 6 Paris UDP)
 		if q, err := wire.DecodeUDPParisQuote(inner); err == nil {
 			ev.SrcPort = q.SrcPort
 			ev.DstPort = q.DstPort
+			// If Probe 2 payload quote (>= 29B total) carries RouteSight magic, extract instance_id_lo.
+			if len(inner) >= probe2QuoteMinPayload {
+				mr := cursor.NewReader(inner[8:12])
+				if magic, merr := mr.ReadUint32(); merr == nil && magic == wire.Magic {
+					copy(ev.InstanceLo[:], inner[14:18])
+					ev.HasProbe2ID = true
+				}
+			}
 			d.dispatch(MatchKey{Proto: 17, SrcPort: q.SrcPort, DstPort: q.DstPort, TargetAddr: origDst}, ev)
 		}
-	case 6:
+	case 6: // Quoted TCP (Probe 3 / Probe 6 TCP SYN)
 		if q, err := wire.DecodeTCPSYNQuote(inner); err == nil {
 			ev.SrcPort = q.SrcPort
 			ev.DstPort = q.DstPort
@@ -340,6 +366,8 @@ func (d *Demuxer) HandleICMPv6(ctx context.Context, responder netip.Addr, pkt []
 	}
 }
 
+// dispatch delivers ev to all matching subscribers, dropping the oldest queued
+// event on overflow so live errors are never starved behind stale backlog.
 func (d *Demuxer) dispatch(key MatchKey, ev Event) {
 	d.mu.RLock()
 	var targets []chan Event
@@ -358,18 +386,26 @@ func (d *Demuxer) dispatch(key MatchKey, ev Event) {
 		select {
 		case ch <- ev:
 		default:
+			// Drop oldest queued event, then attempt to enqueue newest.
+			select {
+			case <-ch:
+			default:
+			}
 			d.QueueDrops.Add(1)
 			if d.queueDropCounter != nil {
 				d.queueDropCounter.Inc()
+			}
+			select {
+			case ch <- ev:
+			default:
 			}
 		}
 	}
 }
 
-// StartReaders opens best-effort raw ICMPv4 and ICMPv6 sockets, installs
-// kernel ICMP_FILTER/ICMP6_FILTER via platform.SetICMPFilter, and pumps
-// incoming ICMP errors/replies into HandleICMPv4/HandleICMPv6 until ctx cancels.
-// Returns a cleanup function that closes any opened sockets.
+// StartReaders opens best-effort raw ICMPv4 and ICMPv6 sockets with 4 MiB buffers,
+// MSG_TRUNC handling, and kernel ICMP_FILTER/ICMP6_FILTER via platform.SetICMPFilter,
+// pumping incoming ICMP errors/replies until ctx cancels.
 func (d *Demuxer) StartReaders(ctx context.Context) func() {
 	var conns []*net.IPConn
 	var stopFns []func() bool
@@ -381,6 +417,10 @@ func (d *Demuxer) StartReaders(ctx context.Context) func() {
 			return // best-effort when running unprivileged without CAP_NET_RAW
 		}
 		if raw, err := c.SyscallConn(); err == nil {
+			_, _ = platform.ApplySocketOpts(raw, platform.SocketOpts{
+				IPv6:        ipv6,
+				BufferBytes: icmpSocketBuffer4MiB,
+			})
 			_ = platform.SetICMPFilter(raw, ipv6)
 		}
 		stopFns = append(stopFns, context.AfterFunc(ctx, func() { _ = c.Close() }))
@@ -389,12 +429,20 @@ func (d *Demuxer) StartReaders(ctx context.Context) func() {
 		go func() {
 			defer wg.Done()
 			buf := make([]byte, 65535)
+			oob := make([]byte, 128)
 			for {
-				n, raddr, err := c.ReadFromIP(buf)
+				n, _, flags, raddr, err := c.ReadMsgIP(buf, oob)
 				if err != nil {
 					if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 						return
 					}
+					continue
+				}
+				if flags&syscall.MSG_TRUNC != 0 {
+					d.TruncatedDrops.Add(1)
+					continue
+				}
+				if raddr == nil {
 					continue
 				}
 				src, ok := netip.AddrFromSlice(raddr.IP)
@@ -405,7 +453,6 @@ func (d *Demuxer) StartReaders(ctx context.Context) func() {
 				if ipv6 {
 					d.HandleICMPv6(ctx, src, msg)
 				} else {
-					// On raw ip4:icmp ListenIP, strip IPv4 header if kernel includes it.
 					if len(msg) >= 20 && (msg[0]>>4) == 4 {
 						ihl := int(msg[0]&0x0f) * 4
 						if ihl >= 20 && len(msg) >= ihl+8 {

@@ -13,16 +13,22 @@ import (
 // MeshDTO is the ergonomic JSON representation of config.MeshConfig used by the
 // Web UI and Probe/Trigger Studio, round-tripping cleanly to canonical RouteSight YAML.
 type MeshDTO struct {
-	Kind          string                    `json:"kind"`
-	SchemaVersion int                       `json:"schema_version"`
-	Limits        *LimitsDTO                `json:"limits,omitempty"`
-	AddressSets   map[string][]string       `json:"address_sets,omitempty"`
-	EgressPolicy  EgressPolicyDTO           `json:"egress_policy"`
-	TargetGroups  map[string]TargetGroupDTO `json:"target_groups,omitempty"`
-	Listeners     map[string]ListenerDTO    `json:"listeners,omitempty"`
-	Probes        map[string]ProbeDTO       `json:"probes,omitempty"`
-	TestSets      map[string]TestSetDTO     `json:"test_sets,omitempty"`
-	Triggers      map[string]TriggerDTO     `json:"triggers,omitempty"`
+	Kind              string                         `json:"kind"`
+	SchemaVersion     int                            `json:"schema_version"`
+	PSKs              []config.PSKDecl               `json:"psks,omitempty"`
+	TLSOptions        map[string]config.TLSOptionDef `json:"tls_options,omitempty"`
+	ReconcileInterval string                         `json:"agent_reconcile_interval,omitempty"`
+	OverlapWindow     string                         `json:"overlap_window,omitempty"`
+	InboundSkewGrace  string                         `json:"inbound_skew_grace,omitempty"`
+	InboundDriftGrace string                         `json:"inbound_drift_grace,omitempty"`
+	Limits            *LimitsDTO                     `json:"limits,omitempty"`
+	AddressSets       map[string][]string            `json:"address_sets,omitempty"`
+	EgressPolicy      EgressPolicyDTO                `json:"egress_policy"`
+	TargetGroups      map[string]TargetGroupDTO      `json:"target_groups,omitempty"`
+	Listeners         map[string]ListenerDTO         `json:"listeners,omitempty"`
+	Probes            map[string]ProbeDTO            `json:"probes,omitempty"`
+	TestSets          map[string]TestSetDTO          `json:"test_sets,omitempty"`
+	Triggers          map[string]TriggerDTO          `json:"triggers,omitempty"`
 }
 
 type LimitsDTO struct {
@@ -63,37 +69,54 @@ type ListenerDTO struct {
 	Bind                 string            `json:"bind"`
 	Port                 uint16            `json:"port"`
 	Auth                 string            `json:"auth"`
+	ACLSourceCIDRs       []string          `json:"acl_source_cidrs,omitempty"`
+	TLSOption            string            `json:"tls_option,omitempty"`
 	MaxConns             int               `json:"max_conns,omitempty"`
+	MaxConnsPerSource    int               `json:"max_conns_per_source,omitempty"`
 	IdleTimeout          string            `json:"idle_timeout,omitempty"`
 	ReplayStateTotal     int               `json:"replay_state_total,omitempty"`
 	ReplayStatePerSource int               `json:"replay_state_per_source,omitempty"`
+	ReplayStateIdleGC    string            `json:"replay_state_idle_gc,omitempty"`
+	TCPPostAcceptRate    float64           `json:"tcp_post_accept_rate,omitempty"`
+	TCPPostAcceptBurst   int               `json:"tcp_post_accept_burst,omitempty"`
 	Agents               []string          `json:"agents,omitempty"`
 	AgentSelector        map[string]string `json:"agent_selector,omitempty"`
 }
 
 type ProbeDTO struct {
-	Type                 string            `json:"type"`
-	Interval             string            `json:"interval,omitempty"`
-	Timeout              string            `json:"timeout"`
-	PayloadBytes         int               `json:"payload_bytes,omitempty"`
-	DSCP                 uint8             `json:"dscp,omitempty"`
-	DontFragment         *bool             `json:"dont_fragment,omitempty"`
-	Auth                 string            `json:"auth,omitempty"`
-	ListenerRef          string            `json:"listener_ref,omitempty"`
-	Port                 uint16            `json:"port,omitempty"`
-	AppPing              *bool             `json:"app_ping,omitempty"`
-	Bare                 *bool             `json:"bare,omitempty"`
-	TLS                  *bool             `json:"tls,omitempty"`
-	TLSServerName        string            `json:"tls_server_name,omitempty"`
-	BurstSize            int               `json:"burst_size,omitempty"`
-	BurstSpacing         string            `json:"burst_spacing,omitempty"`
-	MaxHops              int               `json:"max_hops,omitempty"`
-	PathProtocol         string            `json:"path_protocol,omitempty"`
-	MinMTU               int               `json:"min_mtu,omitempty"`
-	MaxMTU               int               `json:"max_mtu,omitempty"`
-	LogICMPAnomalyEvents *bool             `json:"log_icmp_anomaly_events,omitempty"`
-	OnDemandOnly         *bool             `json:"on_demand_only,omitempty"`
-	Labels               map[string]string `json:"labels,omitempty"`
+	Type                  string            `json:"type"`
+	Family                string            `json:"family,omitempty"`
+	Interval              string            `json:"interval,omitempty"`
+	Timeout               string            `json:"timeout"`
+	PayloadBytes          int               `json:"payload_bytes,omitempty"`
+	DSCP                  uint8             `json:"dscp,omitempty"`
+	DontFragment          *bool             `json:"dont_fragment,omitempty"`
+	Auth                  string            `json:"auth,omitempty"`
+	ListenerRef           string            `json:"listener_ref,omitempty"`
+	Port                  uint16            `json:"port,omitempty"`
+	AppPing               *bool             `json:"app_ping,omitempty"`
+	AppPingInterval       string            `json:"app_ping_interval,omitempty"`
+	ConnectionMaxLifetime string            `json:"connection_max_lifetime,omitempty"`
+	TCPUserTimeout        string            `json:"tcp_user_timeout,omitempty"`
+	Bare                  *bool             `json:"bare,omitempty"`
+	TLS                   *bool             `json:"tls,omitempty"`
+	TLSOption             string            `json:"tls_option,omitempty"`
+	TLSServerName         string            `json:"tls_server_name,omitempty"`
+	BurstSize             int               `json:"burst_size,omitempty"`
+	BurstSpacing          string            `json:"burst_spacing,omitempty"`
+	MaxHops               int               `json:"max_hops,omitempty"`
+	PathProtocol          string            `json:"path_protocol,omitempty"`
+	MinMTU                int               `json:"min_mtu,omitempty"`
+	MaxMTU                int               `json:"max_mtu,omitempty"`
+	PMTUDSizes            []int             `json:"pmtud_sizes,omitempty"`
+	SweepInterval         string            `json:"sweep_interval,omitempty"`
+	IntraSweepPace        string            `json:"intra_sweep_pace,omitempty"`
+	Histograms            string            `json:"histograms,omitempty"`
+	AllowEgress           []string          `json:"allow_egress,omitempty"`
+	ScheduleJitterMax     string            `json:"schedule_jitter_max,omitempty"`
+	LogICMPAnomalyEvents  *bool             `json:"log_icmp_anomaly_events,omitempty"`
+	OnDemandOnly          *bool             `json:"on_demand_only,omitempty"`
+	Labels                map[string]string `json:"labels,omitempty"`
 }
 
 type TestSetDTO struct {
@@ -116,6 +139,8 @@ type TriggerDTO struct {
 	Cooldown    string `json:"cooldown"`
 	MaxPerHour  int    `json:"max_per_hour,omitempty"`
 	PinDstAddr  *bool  `json:"pin_dst_addr,omitempty"`
+	TargetAgent string `json:"target_agent,omitempty"`
+	TargetHost  string `json:"target_host,omitempty"`
 }
 
 type InventoryDTO struct {
@@ -204,9 +229,15 @@ func meshToDTO(m *config.MeshConfig) *MeshDTO {
 		return nil
 	}
 	out := &MeshDTO{
-		Kind:          string(m.Kind),
-		SchemaVersion: m.SchemaVersion,
-		AddressSets:   m.AddressSets,
+		Kind:              string(m.Kind),
+		SchemaVersion:     m.SchemaVersion,
+		PSKs:              m.PSKs,
+		TLSOptions:        m.TLSOptions,
+		ReconcileInterval: durToStr(m.ReconcileInterval),
+		OverlapWindow:     durToStr(m.OverlapWindow),
+		InboundSkewGrace:  durToStr(m.InboundSkewGrace),
+		InboundDriftGrace: durToStr(m.InboundDriftGrace),
+		AddressSets:       m.AddressSets,
 		EgressPolicy: EgressPolicyDTO{
 			DenylistExclude: m.EgressPolicy.DenylistExclude,
 			Deny:            m.EgressPolicy.Deny,
@@ -237,43 +268,64 @@ func meshToDTO(m *config.MeshConfig) *MeshDTO {
 		out.TargetGroups[k] = TargetGroupDTO{Targets: entries}
 	}
 	for k, l := range m.Listeners {
+		var aclCIDRs []string
+		if l.ACL != nil {
+			aclCIDRs = l.ACL.SourceCIDRs
+		}
 		out.Listeners[k] = ListenerDTO{
 			Protocol:             l.Protocol,
 			Bind:                 l.Bind,
 			Port:                 l.Port,
 			Auth:                 string(l.Auth),
+			ACLSourceCIDRs:       aclCIDRs,
+			TLSOption:            l.TLSOption,
 			MaxConns:             l.MaxConns,
+			MaxConnsPerSource:    l.MaxConnsPerSource,
 			IdleTimeout:          durToStr(l.IdleTimeout),
 			ReplayStateTotal:     l.ReplayStateTotal,
 			ReplayStatePerSource: l.ReplayStatePerSource,
+			ReplayStateIdleGC:    durToStr(l.ReplayStateIdleGC),
+			TCPPostAcceptRate:    l.TCPPostAcceptRate,
+			TCPPostAcceptBurst:   l.TCPPostAcceptBurst,
 			Agents:               l.Agents,
 			AgentSelector:        l.AgentSelector,
 		}
 	}
 	for k, p := range m.Probes {
 		out.Probes[k] = ProbeDTO{
-			Type:                 string(p.Type),
-			Interval:             durToStr(p.Interval),
-			Timeout:              durToStr(p.Timeout),
-			PayloadBytes:         p.PayloadBytes,
-			DSCP:                 p.DSCP,
-			DontFragment:         strictBoolToPtr(p.DontFragment),
-			Auth:                 string(p.Auth),
-			ListenerRef:          p.ListenerRef,
-			Port:                 p.Port,
-			AppPing:              strictBoolToPtr(p.AppPing),
-			Bare:                 strictBoolToPtr(p.Bare),
-			TLS:                  strictBoolToPtr(p.TLS),
-			TLSServerName:        p.TLSServerName,
-			BurstSize:            p.BurstSize,
-			BurstSpacing:         durToStr(p.BurstSpacing),
-			MaxHops:              p.MaxHops,
-			PathProtocol:         p.PathProtocol,
-			MinMTU:               p.MinMTU,
-			MaxMTU:               p.MaxMTU,
-			LogICMPAnomalyEvents: strictBoolToPtr(p.LogICMPAnomalyEvents),
-			OnDemandOnly:         strictBoolToPtr(p.OnDemandOnly),
-			Labels:               p.Labels,
+			Type:                  string(p.Type),
+			Family:                p.Family,
+			Interval:              durToStr(p.Interval),
+			Timeout:               durToStr(p.Timeout),
+			PayloadBytes:          p.PayloadBytes,
+			DSCP:                  p.DSCP,
+			DontFragment:          strictBoolToPtr(p.DontFragment),
+			Auth:                  string(p.Auth),
+			ListenerRef:           p.ListenerRef,
+			Port:                  p.Port,
+			AppPing:               strictBoolToPtr(p.AppPing),
+			AppPingInterval:       durToStr(p.AppPingInterval),
+			ConnectionMaxLifetime: durToStr(p.ConnectionMaxLifetime),
+			TCPUserTimeout:        durToStr(p.TCPUserTimeout),
+			Bare:                  strictBoolToPtr(p.Bare),
+			TLS:                   strictBoolToPtr(p.TLS),
+			TLSOption:             p.TLSOption,
+			TLSServerName:         p.TLSServerName,
+			BurstSize:             p.BurstSize,
+			BurstSpacing:          durToStr(p.BurstSpacing),
+			MaxHops:               p.MaxHops,
+			PathProtocol:          p.PathProtocol,
+			MinMTU:                p.MinMTU,
+			MaxMTU:                p.MaxMTU,
+			PMTUDSizes:            p.PMTUDSizes,
+			SweepInterval:         durToStr(p.SweepInterval),
+			IntraSweepPace:        durToStr(p.IntraSweepPace),
+			Histograms:            p.Histograms,
+			AllowEgress:           p.AllowEgress,
+			ScheduleJitterMax:     durToStr(p.ScheduleJitterMax),
+			LogICMPAnomalyEvents:  strictBoolToPtr(p.LogICMPAnomalyEvents),
+			OnDemandOnly:          strictBoolToPtr(p.OnDemandOnly),
+			Labels:                p.Labels,
 		}
 	}
 	for k, ts := range m.TestSets {
@@ -298,6 +350,8 @@ func meshToDTO(m *config.MeshConfig) *MeshDTO {
 			Cooldown:    durToStr(tr.Cooldown),
 			MaxPerHour:  tr.MaxPerHour,
 			PinDstAddr:  strictBoolToPtr(tr.PinDstAddr),
+			TargetAgent: tr.TargetAgent,
+			TargetHost:  tr.TargetHost,
 		}
 	}
 	return out
@@ -331,10 +385,32 @@ func dtoToMesh(d *MeshDTO) (*config.MeshConfig, error) {
 	if sv == 0 {
 		sv = 1
 	}
+	recInt, err := strToDur(d.ReconcileInterval)
+	if err != nil {
+		return nil, fmt.Errorf("agent_reconcile_interval: %w", err)
+	}
+	ovWin, err := strToDur(d.OverlapWindow)
+	if err != nil {
+		return nil, fmt.Errorf("overlap_window: %w", err)
+	}
+	skewG, err := strToDur(d.InboundSkewGrace)
+	if err != nil {
+		return nil, fmt.Errorf("inbound_skew_grace: %w", err)
+	}
+	driftG, err := strToDur(d.InboundDriftGrace)
+	if err != nil {
+		return nil, fmt.Errorf("inbound_drift_grace: %w", err)
+	}
 	out := &config.MeshConfig{
-		Kind:          kind,
-		SchemaVersion: sv,
-		AddressSets:   d.AddressSets,
+		Kind:              kind,
+		SchemaVersion:     sv,
+		PSKs:              d.PSKs,
+		TLSOptions:        d.TLSOptions,
+		ReconcileInterval: recInt,
+		OverlapWindow:     ovWin,
+		InboundSkewGrace:  skewG,
+		InboundDriftGrace: driftG,
+		AddressSets:       d.AddressSets,
 		EgressPolicy: config.EgressPolicy{
 			DenylistExclude: d.EgressPolicy.DenylistExclude,
 			Deny:            d.EgressPolicy.Deny,
@@ -384,15 +460,29 @@ func dtoToMesh(d *MeshDTO) (*config.MeshConfig, error) {
 			if err != nil {
 				return nil, fmt.Errorf("listener %s idle_timeout: %w", k, err)
 			}
+			idleGC, err := strToDur(l.ReplayStateIdleGC)
+			if err != nil {
+				return nil, fmt.Errorf("listener %s replay_state_idle_gc: %w", k, err)
+			}
+			var acl *config.ListenerACL
+			if len(l.ACLSourceCIDRs) > 0 {
+				acl = &config.ListenerACL{SourceCIDRs: l.ACLSourceCIDRs}
+			}
 			out.Listeners[k] = config.ListenerDef{
 				Protocol:             l.Protocol,
 				Bind:                 l.Bind,
 				Port:                 l.Port,
 				Auth:                 config.AuthMode(l.Auth),
+				ACL:                  acl,
+				TLSOption:            l.TLSOption,
 				MaxConns:             l.MaxConns,
+				MaxConnsPerSource:    l.MaxConnsPerSource,
 				IdleTimeout:          idle,
 				ReplayStateTotal:     l.ReplayStateTotal,
 				ReplayStatePerSource: l.ReplayStatePerSource,
+				ReplayStateIdleGC:    idleGC,
+				TCPPostAcceptRate:    l.TCPPostAcceptRate,
+				TCPPostAcceptBurst:   l.TCPPostAcceptBurst,
 				Agents:               l.Agents,
 				AgentSelector:        l.AgentSelector,
 			}
@@ -413,29 +503,64 @@ func dtoToMesh(d *MeshDTO) (*config.MeshConfig, error) {
 			if err != nil {
 				return nil, fmt.Errorf("probe %s burst_spacing: %w", k, err)
 			}
+			api, err := strToDur(p.AppPingInterval)
+			if err != nil {
+				return nil, fmt.Errorf("probe %s app_ping_interval: %w", k, err)
+			}
+			cml, err := strToDur(p.ConnectionMaxLifetime)
+			if err != nil {
+				return nil, fmt.Errorf("probe %s connection_max_lifetime: %w", k, err)
+			}
+			tut, err := strToDur(p.TCPUserTimeout)
+			if err != nil {
+				return nil, fmt.Errorf("probe %s tcp_user_timeout: %w", k, err)
+			}
+			swi, err := strToDur(p.SweepInterval)
+			if err != nil {
+				return nil, fmt.Errorf("probe %s sweep_interval: %w", k, err)
+			}
+			isp, err := strToDur(p.IntraSweepPace)
+			if err != nil {
+				return nil, fmt.Errorf("probe %s intra_sweep_pace: %w", k, err)
+			}
+			sjm, err := strToDur(p.ScheduleJitterMax)
+			if err != nil {
+				return nil, fmt.Errorf("probe %s schedule_jitter_max: %w", k, err)
+			}
 			out.Probes[k] = config.ProbeDef{
-				Type:                 config.ProbeType(p.Type),
-				Interval:             iv,
-				Timeout:              to,
-				PayloadBytes:         p.PayloadBytes,
-				DSCP:                 p.DSCP,
-				DontFragment:         ptrToStrictBool(p.DontFragment),
-				Auth:                 config.AuthMode(p.Auth),
-				ListenerRef:          p.ListenerRef,
-				Port:                 p.Port,
-				AppPing:              ptrToStrictBool(p.AppPing),
-				Bare:                 ptrToStrictBool(p.Bare),
-				TLS:                  ptrToStrictBool(p.TLS),
-				TLSServerName:        p.TLSServerName,
-				BurstSize:            p.BurstSize,
-				BurstSpacing:         bs,
-				MaxHops:              p.MaxHops,
-				PathProtocol:         p.PathProtocol,
-				MinMTU:               p.MinMTU,
-				MaxMTU:               p.MaxMTU,
-				LogICMPAnomalyEvents: ptrToStrictBool(p.LogICMPAnomalyEvents),
-				OnDemandOnly:         ptrToStrictBool(p.OnDemandOnly),
-				Labels:               p.Labels,
+				Type:                  config.ProbeType(p.Type),
+				Family:                p.Family,
+				Interval:              iv,
+				Timeout:               to,
+				PayloadBytes:          p.PayloadBytes,
+				DSCP:                  p.DSCP,
+				DontFragment:          ptrToStrictBool(p.DontFragment),
+				Auth:                  config.AuthMode(p.Auth),
+				ListenerRef:           p.ListenerRef,
+				Port:                  p.Port,
+				AppPing:               ptrToStrictBool(p.AppPing),
+				AppPingInterval:       api,
+				ConnectionMaxLifetime: cml,
+				TCPUserTimeout:        tut,
+				Bare:                  ptrToStrictBool(p.Bare),
+				TLS:                   ptrToStrictBool(p.TLS),
+				TLSOption:             p.TLSOption,
+				TLSServerName:         p.TLSServerName,
+				BurstSize:             p.BurstSize,
+				BurstSpacing:          bs,
+				MaxHops:               p.MaxHops,
+				PathProtocol:          p.PathProtocol,
+				MinMTU:                p.MinMTU,
+				MaxMTU:                p.MaxMTU,
+				PMTUDSizes:            p.PMTUDSizes,
+				SweepInterval:         swi,
+				IntraSweepPace:        isp,
+				Histograms:            p.Histograms,
+				AllowEgress:           p.AllowEgress,
+				ScheduleJitterMax:     sjm,
+				LogICMPAnomalyEvents:  ptrToStrictBool(p.LogICMPAnomalyEvents),
+				OnDemandOnly:          ptrToStrictBool(p.OnDemandOnly),
+				Labels:                p.Labels,
 			}
 		}
 	}
@@ -474,6 +599,8 @@ func dtoToMesh(d *MeshDTO) (*config.MeshConfig, error) {
 				Cooldown:    cd,
 				MaxPerHour:  tr.MaxPerHour,
 				PinDstAddr:  ptrToStrictBool(tr.PinDstAddr),
+				TargetAgent: tr.TargetAgent,
+				TargetHost:  tr.TargetHost,
 			}
 		}
 	}

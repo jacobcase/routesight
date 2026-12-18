@@ -61,14 +61,14 @@ func TestEgressEvaluatorLayersAndNAT64(t *testing.T) {
 		layer   int
 	}{
 		{"8.8.8.8", true, 3},
-		{"169.254.169.254", false, 1},            // cloud metadata link-local
-		{"::ffff:169.254.169.254", false, 1},     // IPv4-mapped metadata
-		{"64:ff9b::169.254.169.254", false, 1},   // RFC 6052 well-known NAT64 metadata
-		{"64:ff9b:1::169.254.169.254", false, 1}, // RFC 8215 /96 NAT64 metadata
-		{"64:ff9b:1:a9fe:0:a9fe::", false, 1},    // RFC 8215 /48 NAT64 metadata (bytes 6,7=a9fe, 9,10=a9fe -> 169.254.169.254)
-		{"10.20.1.5", true, 3},                   // excluded from @rfc1918 and allowed by @all
+		{"169.254.169.254", false, 2},            // cloud metadata link-local
+		{"::ffff:169.254.169.254", false, 2},     // IPv4-mapped metadata
+		{"64:ff9b::169.254.169.254", false, 2},   // RFC 6052 well-known NAT64 metadata
+		{"64:ff9b:1::169.254.169.254", false, 2}, // RFC 8215 /96 NAT64 metadata
+		{"64:ff9b:1:a9fe:0:a9fe::", false, 2},    // RFC 8215 /48 NAT64 metadata (bytes 6,7=a9fe, 9,10=a9fe -> 169.254.169.254)
+		{"10.20.1.5", true, 3},                   // excluded from @private and allowed by @all
 		{"10.20.99.5", false, 2},                 // explicit deny beats exclude+allow
-		{"10.21.1.5", false, 1},                  // still in @rfc1918
+		{"10.21.1.5", false, 2},                  // still in @private
 		{"1.1.1.1", false, 2},                    // explicit deny via address set
 		{"64:ff9b::1.1.1.1", false, 2},           // NAT64 explicit deny
 	}
@@ -87,10 +87,39 @@ func TestEgressEvaluatorLayersAndNAT64(t *testing.T) {
 	if dec := ev.Explain(zoned); dec.Allowed || dec.Layer != 0 {
 		t.Fatalf("expected zoned IPv6 Layer 0 deny, got %+v", dec)
 	}
+
+	// NAT64 dual-evaluation on allowSet: IPv6-only allow must NOT allow 64:ff9b::8.8.8.8 without IPv4 allow.
+	evV6Only, err := config.NewEgressEvaluator(config.EgressPolicy{
+		Allow: []string{"64:ff9b::/96"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewEgressEvaluator v6only: %v", err)
+	}
+	if dec := evV6Only.Explain(netip.MustParseAddr("64:ff9b::8.8.8.8")); dec.Allowed {
+		t.Fatalf("expected NAT64 embedded IPv4 to require allowSet match, got %+v", dec)
+	}
+
+	// Layer-0 HostPolicy bounds: empty egress_relaxable must block 10.20.1.5 even with mesh exclude.
+	evBounds, err := config.NewEgressEvaluatorWithBounds(config.EgressPolicy{
+		DenylistExclude: []string{"10.20.0.0/16"},
+		Allow:           []string{"@all"},
+	}, config.EgressBounds{
+		Relaxable: nil,
+		Ceiling:   []string{"8.8.8.0/24"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewEgressEvaluatorWithBounds: %v", err)
+	}
+	if dec := evBounds.Explain(netip.MustParseAddr("10.20.1.5")); dec.Allowed || dec.Layer != 0 {
+		t.Fatalf("expected Layer 0 deny, got %+v", dec)
+	}
+	if err := evBounds.ValidateRelaxationBounds(nil); err == nil {
+		t.Fatal("expected ValidateRelaxationBounds to reject relaxing outside egress_relaxable")
+	}
 }
 
 func TestTriggerExprSandbox(t *testing.T) {
-	ct, err := config.CompileTriggerExpr(`loss_rate("1m") > 0.2 && consecutive_failures() >= 3`, 5*time.Minute)
+	ct, err := config.CompileTriggerExprForProbe(`loss_ratio("1m") > 0.2 && consecutive_losses >= 3 && quantile("rtt_ms", 0.95, "1m") > 50.0`, config.ProbeUDPTwoWay, 5*time.Minute)
 	if err != nil {
 		t.Fatalf("valid trigger expr rejected: %v", err)
 	}
@@ -98,16 +127,18 @@ func TestTriggerExprSandbox(t *testing.T) {
 		t.Fatalf("expected MaxWindow=1m, got %s", ct.MaxWindow)
 	}
 
-	// Disallowed cases: builtin call, window > max, dynamic arg, unknown func.
+	// Disallowed cases: builtin call, window > max, bad quantile, unknown field, non-bool.
 	badExprs := []string{
 		`len("abc") > 0`,
-		`loss_rate("10m") > 0.1`,
-		`loss_rate("0s") > 0.1`,
+		`loss_ratio("10m") > 0.1`,
+		`loss_ratio("0s") > 0.1`,
+		`quantile("rtt_ms", 1.0, "1m") > 10`,
+		`mean("nonexistent", "1m") > 0`,
 		`unknown_func("1m") > 0`,
 		`1 + 2`, // not bool
 	}
 	for _, exprStr := range badExprs {
-		if _, err := config.CompileTriggerExpr(exprStr, 5*time.Minute); err == nil {
+		if _, err := config.CompileTriggerExprForProbe(exprStr, config.ProbeICMP, 5*time.Minute); err == nil {
 			t.Errorf("expected trigger expr %q to be rejected", exprStr)
 		}
 	}
@@ -145,7 +176,7 @@ triggers:
   on_loss:
     source_probe: udp_base
     target_probe: path_diag
-    condition: 'loss_rate("1m") > 0.1'
+    condition: 'loss_ratio("1m") > 0.1'
     cooldown: 30s
 test_sets:
   full_mesh:
@@ -199,7 +230,7 @@ agents:
 	mesh.Triggers["cycle_back"] = config.TriggerDef{
 		SourceProbe: "path_diag",
 		TargetProbe: "udp_base",
-		Condition:   `consecutive_failures() >= 1`,
+		Condition:   `consecutive_unreached >= 1`,
 		Cooldown:    config.Duration{Duration: 10 * time.Second},
 	}
 	if _, err := config.ValidateMesh(mesh, inv); err == nil {

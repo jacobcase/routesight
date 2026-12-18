@@ -211,6 +211,10 @@ func GenerateMasterKey(path string, ownerUID, ownerGID int) error {
 		_ = os.Remove(path)
 		return err
 	}
+	if dir, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = dir.Sync()
+		_ = dir.Close()
+	}
 	return nil
 }
 

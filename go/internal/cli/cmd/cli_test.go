@@ -77,7 +77,7 @@ probes:
 	}
 
 	// 5. trigger test valid + invalid
-	out, _, code = runCLI("trigger", "test", "--expr", `loss_rate("1m") > 0.2`, "--samples", `[{"success":false,"rtt_ms":0,"age_sec":5},{"success":true,"rtt_ms":10,"age_sec":10}]`, "--json")
+	out, _, code = runCLI("trigger", "test", "--expr", `loss_ratio("1m") > 0.2`, "--samples", `[{"success":false,"rtt_ms":0,"age_sec":5},{"success":true,"rtt_ms":10,"age_sec":10}]`, "--json")
 	if code != 0 || !strings.Contains(out, `"matched":true`) {
 		t.Fatalf("trigger test failed: code=%d out=%q", code, out)
 	}

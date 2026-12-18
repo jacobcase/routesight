@@ -366,12 +366,16 @@ func EncodeProbe3(dst []byte, f Probe3Frame, packetSize int, signer *wirehmac.Si
 		payloadEnd -= wirehmac.TagSize
 	}
 	const hdrEnd = 2 + Probe3MinLenNoHMAC // 45
+	copied := 0
 	if len(f.Payload) > 0 && payloadEnd > hdrEnd {
-		n := payloadEnd - hdrEnd
-		if len(f.Payload) < n {
-			n = len(f.Payload)
+		copied = payloadEnd - hdrEnd
+		if len(f.Payload) < copied {
+			copied = len(f.Payload)
 		}
-		copy(dst[hdrEnd:hdrEnd+n], f.Payload[:n])
+		copy(dst[hdrEnd:hdrEnd+copied], f.Payload[:copied])
+	}
+	if hdrEnd+copied < payloadEnd {
+		clear(dst[hdrEnd+copied : payloadEnd])
 	}
 	if signer != nil {
 		// HMAC covers every byte after `len` and before `hmac_tag`.
@@ -557,4 +561,64 @@ func DecodeTCPSYNQuote(tcpBytes []byte) (TCPSYNQuote, error) {
 	dp, _ := r.ReadUint16()
 	seq, _ := r.ReadUint32()
 	return TCPSYNQuote{SrcPort: sp, DstPort: dp, Seq: seq}, nil
+}
+
+// ComputeUDPParisCompensation computes the 2-byte payload compensation word so that
+// a UDP datagram sent with (srcIP, dstIP, srcPort, dstPort, payload) has a UDP header
+// checksum equal to desiredChecksum (preserving flow-stable 5-tuple ECMP hashing per
+// docs/design.md §6. Path analysis). The last 2 bytes of payload are overwritten.
+func ComputeUDPParisCompensation(srcIP, dstIP []byte, srcPort, dstPort uint16, payload []byte, desiredChecksum uint16) error {
+	if len(payload) < 2 {
+		return errors.New("udp-paris payload must be at least 2 bytes")
+	}
+	if desiredChecksum == 0 {
+		desiredChecksum = 0xffff
+	}
+	// Clear compensation slot at the end of payload.
+	compOff := len(payload) - 2
+	payload[compOff] = 0
+	payload[compOff+1] = 0
+
+	udpLen := uint32(8 + len(payload))
+	var sum uint32
+	// Pseudo-header
+	for i := 0; i+1 < len(srcIP); i += 2 {
+		sum += uint32(srcIP[i])<<8 | uint32(srcIP[i+1])
+	}
+	for i := 0; i+1 < len(dstIP); i += 2 {
+		sum += uint32(dstIP[i])<<8 | uint32(dstIP[i+1])
+	}
+	if len(srcIP) == 16 {
+		sum += udpLen >> 16
+		sum += udpLen & 0xffff
+		sum += 17 // IPPROTO_UDP
+	} else {
+		sum += 17
+		sum += udpLen
+	}
+	// UDP header (checksum field = 0)
+	sum += uint32(srcPort)
+	sum += uint32(dstPort)
+	sum += udpLen
+	// Payload bytes
+	for i := 0; i+1 < len(payload); i += 2 {
+		sum += uint32(payload[i])<<8 | uint32(payload[i+1])
+	}
+	if len(payload)%2 == 1 {
+		sum += uint32(payload[len(payload)-1]) << 8
+	}
+	for sum > 0xffff {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	// We want ^fold(sum + comp) == desiredChecksum => fold(sum + comp) == ^desiredChecksum.
+	wantSum := uint32(^desiredChecksum)
+	var diff uint32
+	if wantSum >= sum {
+		diff = wantSum - sum
+	} else {
+		diff = 0xffff - (sum - wantSum)
+	}
+	w := cursor.NewWriter(payload[compOff : compOff+2])
+	_ = w.WriteUint16(uint16(diff))
+	return nil
 }

@@ -14,6 +14,28 @@ service AgentAdmin {
 
 message AgentAdminGetStatusRequest {}
 
+message AgentDNSStatus {
+  string hostname = 1;
+  repeated string resolved_ips = 2;
+  string last_error = 3;
+}
+
+message AgentListenerStatus {
+  string name = 1;
+  string protocol = 2;
+  string bind = 3;
+  bool bound = 4;
+  string load_error = 5;
+}
+
+message AgentPSKWindowStatus {
+  uint64 generation = 1;
+  uint32 key_id = 2;
+  bool active_sender = 3;
+  bool active_verifier = 4;
+  int64 expires_in_seconds = 5;
+}
+
 message AgentAdminGetStatusResponse {
   reserved 1000 to 1099;
   reserved 5000 to 5099;
@@ -32,6 +54,11 @@ message AgentAdminGetStatusResponse {
   string last_cp_error = 12;
   uint64 total_probes_sent = 13;
   uint64 total_triggers_fired = 14;
+  repeated AgentListenerStatus listeners = 15;
+  repeated AgentDNSStatus dns_cache = 16;
+  repeated AgentPSKWindowStatus psk_windows = 17;
+  string last_metrics_push_error = 18;
+  string last_eventlog_forwarder_error = 19;
 }
 
 message AgentAdminGetVersionRequest {}

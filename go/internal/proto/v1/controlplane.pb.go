@@ -22,13 +22,16 @@ const (
 )
 
 type FetchConfigRequest struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	AgentId           string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
-	KnownVersionToken string                 `protobuf:"bytes,2,opt,name=known_version_token,json=knownVersionToken,proto3" json:"known_version_token,omitempty"`
-	WaitSeconds       uint32                 `protobuf:"varint,3,opt,name=wait_seconds,json=waitSeconds,proto3" json:"wait_seconds,omitempty"`
-	BundleFeatures    []string               `protobuf:"bytes,4,rep,name=bundle_features,json=bundleFeatures,proto3" json:"bundle_features,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	AgentId              string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	KnownVersionToken    string                 `protobuf:"bytes,2,opt,name=known_version_token,json=knownVersionToken,proto3" json:"known_version_token,omitempty"`
+	WaitSeconds          uint32                 `protobuf:"varint,3,opt,name=wait_seconds,json=waitSeconds,proto3" json:"wait_seconds,omitempty"`
+	BundleFeatures       []string               `protobuf:"bytes,4,rep,name=bundle_features,json=bundleFeatures,proto3" json:"bundle_features,omitempty"`
+	AppliedVersionToken  string                 `protobuf:"bytes,5,opt,name=applied_version_token,json=appliedVersionToken,proto3" json:"applied_version_token,omitempty"`
+	RejectedVersionToken string                 `protobuf:"bytes,6,opt,name=rejected_version_token,json=rejectedVersionToken,proto3" json:"rejected_version_token,omitempty"`
+	LoadErrors           []string               `protobuf:"bytes,7,rep,name=load_errors,json=loadErrors,proto3" json:"load_errors,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *FetchConfigRequest) Reset() {
@@ -89,11 +92,33 @@ func (x *FetchConfigRequest) GetBundleFeatures() []string {
 	return nil
 }
 
+func (x *FetchConfigRequest) GetAppliedVersionToken() string {
+	if x != nil {
+		return x.AppliedVersionToken
+	}
+	return ""
+}
+
+func (x *FetchConfigRequest) GetRejectedVersionToken() string {
+	if x != nil {
+		return x.RejectedVersionToken
+	}
+	return ""
+}
+
+func (x *FetchConfigRequest) GetLoadErrors() []string {
+	if x != nil {
+		return x.LoadErrors
+	}
+	return nil
+}
+
 type FetchConfigResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Unchanged     bool                   `protobuf:"varint,1,opt,name=unchanged,proto3" json:"unchanged,omitempty"`
 	VersionToken  string                 `protobuf:"bytes,2,opt,name=version_token,json=versionToken,proto3" json:"version_token,omitempty"`
 	Bundle        *AgentBundle           `protobuf:"bytes,3,opt,name=bundle,proto3" json:"bundle,omitempty"`
+	Keys          []*KeyEntry            `protobuf:"bytes,4,rep,name=keys,proto3" json:"keys,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -145,6 +170,13 @@ func (x *FetchConfigResponse) GetVersionToken() string {
 func (x *FetchConfigResponse) GetBundle() *AgentBundle {
 	if x != nil {
 		return x.Bundle
+	}
+	return nil
+}
+
+func (x *FetchConfigResponse) GetKeys() []*KeyEntry {
+	if x != nil {
+		return x.Keys
 	}
 	return nil
 }
@@ -368,6 +400,8 @@ func (x *ValidateMeshConfigResponse) GetTotalInstances() uint32 {
 type DiffMeshConfigRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	YamlBytes     []byte                 `protobuf:"bytes,1,opt,name=yaml_bytes,json=yamlBytes,proto3" json:"yaml_bytes,omitempty"`
+	RemovePsk     string                 `protobuf:"bytes,2,opt,name=remove_psk,json=removePsk,proto3" json:"remove_psk,omitempty"`
+	TlsCaBundles  map[string][]byte      `protobuf:"bytes,3,rep,name=tls_ca_bundles,json=tlsCaBundles,proto3" json:"tls_ca_bundles,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -409,12 +443,27 @@ func (x *DiffMeshConfigRequest) GetYamlBytes() []byte {
 	return nil
 }
 
+func (x *DiffMeshConfigRequest) GetRemovePsk() string {
+	if x != nil {
+		return x.RemovePsk
+	}
+	return ""
+}
+
+func (x *DiffMeshConfigRequest) GetTlsCaBundles() map[string][]byte {
+	if x != nil {
+		return x.TlsCaBundles
+	}
+	return nil
+}
+
 type DiffMeshConfigResponse struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	HasChanges        bool                   `protobuf:"varint,1,opt,name=has_changes,json=hasChanges,proto3" json:"has_changes,omitempty"`
 	CurrentGeneration uint64                 `protobuf:"varint,2,opt,name=current_generation,json=currentGeneration,proto3" json:"current_generation,omitempty"`
 	UnifiedDiff       string                 `protobuf:"bytes,3,opt,name=unified_diff,json=unifiedDiff,proto3" json:"unified_diff,omitempty"`
 	AffectedAgents    uint32                 `protobuf:"varint,4,opt,name=affected_agents,json=affectedAgents,proto3" json:"affected_agents,omitempty"`
+	Warnings          []string               `protobuf:"bytes,5,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -477,11 +526,21 @@ func (x *DiffMeshConfigResponse) GetAffectedAgents() uint32 {
 	return 0
 }
 
+func (x *DiffMeshConfigResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
+}
+
 type ApplyMeshConfigRequest struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	YamlBytes          []byte                 `protobuf:"bytes,1,opt,name=yaml_bytes,json=yamlBytes,proto3" json:"yaml_bytes,omitempty"`
 	ExpectedGeneration *uint64                `protobuf:"varint,2,opt,name=expected_generation,json=expectedGeneration,proto3,oneof" json:"expected_generation,omitempty"`
 	DryRun             bool                   `protobuf:"varint,3,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
+	Reason             string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	RemovePsk          string                 `protobuf:"bytes,5,opt,name=remove_psk,json=removePsk,proto3" json:"remove_psk,omitempty"`
+	TlsCaBundles       map[string][]byte      `protobuf:"bytes,6,rep,name=tls_ca_bundles,json=tlsCaBundles,proto3" json:"tls_ca_bundles,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -537,11 +596,34 @@ func (x *ApplyMeshConfigRequest) GetDryRun() bool {
 	return false
 }
 
+func (x *ApplyMeshConfigRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *ApplyMeshConfigRequest) GetRemovePsk() string {
+	if x != nil {
+		return x.RemovePsk
+	}
+	return ""
+}
+
+func (x *ApplyMeshConfigRequest) GetTlsCaBundles() map[string][]byte {
+	if x != nil {
+		return x.TlsCaBundles
+	}
+	return nil
+}
+
 type ApplyMeshConfigResponse struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Receipt        *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
 	Changed        bool                   `protobuf:"varint,2,opt,name=changed,proto3" json:"changed,omitempty"`
 	AffectedAgents uint32                 `protobuf:"varint,3,opt,name=affected_agents,json=affectedAgents,proto3" json:"affected_agents,omitempty"`
+	ContentHash    string                 `protobuf:"bytes,4,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
+	Warnings       []string               `protobuf:"bytes,5,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -595,6 +677,20 @@ func (x *ApplyMeshConfigResponse) GetAffectedAgents() uint32 {
 		return x.AffectedAgents
 	}
 	return 0
+}
+
+func (x *ApplyMeshConfigResponse) GetContentHash() string {
+	if x != nil {
+		return x.ContentHash
+	}
+	return ""
+}
+
+func (x *ApplyMeshConfigResponse) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
 }
 
 type GetInventoryRequest struct {
@@ -983,6 +1079,7 @@ type ApplyInventoryRequest struct {
 	ExpectedGeneration *uint64                `protobuf:"varint,2,opt,name=expected_generation,json=expectedGeneration,proto3,oneof" json:"expected_generation,omitempty"`
 	DryRun             bool                   `protobuf:"varint,3,opt,name=dry_run,json=dryRun,proto3" json:"dry_run,omitempty"`
 	Source             string                 `protobuf:"bytes,4,opt,name=source,proto3" json:"source,omitempty"`
+	Reason             string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1045,12 +1142,20 @@ func (x *ApplyInventoryRequest) GetSource() string {
 	return ""
 }
 
+func (x *ApplyInventoryRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
 type ApplyInventoryResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Receipt       *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
 	Changed       bool                   `protobuf:"varint,2,opt,name=changed,proto3" json:"changed,omitempty"`
 	AgentCount    uint32                 `protobuf:"varint,3,opt,name=agent_count,json=agentCount,proto3" json:"agent_count,omitempty"`
 	Warnings      []string               `protobuf:"bytes,4,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	ContentHash   string                 `protobuf:"bytes,5,opt,name=content_hash,json=contentHash,proto3" json:"content_hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1113,10 +1218,18 @@ func (x *ApplyInventoryResponse) GetWarnings() []string {
 	return nil
 }
 
+func (x *ApplyInventoryResponse) GetContentHash() string {
+	if x != nil {
+		return x.ContentHash
+	}
+	return ""
+}
+
 type DeleteInventorySourceRequest struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	Source             string                 `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
 	ExpectedGeneration *uint64                `protobuf:"varint,2,opt,name=expected_generation,json=expectedGeneration,proto3,oneof" json:"expected_generation,omitempty"`
+	Reason             string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1163,6 +1276,13 @@ func (x *DeleteInventorySourceRequest) GetExpectedGeneration() uint64 {
 		return *x.ExpectedGeneration
 	}
 	return 0
+}
+
+func (x *DeleteInventorySourceRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
 }
 
 type DeleteInventorySourceResponse struct {
@@ -1230,6 +1350,7 @@ type DeleteInventoryAgentRequest struct {
 	AgentId            string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
 	ExpectedGeneration *uint64                `protobuf:"varint,2,opt,name=expected_generation,json=expectedGeneration,proto3,oneof" json:"expected_generation,omitempty"`
 	Source             string                 `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	Reason             string                 `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1281,6 +1402,13 @@ func (x *DeleteInventoryAgentRequest) GetExpectedGeneration() uint64 {
 func (x *DeleteInventoryAgentRequest) GetSource() string {
 	if x != nil {
 		return x.Source
+	}
+	return ""
+}
+
+func (x *DeleteInventoryAgentRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
 	}
 	return ""
 }
@@ -1952,6 +2080,7 @@ func (x *GetVersionResponse) GetVersion() *BuildVersion {
 type ExplainEgressRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Address       string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	ProbeName     string                 `protobuf:"bytes,2,opt,name=probe_name,json=probeName,proto3" json:"probe_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1989,6 +2118,13 @@ func (*ExplainEgressRequest) Descriptor() ([]byte, []int) {
 func (x *ExplainEgressRequest) GetAddress() string {
 	if x != nil {
 		return x.Address
+	}
+	return ""
+}
+
+func (x *ExplainEgressRequest) GetProbeName() string {
+	if x != nil {
+		return x.ProbeName
 	}
 	return ""
 }
@@ -2037,20 +2173,597 @@ func (x *ExplainEgressResponse) GetDecision() *EgressRuleDecision {
 	return nil
 }
 
+type GetHostPolicyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetHostPolicyRequest) Reset() {
+	*x = GetHostPolicyRequest{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetHostPolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetHostPolicyRequest) ProtoMessage() {}
+
+func (x *GetHostPolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetHostPolicyRequest.ProtoReflect.Descriptor instead.
+func (*GetHostPolicyRequest) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{34}
+}
+
+type GetHostPolicyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Serial        uint64                 `protobuf:"varint,1,opt,name=serial,proto3" json:"serial,omitempty"`
+	Sha256        string                 `protobuf:"bytes,2,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	YamlBytes     []byte                 `protobuf:"bytes,3,opt,name=yaml_bytes,json=yamlBytes,proto3" json:"yaml_bytes,omitempty"`
+	Generation    uint64                 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetHostPolicyResponse) Reset() {
+	*x = GetHostPolicyResponse{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetHostPolicyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetHostPolicyResponse) ProtoMessage() {}
+
+func (x *GetHostPolicyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetHostPolicyResponse.ProtoReflect.Descriptor instead.
+func (*GetHostPolicyResponse) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *GetHostPolicyResponse) GetSerial() uint64 {
+	if x != nil {
+		return x.Serial
+	}
+	return 0
+}
+
+func (x *GetHostPolicyResponse) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+func (x *GetHostPolicyResponse) GetYamlBytes() []byte {
+	if x != nil {
+		return x.YamlBytes
+	}
+	return nil
+}
+
+func (x *GetHostPolicyResponse) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+type DiffHostPolicyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	YamlBytes     []byte                 `protobuf:"bytes,1,opt,name=yaml_bytes,json=yamlBytes,proto3" json:"yaml_bytes,omitempty"`
+	Unrevoke      []string               `protobuf:"bytes,2,rep,name=unrevoke,proto3" json:"unrevoke,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiffHostPolicyRequest) Reset() {
+	*x = DiffHostPolicyRequest{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiffHostPolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiffHostPolicyRequest) ProtoMessage() {}
+
+func (x *DiffHostPolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiffHostPolicyRequest.ProtoReflect.Descriptor instead.
+func (*DiffHostPolicyRequest) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *DiffHostPolicyRequest) GetYamlBytes() []byte {
+	if x != nil {
+		return x.YamlBytes
+	}
+	return nil
+}
+
+func (x *DiffHostPolicyRequest) GetUnrevoke() []string {
+	if x != nil {
+		return x.Unrevoke
+	}
+	return nil
+}
+
+type DiffHostPolicyResponse struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	HasChanges             bool                   `protobuf:"varint,1,opt,name=has_changes,json=hasChanges,proto3" json:"has_changes,omitempty"`
+	CurrentGeneration      uint64                 `protobuf:"varint,2,opt,name=current_generation,json=currentGeneration,proto3" json:"current_generation,omitempty"`
+	StoredSerial           uint64                 `protobuf:"varint,3,opt,name=stored_serial,json=storedSerial,proto3" json:"stored_serial,omitempty"`
+	SerialStatus           string                 `protobuf:"bytes,4,opt,name=serial_status,json=serialStatus,proto3" json:"serial_status,omitempty"` // "current" | "higher" | "stale" | "conflict"
+	UnifiedDiff            string                 `protobuf:"bytes,5,opt,name=unified_diff,json=unifiedDiff,proto3" json:"unified_diff,omitempty"`
+	ExceededAppliedObjects []string               `protobuf:"bytes,6,rep,name=exceeded_applied_objects,json=exceededAppliedObjects,proto3" json:"exceeded_applied_objects,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *DiffHostPolicyResponse) Reset() {
+	*x = DiffHostPolicyResponse{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiffHostPolicyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiffHostPolicyResponse) ProtoMessage() {}
+
+func (x *DiffHostPolicyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiffHostPolicyResponse.ProtoReflect.Descriptor instead.
+func (*DiffHostPolicyResponse) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *DiffHostPolicyResponse) GetHasChanges() bool {
+	if x != nil {
+		return x.HasChanges
+	}
+	return false
+}
+
+func (x *DiffHostPolicyResponse) GetCurrentGeneration() uint64 {
+	if x != nil {
+		return x.CurrentGeneration
+	}
+	return 0
+}
+
+func (x *DiffHostPolicyResponse) GetStoredSerial() uint64 {
+	if x != nil {
+		return x.StoredSerial
+	}
+	return 0
+}
+
+func (x *DiffHostPolicyResponse) GetSerialStatus() string {
+	if x != nil {
+		return x.SerialStatus
+	}
+	return ""
+}
+
+func (x *DiffHostPolicyResponse) GetUnifiedDiff() string {
+	if x != nil {
+		return x.UnifiedDiff
+	}
+	return ""
+}
+
+func (x *DiffHostPolicyResponse) GetExceededAppliedObjects() []string {
+	if x != nil {
+		return x.ExceededAppliedObjects
+	}
+	return nil
+}
+
+type RegisterAdhocProbeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ProbeType     string                 `protobuf:"bytes,1,opt,name=probe_type,json=probeType,proto3" json:"probe_type,omitempty"`
+	TargetAgent   string                 `protobuf:"bytes,2,opt,name=target_agent,json=targetAgent,proto3" json:"target_agent,omitempty"`
+	TargetHost    string                 `protobuf:"bytes,3,opt,name=target_host,json=targetHost,proto3" json:"target_host,omitempty"`
+	TargetPort    uint32                 `protobuf:"varint,4,opt,name=target_port,json=targetPort,proto3" json:"target_port,omitempty"`
+	TlsOption     string                 `protobuf:"bytes,5,opt,name=tls_option,json=tlsOption,proto3" json:"tls_option,omitempty"`
+	Reason        string                 `protobuf:"bytes,6,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterAdhocProbeRequest) Reset() {
+	*x = RegisterAdhocProbeRequest{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterAdhocProbeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterAdhocProbeRequest) ProtoMessage() {}
+
+func (x *RegisterAdhocProbeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterAdhocProbeRequest.ProtoReflect.Descriptor instead.
+func (*RegisterAdhocProbeRequest) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *RegisterAdhocProbeRequest) GetProbeType() string {
+	if x != nil {
+		return x.ProbeType
+	}
+	return ""
+}
+
+func (x *RegisterAdhocProbeRequest) GetTargetAgent() string {
+	if x != nil {
+		return x.TargetAgent
+	}
+	return ""
+}
+
+func (x *RegisterAdhocProbeRequest) GetTargetHost() string {
+	if x != nil {
+		return x.TargetHost
+	}
+	return ""
+}
+
+func (x *RegisterAdhocProbeRequest) GetTargetPort() uint32 {
+	if x != nil {
+		return x.TargetPort
+	}
+	return 0
+}
+
+func (x *RegisterAdhocProbeRequest) GetTlsOption() string {
+	if x != nil {
+		return x.TlsOption
+	}
+	return ""
+}
+
+func (x *RegisterAdhocProbeRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+type RegisterAdhocProbeResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Receipt         *MutationReceipt       `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
+	ResolvedAddress string                 `protobuf:"bytes,2,opt,name=resolved_address,json=resolvedAddress,proto3" json:"resolved_address,omitempty"`
+	ResolvedPort    uint32                 `protobuf:"varint,3,opt,name=resolved_port,json=resolvedPort,proto3" json:"resolved_port,omitempty"`
+	ListenerName    string                 `protobuf:"bytes,4,opt,name=listener_name,json=listenerName,proto3" json:"listener_name,omitempty"`
+	ListenerAuth    AuthMode               `protobuf:"varint,5,opt,name=listener_auth,json=listenerAuth,proto3,enum=routesight.v1.AuthMode" json:"listener_auth,omitempty"`
+	TlsCaPem        []byte                 `protobuf:"bytes,6,opt,name=tls_ca_pem,json=tlsCaPem,proto3" json:"tls_ca_pem,omitempty"`
+	TlsServerName   string                 `protobuf:"bytes,7,opt,name=tls_server_name,json=tlsServerName,proto3" json:"tls_server_name,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *RegisterAdhocProbeResponse) Reset() {
+	*x = RegisterAdhocProbeResponse{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterAdhocProbeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterAdhocProbeResponse) ProtoMessage() {}
+
+func (x *RegisterAdhocProbeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterAdhocProbeResponse.ProtoReflect.Descriptor instead.
+func (*RegisterAdhocProbeResponse) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *RegisterAdhocProbeResponse) GetReceipt() *MutationReceipt {
+	if x != nil {
+		return x.Receipt
+	}
+	return nil
+}
+
+func (x *RegisterAdhocProbeResponse) GetResolvedAddress() string {
+	if x != nil {
+		return x.ResolvedAddress
+	}
+	return ""
+}
+
+func (x *RegisterAdhocProbeResponse) GetResolvedPort() uint32 {
+	if x != nil {
+		return x.ResolvedPort
+	}
+	return 0
+}
+
+func (x *RegisterAdhocProbeResponse) GetListenerName() string {
+	if x != nil {
+		return x.ListenerName
+	}
+	return ""
+}
+
+func (x *RegisterAdhocProbeResponse) GetListenerAuth() AuthMode {
+	if x != nil {
+		return x.ListenerAuth
+	}
+	return AuthMode_AUTH_MODE_UNSPECIFIED
+}
+
+func (x *RegisterAdhocProbeResponse) GetTlsCaPem() []byte {
+	if x != nil {
+		return x.TlsCaPem
+	}
+	return nil
+}
+
+func (x *RegisterAdhocProbeResponse) GetTlsServerName() string {
+	if x != nil {
+		return x.TlsServerName
+	}
+	return ""
+}
+
+type AgentAllowlistEntryView struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	AgentId           string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	ConfiguredEntries []string               `protobuf:"bytes,2,rep,name=configured_entries,json=configuredEntries,proto3" json:"configured_entries,omitempty"`
+	ResolvedIps       []string               `protobuf:"bytes,3,rep,name=resolved_ips,json=resolvedIps,proto3" json:"resolved_ips,omitempty"`
+	UnresolvedEntries []string               `protobuf:"bytes,4,rep,name=unresolved_entries,json=unresolvedEntries,proto3" json:"unresolved_entries,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *AgentAllowlistEntryView) Reset() {
+	*x = AgentAllowlistEntryView{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentAllowlistEntryView) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentAllowlistEntryView) ProtoMessage() {}
+
+func (x *AgentAllowlistEntryView) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentAllowlistEntryView.ProtoReflect.Descriptor instead.
+func (*AgentAllowlistEntryView) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *AgentAllowlistEntryView) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *AgentAllowlistEntryView) GetConfiguredEntries() []string {
+	if x != nil {
+		return x.ConfiguredEntries
+	}
+	return nil
+}
+
+func (x *AgentAllowlistEntryView) GetResolvedIps() []string {
+	if x != nil {
+		return x.ResolvedIps
+	}
+	return nil
+}
+
+func (x *AgentAllowlistEntryView) GetUnresolvedEntries() []string {
+	if x != nil {
+		return x.UnresolvedEntries
+	}
+	return nil
+}
+
+type InspectAddressSetsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentFilter   string                 `protobuf:"bytes,1,opt,name=agent_filter,json=agentFilter,proto3" json:"agent_filter,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InspectAddressSetsRequest) Reset() {
+	*x = InspectAddressSetsRequest{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InspectAddressSetsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InspectAddressSetsRequest) ProtoMessage() {}
+
+func (x *InspectAddressSetsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InspectAddressSetsRequest.ProtoReflect.Descriptor instead.
+func (*InspectAddressSetsRequest) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *InspectAddressSetsRequest) GetAgentFilter() string {
+	if x != nil {
+		return x.AgentFilter
+	}
+	return ""
+}
+
+type InspectAddressSetsResponse struct {
+	state         protoimpl.MessageState     `protogen:"open.v1"`
+	Agents        []*AgentAllowlistEntryView `protobuf:"bytes,1,rep,name=agents,proto3" json:"agents,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InspectAddressSetsResponse) Reset() {
+	*x = InspectAddressSetsResponse{}
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InspectAddressSetsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InspectAddressSetsResponse) ProtoMessage() {}
+
+func (x *InspectAddressSetsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_routesight_v1_controlplane_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InspectAddressSetsResponse.ProtoReflect.Descriptor instead.
+func (*InspectAddressSetsResponse) Descriptor() ([]byte, []int) {
+	return file_routesight_v1_controlplane_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *InspectAddressSetsResponse) GetAgents() []*AgentAllowlistEntryView {
+	if x != nil {
+		return x.Agents
+	}
+	return nil
+}
+
 var File_routesight_v1_controlplane_proto protoreflect.FileDescriptor
 
 const file_routesight_v1_controlplane_proto_rawDesc = "" +
 	"\n" +
-	" routesight/v1/controlplane.proto\x12\rroutesight.v1\x1a\x1aroutesight/v1/shared.proto\"\xbb\x01\n" +
+	" routesight/v1/controlplane.proto\x12\rroutesight.v1\x1a\x1aroutesight/v1/shared.proto\"\xc6\x02\n" +
 	"\x12FetchConfigRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12.\n" +
 	"\x13known_version_token\x18\x02 \x01(\tR\x11knownVersionToken\x12!\n" +
 	"\fwait_seconds\x18\x03 \x01(\rR\vwaitSeconds\x12'\n" +
-	"\x0fbundle_features\x18\x04 \x03(\tR\x0ebundleFeaturesJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x9c\x01\n" +
+	"\x0fbundle_features\x18\x04 \x03(\tR\x0ebundleFeatures\x122\n" +
+	"\x15applied_version_token\x18\x05 \x01(\tR\x13appliedVersionToken\x124\n" +
+	"\x16rejected_version_token\x18\x06 \x01(\tR\x14rejectedVersionToken\x12\x1f\n" +
+	"\vload_errors\x18\a \x03(\tR\n" +
+	"loadErrorsJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\xc9\x01\n" +
 	"\x13FetchConfigResponse\x12\x1c\n" +
 	"\tunchanged\x18\x01 \x01(\bR\tunchanged\x12#\n" +
 	"\rversion_token\x18\x02 \x01(\tR\fversionToken\x122\n" +
-	"\x06bundle\x18\x03 \x01(\v2\x1a.routesight.v1.AgentBundleR\x06bundleJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"F\n" +
+	"\x06bundle\x18\x03 \x01(\v2\x1a.routesight.v1.AgentBundleR\x06bundle\x12+\n" +
+	"\x04keys\x18\x04 \x03(\v2\x17.routesight.v1.KeyEntryR\x04keysJ\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"F\n" +
 	"\x14GetMeshConfigRequest\x12.\n" +
 	"\x13if_known_generation\x18\x01 \x01(\x04R\x11ifKnownGeneration\"t\n" +
 	"\x15GetMeshConfigResponse\x12\x1c\n" +
@@ -2068,26 +2781,42 @@ const file_routesight_v1_controlplane_proto_rawDesc = "" +
 	"\x06errors\x18\x02 \x03(\tR\x06errors\x12\x1f\n" +
 	"\vagent_count\x18\x03 \x01(\rR\n" +
 	"agentCount\x12'\n" +
-	"\x0ftotal_instances\x18\x04 \x01(\rR\x0etotalInstances\"6\n" +
+	"\x0ftotal_instances\x18\x04 \x01(\rR\x0etotalInstances\"\xf4\x01\n" +
 	"\x15DiffMeshConfigRequest\x12\x1d\n" +
 	"\n" +
-	"yaml_bytes\x18\x01 \x01(\fR\tyamlBytes\"\xb4\x01\n" +
+	"yaml_bytes\x18\x01 \x01(\fR\tyamlBytes\x12\x1d\n" +
+	"\n" +
+	"remove_psk\x18\x02 \x01(\tR\tremovePsk\x12\\\n" +
+	"\x0etls_ca_bundles\x18\x03 \x03(\v26.routesight.v1.DiffMeshConfigRequest.TlsCaBundlesEntryR\ftlsCaBundles\x1a?\n" +
+	"\x11TlsCaBundlesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\xd0\x01\n" +
 	"\x16DiffMeshConfigResponse\x12\x1f\n" +
 	"\vhas_changes\x18\x01 \x01(\bR\n" +
 	"hasChanges\x12-\n" +
 	"\x12current_generation\x18\x02 \x01(\x04R\x11currentGeneration\x12!\n" +
 	"\funified_diff\x18\x03 \x01(\tR\vunifiedDiff\x12'\n" +
-	"\x0faffected_agents\x18\x04 \x01(\rR\x0eaffectedAgents\"\x9e\x01\n" +
+	"\x0faffected_agents\x18\x04 \x01(\rR\x0eaffectedAgents\x12\x1a\n" +
+	"\bwarnings\x18\x05 \x03(\tR\bwarnings\"\xf5\x02\n" +
 	"\x16ApplyMeshConfigRequest\x12\x1d\n" +
 	"\n" +
 	"yaml_bytes\x18\x01 \x01(\fR\tyamlBytes\x124\n" +
 	"\x13expected_generation\x18\x02 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01\x12\x17\n" +
-	"\adry_run\x18\x03 \x01(\bR\x06dryRunB\x16\n" +
-	"\x14_expected_generation\"\x96\x01\n" +
+	"\adry_run\x18\x03 \x01(\bR\x06dryRun\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\x12\x1d\n" +
+	"\n" +
+	"remove_psk\x18\x05 \x01(\tR\tremovePsk\x12]\n" +
+	"\x0etls_ca_bundles\x18\x06 \x03(\v27.routesight.v1.ApplyMeshConfigRequest.TlsCaBundlesEntryR\ftlsCaBundles\x1a?\n" +
+	"\x11TlsCaBundlesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01B\x16\n" +
+	"\x14_expected_generation\"\xd5\x01\n" +
 	"\x17ApplyMeshConfigResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12\x18\n" +
 	"\achanged\x18\x02 \x01(\bR\achanged\x12'\n" +
-	"\x0faffected_agents\x18\x03 \x01(\rR\x0eaffectedAgents\"]\n" +
+	"\x0faffected_agents\x18\x03 \x01(\rR\x0eaffectedAgents\x12!\n" +
+	"\fcontent_hash\x18\x04 \x01(\tR\vcontentHash\x12\x1a\n" +
+	"\bwarnings\x18\x05 \x03(\tR\bwarnings\"]\n" +
 	"\x13GetInventoryRequest\x12.\n" +
 	"\x13if_known_generation\x18\x01 \x01(\x04R\x11ifKnownGeneration\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\"s\n" +
@@ -2118,32 +2847,36 @@ const file_routesight_v1_controlplane_proto_rawDesc = "" +
 	"\x12current_generation\x18\x02 \x01(\x04R\x11currentGeneration\x12!\n" +
 	"\funified_diff\x18\x03 \x01(\tR\vunifiedDiff\x12!\n" +
 	"\fadded_agents\x18\x04 \x03(\tR\vaddedAgents\x12%\n" +
-	"\x0eremoved_agents\x18\x05 \x03(\tR\rremovedAgents\"\xb5\x01\n" +
+	"\x0eremoved_agents\x18\x05 \x03(\tR\rremovedAgents\"\xcd\x01\n" +
 	"\x15ApplyInventoryRequest\x12\x1d\n" +
 	"\n" +
 	"yaml_bytes\x18\x01 \x01(\fR\tyamlBytes\x124\n" +
 	"\x13expected_generation\x18\x02 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01\x12\x17\n" +
 	"\adry_run\x18\x03 \x01(\bR\x06dryRun\x12\x16\n" +
-	"\x06source\x18\x04 \x01(\tR\x06sourceB\x16\n" +
-	"\x14_expected_generation\"\xa9\x01\n" +
+	"\x06source\x18\x04 \x01(\tR\x06source\x12\x16\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reasonB\x16\n" +
+	"\x14_expected_generation\"\xcc\x01\n" +
 	"\x16ApplyInventoryResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12\x18\n" +
 	"\achanged\x18\x02 \x01(\bR\achanged\x12\x1f\n" +
 	"\vagent_count\x18\x03 \x01(\rR\n" +
 	"agentCount\x12\x1a\n" +
-	"\bwarnings\x18\x04 \x03(\tR\bwarnings\"\x84\x01\n" +
+	"\bwarnings\x18\x04 \x03(\tR\bwarnings\x12!\n" +
+	"\fcontent_hash\x18\x05 \x01(\tR\vcontentHash\"\x9c\x01\n" +
 	"\x1cDeleteInventorySourceRequest\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x124\n" +
-	"\x13expected_generation\x18\x02 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01B\x16\n" +
+	"\x13expected_generation\x18\x02 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reasonB\x16\n" +
 	"\x14_expected_generation\"\x8f\x01\n" +
 	"\x1dDeleteInventorySourceResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12\x18\n" +
 	"\adeleted\x18\x02 \x01(\bR\adeleted\x12\x1a\n" +
-	"\bwarnings\x18\x03 \x03(\tR\bwarnings\"\x9e\x01\n" +
+	"\bwarnings\x18\x03 \x03(\tR\bwarnings\"\xb6\x01\n" +
 	"\x1bDeleteInventoryAgentRequest\x12\x19\n" +
 	"\bagent_id\x18\x01 \x01(\tR\aagentId\x124\n" +
 	"\x13expected_generation\x18\x02 \x01(\x04H\x00R\x12expectedGeneration\x88\x01\x01\x12\x16\n" +
-	"\x06source\x18\x03 \x01(\tR\x06sourceB\x16\n" +
+	"\x06source\x18\x03 \x01(\tR\x06source\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reasonB\x16\n" +
 	"\x14_expected_generation\"\x8e\x01\n" +
 	"\x1cDeleteInventoryAgentResponse\x128\n" +
 	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12\x18\n" +
@@ -2205,11 +2938,63 @@ const file_routesight_v1_controlplane_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x06\b\xe8\a\x10\xcc\bJ\x06\b\x88'\x10\xec'\"\x13\n" +
 	"\x11GetVersionRequest\"K\n" +
 	"\x12GetVersionResponse\x125\n" +
-	"\aversion\x18\x01 \x01(\v2\x1b.routesight.v1.BuildVersionR\aversion\"0\n" +
+	"\aversion\x18\x01 \x01(\v2\x1b.routesight.v1.BuildVersionR\aversion\"O\n" +
 	"\x14ExplainEgressRequest\x12\x18\n" +
-	"\aaddress\x18\x01 \x01(\tR\aaddress\"V\n" +
+	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x1d\n" +
+	"\n" +
+	"probe_name\x18\x02 \x01(\tR\tprobeName\"V\n" +
 	"\x15ExplainEgressResponse\x12=\n" +
-	"\bdecision\x18\x01 \x01(\v2!.routesight.v1.EgressRuleDecisionR\bdecision2\x87\f\n" +
+	"\bdecision\x18\x01 \x01(\v2!.routesight.v1.EgressRuleDecisionR\bdecision\"\x16\n" +
+	"\x14GetHostPolicyRequest\"\x86\x01\n" +
+	"\x15GetHostPolicyResponse\x12\x16\n" +
+	"\x06serial\x18\x01 \x01(\x04R\x06serial\x12\x16\n" +
+	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12\x1d\n" +
+	"\n" +
+	"yaml_bytes\x18\x03 \x01(\fR\tyamlBytes\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x04 \x01(\x04R\n" +
+	"generation\"R\n" +
+	"\x15DiffHostPolicyRequest\x12\x1d\n" +
+	"\n" +
+	"yaml_bytes\x18\x01 \x01(\fR\tyamlBytes\x12\x1a\n" +
+	"\bunrevoke\x18\x02 \x03(\tR\bunrevoke\"\x8f\x02\n" +
+	"\x16DiffHostPolicyResponse\x12\x1f\n" +
+	"\vhas_changes\x18\x01 \x01(\bR\n" +
+	"hasChanges\x12-\n" +
+	"\x12current_generation\x18\x02 \x01(\x04R\x11currentGeneration\x12#\n" +
+	"\rstored_serial\x18\x03 \x01(\x04R\fstoredSerial\x12#\n" +
+	"\rserial_status\x18\x04 \x01(\tR\fserialStatus\x12!\n" +
+	"\funified_diff\x18\x05 \x01(\tR\vunifiedDiff\x128\n" +
+	"\x18exceeded_applied_objects\x18\x06 \x03(\tR\x16exceededAppliedObjects\"\xd6\x01\n" +
+	"\x19RegisterAdhocProbeRequest\x12\x1d\n" +
+	"\n" +
+	"probe_type\x18\x01 \x01(\tR\tprobeType\x12!\n" +
+	"\ftarget_agent\x18\x02 \x01(\tR\vtargetAgent\x12\x1f\n" +
+	"\vtarget_host\x18\x03 \x01(\tR\n" +
+	"targetHost\x12\x1f\n" +
+	"\vtarget_port\x18\x04 \x01(\rR\n" +
+	"targetPort\x12\x1d\n" +
+	"\n" +
+	"tls_option\x18\x05 \x01(\tR\ttlsOption\x12\x16\n" +
+	"\x06reason\x18\x06 \x01(\tR\x06reason\"\xcf\x02\n" +
+	"\x1aRegisterAdhocProbeResponse\x128\n" +
+	"\areceipt\x18\x01 \x01(\v2\x1e.routesight.v1.MutationReceiptR\areceipt\x12)\n" +
+	"\x10resolved_address\x18\x02 \x01(\tR\x0fresolvedAddress\x12#\n" +
+	"\rresolved_port\x18\x03 \x01(\rR\fresolvedPort\x12#\n" +
+	"\rlistener_name\x18\x04 \x01(\tR\flistenerName\x12<\n" +
+	"\rlistener_auth\x18\x05 \x01(\x0e2\x17.routesight.v1.AuthModeR\flistenerAuth\x12\x1c\n" +
+	"\n" +
+	"tls_ca_pem\x18\x06 \x01(\fR\btlsCaPem\x12&\n" +
+	"\x0ftls_server_name\x18\a \x01(\tR\rtlsServerName\"\xb5\x01\n" +
+	"\x17AgentAllowlistEntryView\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12-\n" +
+	"\x12configured_entries\x18\x02 \x03(\tR\x11configuredEntries\x12!\n" +
+	"\fresolved_ips\x18\x03 \x03(\tR\vresolvedIps\x12-\n" +
+	"\x12unresolved_entries\x18\x04 \x03(\tR\x11unresolvedEntries\">\n" +
+	"\x19InspectAddressSetsRequest\x12!\n" +
+	"\fagent_filter\x18\x01 \x01(\tR\vagentFilter\"\\\n" +
+	"\x1aInspectAddressSetsResponse\x12>\n" +
+	"\x06agents\x18\x01 \x03(\v2&.routesight.v1.AgentAllowlistEntryViewR\x06agents2\x98\x0f\n" +
 	"\fControlPlane\x12T\n" +
 	"\vFetchConfig\x12!.routesight.v1.FetchConfigRequest\x1a\".routesight.v1.FetchConfigResponse\x12Z\n" +
 	"\rGetMeshConfig\x12#.routesight.v1.GetMeshConfigRequest\x1a$.routesight.v1.GetMeshConfigResponse\x12i\n" +
@@ -2228,7 +3013,11 @@ const file_routesight_v1_controlplane_proto_rawDesc = "" +
 	"\tGetStatus\x12\x1f.routesight.v1.GetStatusRequest\x1a .routesight.v1.GetStatusResponse\x12Q\n" +
 	"\n" +
 	"GetVersion\x12 .routesight.v1.GetVersionRequest\x1a!.routesight.v1.GetVersionResponse\x12Z\n" +
-	"\rExplainEgress\x12#.routesight.v1.ExplainEgressRequest\x1a$.routesight.v1.ExplainEgressResponseB9Z7github.com/jacobcase/routesight/go/internal/proto/v1;v1b\x06proto3"
+	"\rExplainEgress\x12#.routesight.v1.ExplainEgressRequest\x1a$.routesight.v1.ExplainEgressResponse\x12Z\n" +
+	"\rGetHostPolicy\x12#.routesight.v1.GetHostPolicyRequest\x1a$.routesight.v1.GetHostPolicyResponse\x12]\n" +
+	"\x0eDiffHostPolicy\x12$.routesight.v1.DiffHostPolicyRequest\x1a%.routesight.v1.DiffHostPolicyResponse\x12i\n" +
+	"\x12RegisterAdhocProbe\x12(.routesight.v1.RegisterAdhocProbeRequest\x1a).routesight.v1.RegisterAdhocProbeResponse\x12i\n" +
+	"\x12InspectAddressSets\x12(.routesight.v1.InspectAddressSetsRequest\x1a).routesight.v1.InspectAddressSetsResponseB9Z7github.com/jacobcase/routesight/go/internal/proto/v1;v1b\x06proto3"
 
 var (
 	file_routesight_v1_controlplane_proto_rawDescOnce sync.Once
@@ -2242,7 +3031,7 @@ func file_routesight_v1_controlplane_proto_rawDescGZIP() []byte {
 	return file_routesight_v1_controlplane_proto_rawDescData
 }
 
-var file_routesight_v1_controlplane_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_routesight_v1_controlplane_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
 var file_routesight_v1_controlplane_proto_goTypes = []any{
 	(*FetchConfigRequest)(nil),            // 0: routesight.v1.FetchConfigRequest
 	(*FetchConfigResponse)(nil),           // 1: routesight.v1.FetchConfigResponse
@@ -2278,63 +3067,90 @@ var file_routesight_v1_controlplane_proto_goTypes = []any{
 	(*GetVersionResponse)(nil),            // 31: routesight.v1.GetVersionResponse
 	(*ExplainEgressRequest)(nil),          // 32: routesight.v1.ExplainEgressRequest
 	(*ExplainEgressResponse)(nil),         // 33: routesight.v1.ExplainEgressResponse
-	nil,                                   // 34: routesight.v1.AgentSummary.LabelsEntry
-	nil,                                   // 35: routesight.v1.GetStatusResponse.SafeModeReasonsEntry
-	(*AgentBundle)(nil),                   // 36: routesight.v1.AgentBundle
-	(*MutationReceipt)(nil),               // 37: routesight.v1.MutationReceipt
-	(*BuildVersion)(nil),                  // 38: routesight.v1.BuildVersion
-	(*EgressRuleDecision)(nil),            // 39: routesight.v1.EgressRuleDecision
+	(*GetHostPolicyRequest)(nil),          // 34: routesight.v1.GetHostPolicyRequest
+	(*GetHostPolicyResponse)(nil),         // 35: routesight.v1.GetHostPolicyResponse
+	(*DiffHostPolicyRequest)(nil),         // 36: routesight.v1.DiffHostPolicyRequest
+	(*DiffHostPolicyResponse)(nil),        // 37: routesight.v1.DiffHostPolicyResponse
+	(*RegisterAdhocProbeRequest)(nil),     // 38: routesight.v1.RegisterAdhocProbeRequest
+	(*RegisterAdhocProbeResponse)(nil),    // 39: routesight.v1.RegisterAdhocProbeResponse
+	(*AgentAllowlistEntryView)(nil),       // 40: routesight.v1.AgentAllowlistEntryView
+	(*InspectAddressSetsRequest)(nil),     // 41: routesight.v1.InspectAddressSetsRequest
+	(*InspectAddressSetsResponse)(nil),    // 42: routesight.v1.InspectAddressSetsResponse
+	nil,                                   // 43: routesight.v1.DiffMeshConfigRequest.TlsCaBundlesEntry
+	nil,                                   // 44: routesight.v1.ApplyMeshConfigRequest.TlsCaBundlesEntry
+	nil,                                   // 45: routesight.v1.AgentSummary.LabelsEntry
+	nil,                                   // 46: routesight.v1.GetStatusResponse.SafeModeReasonsEntry
+	(*AgentBundle)(nil),                   // 47: routesight.v1.AgentBundle
+	(*KeyEntry)(nil),                      // 48: routesight.v1.KeyEntry
+	(*MutationReceipt)(nil),               // 49: routesight.v1.MutationReceipt
+	(*BuildVersion)(nil),                  // 50: routesight.v1.BuildVersion
+	(*EgressRuleDecision)(nil),            // 51: routesight.v1.EgressRuleDecision
+	(AuthMode)(0),                         // 52: routesight.v1.AuthMode
 }
 var file_routesight_v1_controlplane_proto_depIdxs = []int32{
-	36, // 0: routesight.v1.FetchConfigResponse.bundle:type_name -> routesight.v1.AgentBundle
-	37, // 1: routesight.v1.ApplyMeshConfigResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	12, // 2: routesight.v1.ListInventorySourcesResponse.sources:type_name -> routesight.v1.InventorySourceSummary
-	37, // 3: routesight.v1.ApplyInventoryResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	37, // 4: routesight.v1.DeleteInventorySourceResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	37, // 5: routesight.v1.DeleteInventoryAgentResponse.receipt:type_name -> routesight.v1.MutationReceipt
-	34, // 6: routesight.v1.AgentSummary.labels:type_name -> routesight.v1.AgentSummary.LabelsEntry
-	23, // 7: routesight.v1.ListAgentsResponse.agents:type_name -> routesight.v1.AgentSummary
-	36, // 8: routesight.v1.GetAgentBundleResponse.bundle:type_name -> routesight.v1.AgentBundle
-	35, // 9: routesight.v1.GetStatusResponse.safe_mode_reasons:type_name -> routesight.v1.GetStatusResponse.SafeModeReasonsEntry
-	38, // 10: routesight.v1.GetVersionResponse.version:type_name -> routesight.v1.BuildVersion
-	39, // 11: routesight.v1.ExplainEgressResponse.decision:type_name -> routesight.v1.EgressRuleDecision
-	0,  // 12: routesight.v1.ControlPlane.FetchConfig:input_type -> routesight.v1.FetchConfigRequest
-	2,  // 13: routesight.v1.ControlPlane.GetMeshConfig:input_type -> routesight.v1.GetMeshConfigRequest
-	4,  // 14: routesight.v1.ControlPlane.ValidateMeshConfig:input_type -> routesight.v1.ValidateMeshConfigRequest
-	6,  // 15: routesight.v1.ControlPlane.DiffMeshConfig:input_type -> routesight.v1.DiffMeshConfigRequest
-	8,  // 16: routesight.v1.ControlPlane.ApplyMeshConfig:input_type -> routesight.v1.ApplyMeshConfigRequest
-	10, // 17: routesight.v1.ControlPlane.GetInventory:input_type -> routesight.v1.GetInventoryRequest
-	13, // 18: routesight.v1.ControlPlane.ListInventorySources:input_type -> routesight.v1.ListInventorySourcesRequest
-	15, // 19: routesight.v1.ControlPlane.DiffInventory:input_type -> routesight.v1.DiffInventoryRequest
-	17, // 20: routesight.v1.ControlPlane.ApplyInventory:input_type -> routesight.v1.ApplyInventoryRequest
-	19, // 21: routesight.v1.ControlPlane.DeleteInventorySource:input_type -> routesight.v1.DeleteInventorySourceRequest
-	21, // 22: routesight.v1.ControlPlane.DeleteInventoryAgent:input_type -> routesight.v1.DeleteInventoryAgentRequest
-	24, // 23: routesight.v1.ControlPlane.ListAgents:input_type -> routesight.v1.ListAgentsRequest
-	26, // 24: routesight.v1.ControlPlane.GetAgentBundle:input_type -> routesight.v1.GetAgentBundleRequest
-	28, // 25: routesight.v1.ControlPlane.GetStatus:input_type -> routesight.v1.GetStatusRequest
-	30, // 26: routesight.v1.ControlPlane.GetVersion:input_type -> routesight.v1.GetVersionRequest
-	32, // 27: routesight.v1.ControlPlane.ExplainEgress:input_type -> routesight.v1.ExplainEgressRequest
-	1,  // 28: routesight.v1.ControlPlane.FetchConfig:output_type -> routesight.v1.FetchConfigResponse
-	3,  // 29: routesight.v1.ControlPlane.GetMeshConfig:output_type -> routesight.v1.GetMeshConfigResponse
-	5,  // 30: routesight.v1.ControlPlane.ValidateMeshConfig:output_type -> routesight.v1.ValidateMeshConfigResponse
-	7,  // 31: routesight.v1.ControlPlane.DiffMeshConfig:output_type -> routesight.v1.DiffMeshConfigResponse
-	9,  // 32: routesight.v1.ControlPlane.ApplyMeshConfig:output_type -> routesight.v1.ApplyMeshConfigResponse
-	11, // 33: routesight.v1.ControlPlane.GetInventory:output_type -> routesight.v1.GetInventoryResponse
-	14, // 34: routesight.v1.ControlPlane.ListInventorySources:output_type -> routesight.v1.ListInventorySourcesResponse
-	16, // 35: routesight.v1.ControlPlane.DiffInventory:output_type -> routesight.v1.DiffInventoryResponse
-	18, // 36: routesight.v1.ControlPlane.ApplyInventory:output_type -> routesight.v1.ApplyInventoryResponse
-	20, // 37: routesight.v1.ControlPlane.DeleteInventorySource:output_type -> routesight.v1.DeleteInventorySourceResponse
-	22, // 38: routesight.v1.ControlPlane.DeleteInventoryAgent:output_type -> routesight.v1.DeleteInventoryAgentResponse
-	25, // 39: routesight.v1.ControlPlane.ListAgents:output_type -> routesight.v1.ListAgentsResponse
-	27, // 40: routesight.v1.ControlPlane.GetAgentBundle:output_type -> routesight.v1.GetAgentBundleResponse
-	29, // 41: routesight.v1.ControlPlane.GetStatus:output_type -> routesight.v1.GetStatusResponse
-	31, // 42: routesight.v1.ControlPlane.GetVersion:output_type -> routesight.v1.GetVersionResponse
-	33, // 43: routesight.v1.ControlPlane.ExplainEgress:output_type -> routesight.v1.ExplainEgressResponse
-	28, // [28:44] is the sub-list for method output_type
-	12, // [12:28] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	47, // 0: routesight.v1.FetchConfigResponse.bundle:type_name -> routesight.v1.AgentBundle
+	48, // 1: routesight.v1.FetchConfigResponse.keys:type_name -> routesight.v1.KeyEntry
+	43, // 2: routesight.v1.DiffMeshConfigRequest.tls_ca_bundles:type_name -> routesight.v1.DiffMeshConfigRequest.TlsCaBundlesEntry
+	44, // 3: routesight.v1.ApplyMeshConfigRequest.tls_ca_bundles:type_name -> routesight.v1.ApplyMeshConfigRequest.TlsCaBundlesEntry
+	49, // 4: routesight.v1.ApplyMeshConfigResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	12, // 5: routesight.v1.ListInventorySourcesResponse.sources:type_name -> routesight.v1.InventorySourceSummary
+	49, // 6: routesight.v1.ApplyInventoryResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	49, // 7: routesight.v1.DeleteInventorySourceResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	49, // 8: routesight.v1.DeleteInventoryAgentResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	45, // 9: routesight.v1.AgentSummary.labels:type_name -> routesight.v1.AgentSummary.LabelsEntry
+	23, // 10: routesight.v1.ListAgentsResponse.agents:type_name -> routesight.v1.AgentSummary
+	47, // 11: routesight.v1.GetAgentBundleResponse.bundle:type_name -> routesight.v1.AgentBundle
+	46, // 12: routesight.v1.GetStatusResponse.safe_mode_reasons:type_name -> routesight.v1.GetStatusResponse.SafeModeReasonsEntry
+	50, // 13: routesight.v1.GetVersionResponse.version:type_name -> routesight.v1.BuildVersion
+	51, // 14: routesight.v1.ExplainEgressResponse.decision:type_name -> routesight.v1.EgressRuleDecision
+	49, // 15: routesight.v1.RegisterAdhocProbeResponse.receipt:type_name -> routesight.v1.MutationReceipt
+	52, // 16: routesight.v1.RegisterAdhocProbeResponse.listener_auth:type_name -> routesight.v1.AuthMode
+	40, // 17: routesight.v1.InspectAddressSetsResponse.agents:type_name -> routesight.v1.AgentAllowlistEntryView
+	0,  // 18: routesight.v1.ControlPlane.FetchConfig:input_type -> routesight.v1.FetchConfigRequest
+	2,  // 19: routesight.v1.ControlPlane.GetMeshConfig:input_type -> routesight.v1.GetMeshConfigRequest
+	4,  // 20: routesight.v1.ControlPlane.ValidateMeshConfig:input_type -> routesight.v1.ValidateMeshConfigRequest
+	6,  // 21: routesight.v1.ControlPlane.DiffMeshConfig:input_type -> routesight.v1.DiffMeshConfigRequest
+	8,  // 22: routesight.v1.ControlPlane.ApplyMeshConfig:input_type -> routesight.v1.ApplyMeshConfigRequest
+	10, // 23: routesight.v1.ControlPlane.GetInventory:input_type -> routesight.v1.GetInventoryRequest
+	13, // 24: routesight.v1.ControlPlane.ListInventorySources:input_type -> routesight.v1.ListInventorySourcesRequest
+	15, // 25: routesight.v1.ControlPlane.DiffInventory:input_type -> routesight.v1.DiffInventoryRequest
+	17, // 26: routesight.v1.ControlPlane.ApplyInventory:input_type -> routesight.v1.ApplyInventoryRequest
+	19, // 27: routesight.v1.ControlPlane.DeleteInventorySource:input_type -> routesight.v1.DeleteInventorySourceRequest
+	21, // 28: routesight.v1.ControlPlane.DeleteInventoryAgent:input_type -> routesight.v1.DeleteInventoryAgentRequest
+	24, // 29: routesight.v1.ControlPlane.ListAgents:input_type -> routesight.v1.ListAgentsRequest
+	26, // 30: routesight.v1.ControlPlane.GetAgentBundle:input_type -> routesight.v1.GetAgentBundleRequest
+	28, // 31: routesight.v1.ControlPlane.GetStatus:input_type -> routesight.v1.GetStatusRequest
+	30, // 32: routesight.v1.ControlPlane.GetVersion:input_type -> routesight.v1.GetVersionRequest
+	32, // 33: routesight.v1.ControlPlane.ExplainEgress:input_type -> routesight.v1.ExplainEgressRequest
+	34, // 34: routesight.v1.ControlPlane.GetHostPolicy:input_type -> routesight.v1.GetHostPolicyRequest
+	36, // 35: routesight.v1.ControlPlane.DiffHostPolicy:input_type -> routesight.v1.DiffHostPolicyRequest
+	38, // 36: routesight.v1.ControlPlane.RegisterAdhocProbe:input_type -> routesight.v1.RegisterAdhocProbeRequest
+	41, // 37: routesight.v1.ControlPlane.InspectAddressSets:input_type -> routesight.v1.InspectAddressSetsRequest
+	1,  // 38: routesight.v1.ControlPlane.FetchConfig:output_type -> routesight.v1.FetchConfigResponse
+	3,  // 39: routesight.v1.ControlPlane.GetMeshConfig:output_type -> routesight.v1.GetMeshConfigResponse
+	5,  // 40: routesight.v1.ControlPlane.ValidateMeshConfig:output_type -> routesight.v1.ValidateMeshConfigResponse
+	7,  // 41: routesight.v1.ControlPlane.DiffMeshConfig:output_type -> routesight.v1.DiffMeshConfigResponse
+	9,  // 42: routesight.v1.ControlPlane.ApplyMeshConfig:output_type -> routesight.v1.ApplyMeshConfigResponse
+	11, // 43: routesight.v1.ControlPlane.GetInventory:output_type -> routesight.v1.GetInventoryResponse
+	14, // 44: routesight.v1.ControlPlane.ListInventorySources:output_type -> routesight.v1.ListInventorySourcesResponse
+	16, // 45: routesight.v1.ControlPlane.DiffInventory:output_type -> routesight.v1.DiffInventoryResponse
+	18, // 46: routesight.v1.ControlPlane.ApplyInventory:output_type -> routesight.v1.ApplyInventoryResponse
+	20, // 47: routesight.v1.ControlPlane.DeleteInventorySource:output_type -> routesight.v1.DeleteInventorySourceResponse
+	22, // 48: routesight.v1.ControlPlane.DeleteInventoryAgent:output_type -> routesight.v1.DeleteInventoryAgentResponse
+	25, // 49: routesight.v1.ControlPlane.ListAgents:output_type -> routesight.v1.ListAgentsResponse
+	27, // 50: routesight.v1.ControlPlane.GetAgentBundle:output_type -> routesight.v1.GetAgentBundleResponse
+	29, // 51: routesight.v1.ControlPlane.GetStatus:output_type -> routesight.v1.GetStatusResponse
+	31, // 52: routesight.v1.ControlPlane.GetVersion:output_type -> routesight.v1.GetVersionResponse
+	33, // 53: routesight.v1.ControlPlane.ExplainEgress:output_type -> routesight.v1.ExplainEgressResponse
+	35, // 54: routesight.v1.ControlPlane.GetHostPolicy:output_type -> routesight.v1.GetHostPolicyResponse
+	37, // 55: routesight.v1.ControlPlane.DiffHostPolicy:output_type -> routesight.v1.DiffHostPolicyResponse
+	39, // 56: routesight.v1.ControlPlane.RegisterAdhocProbe:output_type -> routesight.v1.RegisterAdhocProbeResponse
+	42, // 57: routesight.v1.ControlPlane.InspectAddressSets:output_type -> routesight.v1.InspectAddressSetsResponse
+	38, // [38:58] is the sub-list for method output_type
+	18, // [18:38] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_routesight_v1_controlplane_proto_init() }
@@ -2353,7 +3169,7 @@ func file_routesight_v1_controlplane_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_routesight_v1_controlplane_proto_rawDesc), len(file_routesight_v1_controlplane_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   36,
+			NumMessages:   47,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
