@@ -257,9 +257,11 @@ cluster_trust_path: /etc/routesight-cp/cluster-ca.pem
 metrics_push:
   endpoint: "https://172.30.0.30:8428/api/v1/write"
   flush_interval: 2s
+  trust_bundle: /etc/routesight-cp/api-ca.pem
 audit_log:
   dir: /var/lib/routesight-cp/audit
   forward_endpoint: "https://172.30.0.31:9428/insert/jsonline"
+  trust_bundle: /etc/routesight-cp/api-ca.pem
 api_listeners:
   - name: public-mtls
     network: tcp
@@ -512,9 +514,11 @@ trust_bundle_path: /etc/routesight-agent/api-ca.pem
 metrics_push:
   endpoint: "https://172.30.0.30:8428/api/v1/write"
   flush_interval: 2s
+  trust_bundle: /etc/routesight-agent/api-ca.pem
 event_log:
   path: /var/lib/routesight-agent/events.jsonl
   forward_endpoint: "https://172.30.0.31:9428/insert/jsonline"
+  trust_bundle: /etc/routesight-agent/api-ca.pem
 EOF
     docker exec "$cname" sh -c "
       set -eu
