@@ -21,7 +21,7 @@
         "label": "Agent (Source)",
         "type": "query",
         "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-        "query": "label_values(routesight_probe_samples_total, agent)",
+        "query": "label_values(routesight_packets_sent_total, agent)",
         "includeAll": true,
         "multi": true,
         "current": {"selected": true, "text": "All", "value": "$__all"},
@@ -32,7 +32,7 @@
         "label": "Target (Destination)",
         "type": "query",
         "datasource": {"type": "prometheus", "uid": "routesight-vm"},
-        "query": "label_values(routesight_probe_samples_total{agent=~\"$agent\"}, target)",
+        "query": "label_values(routesight_packets_sent_total{agent=~\"$agent\"}, dst)",
         "includeAll": true,
         "multi": true,
         "current": {"selected": true, "text": "All", "value": "$__all"},
@@ -64,13 +64,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "avg by (agent) (routesight:probe_loss_ratio:5m{agent=~\"$agent\", target=~\"$target\"})",
+          "expr": "avg by (agent) (routesight:probe_loss_ratio:5m{agent=~\"$agent\", dst=~\"$target\"})",
           "legendFormat": "source {{agent}} avg loss"
         },
         {
           "refId": "B",
-          "expr": "sum by (agent, outcome) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\", outcome!=\"ok\"}[5m]))",
-          "legendFormat": "fail/s {{agent}} ({{outcome}})"
+          "expr": "clamp_min(sum by (agent) (rate(routesight_packets_sent_total{agent=~\"$agent\", dst=~\"$target\"}[5m])) - sum by (agent) (rate(routesight_replies_received_total{agent=~\"$agent\", dst=~\"$target\"}[5m])), 0)",
+          "legendFormat": "lost/s {{agent}}"
         }
       ]
     },
@@ -86,8 +86,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "avg by (target) (routesight:probe_loss_ratio:5m{agent=~\"$agent\", target=~\"$target\"})",
-          "legendFormat": "target {{target}} avg inbound loss"
+          "expr": "avg by (dst) (routesight:probe_loss_ratio:5m{agent=~\"$agent\", dst=~\"$target\"})",
+          "legendFormat": "dst {{dst}} avg inbound loss"
         }
       ]
     },
@@ -114,7 +114,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(25, routesight:probe_loss_ratio:5m{agent=~\"$agent\", target=~\"$target\"} > 0)",
+          "expr": "topk(25, routesight:probe_loss_ratio:5m{agent=~\"$agent\", dst=~\"$target\"} > 0)",
           "instant": true,
           "format": "table"
         }
@@ -143,7 +143,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(25, routesight:probe_rtt_p95:5m{agent=~\"$agent\", target=~\"$target\"} > 0)",
+          "expr": "topk(25, routesight:probe_rtt_p95:5m{agent=~\"$agent\", dst=~\"$target\"} > 0)",
           "instant": true,
           "format": "table"
         }
@@ -161,7 +161,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (agent) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\"}[5m]))",
+          "expr": "sum by (agent) (rate(routesight_packets_sent_total{agent=~\"$agent\", dst=~\"$target\"}[5m]))",
           "legendFormat": "sent {{agent}}"
         },
         {
@@ -171,7 +171,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum by (agent) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\", outcome=\"ok\"}[5m]))",
+          "expr": "sum by (agent) (rate(routesight_replies_received_total{agent=~\"$agent\", dst=~\"$target\"}[5m]))",
           "legendFormat": "replies {{agent}}"
         }
       ]
@@ -187,8 +187,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (outcome) (rate(routesight_probe_samples_total{agent=~\"$agent\", target=~\"$target\", outcome!=\"ok\"}[5m]))",
-          "legendFormat": "{{outcome}}"
+          "expr": "clamp_min(sum by (probe, family) (rate(routesight_packets_sent_total{agent=~\"$agent\", dst=~\"$target\"}[5m])) - sum by (probe, family) (rate(routesight_replies_received_total{agent=~\"$agent\", dst=~\"$target\"}[5m])), 0)",
+          "legendFormat": "{{probe}} ({{family}})"
         }
       ]
     },

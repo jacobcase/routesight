@@ -53,10 +53,45 @@ func ValidateEndpoint(endpoint string, allowInsecureLoopback bool) error {
 	}
 }
 
-// EncodeRemoteWrite encodes gathered MetricFamilies into a Snappy-compressed
+const (
+	maxChunkSamples = 5000
+	maxChunkRawSize = 512 * 1024 // ~250 KiB after Snappy compression
+)
+
+// EncodeRemoteWrite encodes gathered MetricFamilies into a single Snappy-compressed
 // Prometheus Remote-Write 1.0 WriteRequest, injecting extLabelName=extLabelVal.
 func EncodeRemoteWrite(mfs []*dto.MetricFamily, extLabelName, extLabelVal string, tsMillis int64) []byte {
+	chunks := EncodeRemoteWriteChunks(mfs, extLabelName, extLabelVal, tsMillis, 0, 0)
+	if len(chunks) == 0 {
+		return s2.EncodeSnappy(nil, nil)
+	}
+	return chunks[0]
+}
+
+// EncodeRemoteWriteChunks encodes gathered MetricFamilies into one or more
+// Snappy-compressed WriteRequests bounded by maxSamples and maxRawBytes.
+// When maxSamples <= 0 and maxRawBytes <= 0, emits a single blob.
+func EncodeRemoteWriteChunks(mfs []*dto.MetricFamily, extLabelName, extLabelVal string, tsMillis int64, maxSamples, maxRawBytes int) [][]byte {
+	var chunks [][]byte
 	var buf []byte
+	samplesInChunk := 0
+
+	flush := func() {
+		if len(buf) == 0 {
+			return
+		}
+		chunks = append(chunks, s2.EncodeSnappy(nil, buf))
+		buf = buf[:0]
+		samplesInChunk = 0
+	}
+	emit := func(metricName string, extra []kv, val float64) {
+		buf = appendTimeSeries(buf, metricName, extra, val, tsMillis)
+		samplesInChunk++
+		if (maxSamples > 0 && samplesInChunk >= maxSamples) || (maxRawBytes > 0 && len(buf) >= maxRawBytes) {
+			flush()
+		}
+	}
+
 	for _, mf := range mfs {
 		name := mf.GetName()
 		typ := mf.GetType()
@@ -64,31 +99,40 @@ func EncodeRemoteWrite(mfs []*dto.MetricFamily, extLabelName, extLabelVal string
 			baseLabels := collectLabels(m.GetLabel(), extLabelName, extLabelVal)
 			switch typ {
 			case dto.MetricType_COUNTER:
-				buf = appendTimeSeries(buf, name, baseLabels, m.GetCounter().GetValue(), tsMillis)
+				emit(name, baseLabels, m.GetCounter().GetValue())
 			case dto.MetricType_GAUGE:
-				buf = appendTimeSeries(buf, name, baseLabels, m.GetGauge().GetValue(), tsMillis)
+				emit(name, baseLabels, m.GetGauge().GetValue())
 			case dto.MetricType_UNTYPED:
-				buf = appendTimeSeries(buf, name, baseLabels, m.GetUntyped().GetValue(), tsMillis)
+				emit(name, baseLabels, m.GetUntyped().GetValue())
 			case dto.MetricType_HISTOGRAM:
 				h := m.GetHistogram()
-				buf = appendTimeSeries(buf, name+"_sum", baseLabels, h.GetSampleSum(), tsMillis)
-				buf = appendTimeSeries(buf, name+"_count", baseLabels, float64(h.GetSampleCount()), tsMillis)
-				hasInf := false
-				for _, b := range h.GetBucket() {
-					if math.IsInf(b.GetUpperBound(), 1) {
-						hasInf = true
+				emit(name+"_sum", baseLabels, h.GetSampleSum())
+				emit(name+"_count", baseLabels, float64(h.GetSampleCount()))
+				// Histograms with 0 buckets (histograms: mean) emit _sum/_count only
+				// without a synthetic le="+Inf" bucket (docs/design.md §Histogram buckets).
+				buckets := h.GetBucket()
+				if len(buckets) > 0 {
+					hasInf := false
+					for _, b := range buckets {
+						if math.IsInf(b.GetUpperBound(), 1) {
+							hasInf = true
+						}
+						bLabels := setLabel(baseLabels, "le", formatFloat(b.GetUpperBound()))
+						emit(name+"_bucket", bLabels, float64(b.GetCumulativeCount()))
 					}
-					bLabels := setLabel(baseLabels, "le", formatFloat(b.GetUpperBound()))
-					buf = appendTimeSeries(buf, name+"_bucket", bLabels, float64(b.GetCumulativeCount()), tsMillis)
-				}
-				if !hasInf {
-					infLabels := setLabel(baseLabels, "le", "+Inf")
-					buf = appendTimeSeries(buf, name+"_bucket", infLabels, float64(h.GetSampleCount()), tsMillis)
+					if !hasInf {
+						infLabels := setLabel(baseLabels, "le", "+Inf")
+						emit(name+"_bucket", infLabels, float64(h.GetSampleCount()))
+					}
 				}
 			}
 		}
 	}
-	return s2.EncodeSnappy(nil, buf)
+	flush()
+	if len(chunks) == 0 {
+		chunks = append(chunks, s2.EncodeSnappy(nil, nil))
+	}
+	return chunks
 }
 
 // EncodeShutdownSentinel builds a minimal (<2 KiB) WriteRequest setting routesight_shutting_down = 1.
@@ -187,6 +231,7 @@ type PushConfig struct {
 	Client        *http.Client
 	AuthHeader    func() string
 	Logger        *slog.Logger
+	FailuresTotal *prometheus.CounterVec // optional pre-registered routesight_metrics_push_failures_total
 }
 
 // Pusher snapshots a Registry and pushes Snappy-compressed remote-write 1.0 blobs
@@ -212,17 +257,29 @@ func NewPusher(reg *prometheus.Registry, cfg PushConfig) *Pusher {
 		cfg.BufferCap = 8
 	}
 	if cfg.Client == nil {
-		cfg.Client = &http.Client{
-			Transport: &http.Transport{
-				MaxIdleConnsPerHost:   2,
-				IdleConnTimeout:       30 * time.Second,
-				TLSHandshakeTimeout:   10 * time.Second,
-				ResponseHeaderTimeout: 30 * time.Second,
-			},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		// Only construct a plain loopback HTTP client for http://; fail closed on https://
+		// so system root CAs are never silently used.
+		if strings.HasPrefix(strings.ToLower(cfg.Endpoint), "http://") {
+			cfg.Client = &http.Client{
+				Transport: &http.Transport{
+					MaxIdleConnsPerHost:   2,
+					IdleConnTimeout:       30 * time.Second,
+					TLSHandshakeTimeout:   10 * time.Second,
+					ResponseHeaderTimeout: 30 * time.Second,
+				},
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					return http.ErrUseLastResponse
+				},
+			}
 		}
+	}
+	failures := cfg.FailuresTotal
+	if failures == nil {
+		failures = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "routesight_metrics_push_failures_total",
+			Help: "Failed metrics push attempts by reason.",
+		}, []string{"reason"})
+		reg.MustRegister(failures)
 	}
 	p := &Pusher{
 		reg: reg,
@@ -235,12 +292,9 @@ func NewPusher(reg *prometheus.Registry, cfg PushConfig) *Pusher {
 			Name: "routesight_metrics_push_dropped_total",
 			Help: "Blobs evicted from the push ring buffer.",
 		}),
-		FailuresTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "routesight_metrics_push_failures_total",
-			Help: "Failed metrics push attempts by reason.",
-		}, []string{"reason"}),
+		FailuresTotal: failures,
 	}
-	reg.MustRegister(p.BufferedGauge, p.DroppedTotal, p.FailuresTotal)
+	reg.MustRegister(p.BufferedGauge, p.DroppedTotal)
 	return p
 }
 
@@ -266,9 +320,9 @@ func (p *Pusher) PushOnce(ctx context.Context) error {
 		reqTimeout = time.Second
 	}
 
-	// Capture the current snapshot up front so even if draining older ring blobs
-	// fails transiently, the current scrape interval is still preserved in the ring.
-	curBlob, snapErr := p.snapshotBlob()
+	// Capture chunked current snapshot up front so even if draining older ring
+	// blobs fails transiently, the current scrape interval is preserved in the ring.
+	curBlobs, snapErr := p.snapshotBlobs()
 
 	// Drain up to 2 buffered blobs oldest-first.
 	for drained := 0; drained < 2; drained++ {
@@ -296,8 +350,10 @@ func (p *Pusher) PushOnce(ctx context.Context) error {
 				p.mu.Unlock()
 				continue
 			}
-			if snapErr == nil && curBlob != nil {
-				p.enqueueRing(curBlob)
+			if snapErr == nil {
+				for _, b := range curBlobs {
+					p.enqueueRing(b)
+				}
 			}
 			return err
 		}
@@ -313,14 +369,18 @@ func (p *Pusher) PushOnce(ctx context.Context) error {
 	if snapErr != nil {
 		return snapErr
 	}
-	pctx, cancel := context.WithTimeout(ctx, reqTimeout)
-	err := p.postBlob(pctx, curBlob)
-	cancel()
-	if err != nil {
-		if !errors.Is(err, errPermanent4xx) {
-			p.enqueueRing(curBlob)
+	for i, blob := range curBlobs {
+		pctx, cancel := context.WithTimeout(ctx, reqTimeout)
+		err := p.postBlob(pctx, blob)
+		cancel()
+		if err != nil {
+			if !errors.Is(err, errPermanent4xx) {
+				for _, rem := range curBlobs[i:] {
+					p.enqueueRing(rem)
+				}
+			}
+			return err
 		}
-		return err
 	}
 	return nil
 }
@@ -338,8 +398,13 @@ func (p *Pusher) PushFinalShutdown(ctx context.Context) {
 	p.mu.Unlock()
 	sentinel := EncodeShutdownSentinel(extK, extV, time.Now().UnixMilli())
 	_ = p.postBlob(ctx, sentinel)
-	if blob, err := p.snapshotBlob(); err == nil {
-		_ = p.postBlob(ctx, blob)
+	if blobs, err := p.snapshotBlobs(); err == nil {
+		for _, blob := range blobs {
+			if ctx.Err() != nil {
+				return
+			}
+			_ = p.postBlob(ctx, blob)
+		}
 	}
 	p.mu.Lock()
 	rem := append([][]byte(nil), p.ring...)
@@ -354,7 +419,7 @@ func (p *Pusher) PushFinalShutdown(ctx context.Context) {
 	}
 }
 
-func (p *Pusher) snapshotBlob() ([]byte, error) {
+func (p *Pusher) snapshotBlobs() ([][]byte, error) {
 	mfs, err := p.reg.Gather()
 	if err != nil {
 		return nil, err
@@ -362,7 +427,7 @@ func (p *Pusher) snapshotBlob() ([]byte, error) {
 	p.mu.Lock()
 	extK, extV := p.cfg.ExtLabelName, p.cfg.ExtLabelValue
 	p.mu.Unlock()
-	return EncodeRemoteWrite(mfs, extK, extV, time.Now().UnixMilli()), nil
+	return EncodeRemoteWriteChunks(mfs, extK, extV, time.Now().UnixMilli(), maxChunkSamples, maxChunkRawSize), nil
 }
 
 func (p *Pusher) enqueueRing(blob []byte) {
@@ -378,6 +443,10 @@ func (p *Pusher) enqueueRing(blob []byte) {
 }
 
 func (p *Pusher) postBlob(ctx context.Context, blob []byte) error {
+	if p.cfg.Client == nil {
+		p.FailuresTotal.WithLabelValues("config_load").Inc()
+		return errors.New("metrics push client not configured (HTTPS requires dedicated TLS trust bundle)")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.cfg.Endpoint, bytes.NewReader(blob))
 	if err != nil {
 		p.FailuresTotal.WithLabelValues("other").Inc()

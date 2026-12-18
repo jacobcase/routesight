@@ -45,7 +45,7 @@ func NewRotatingWriter(opts RotatingOptions) (*RotatingWriter, error) {
 	}
 	maxBackups := opts.MaxBackups
 	if maxBackups <= 0 {
-		maxBackups = 5
+		maxBackups = 4
 	}
 	if err := os.MkdirAll(filepath.Dir(opts.Path), 0o700); err != nil {
 		return nil, err

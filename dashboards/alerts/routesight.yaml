@@ -14,28 +14,29 @@ groups:
           )
       - record: routesight:probe_loss_ratio:5m
         expr: |
-          (
-            sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total{outcome!="ok"}[5m]))
-            or
-            (0 * sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[5m])))
+          clamp_min(
+            1 - (
+              sum by (agent, src, dst, probe, family) (rate(routesight_replies_received_total[5m]))
+              /
+              clamp_min(sum by (agent, src, dst, probe, family) (rate(routesight_packets_sent_total[5m])), 1e-9)
+            ),
+            0
           )
-          /
-          clamp_min(sum by (agent, test_set, probe, target) (rate(routesight_probe_samples_total[5m])), 1e-9)
       - record: routesight:probe_rtt_p95:5m
         expr: |
-          histogram_quantile(0.95, sum by (le, agent, test_set, probe, target) (rate(routesight_probe_rtt_seconds_bucket[5m])))
+          histogram_quantile(0.95, sum by (le, agent, src, dst, probe, family) (rate(routesight_rtt_seconds_bucket[5m])))
 
   - name: routesight.cp.consensus
     rules:
       - alert: RouteSightCPNoLeader
-        expr: max(routesight_cp_is_leader) == 0
+        expr: max(routesight_cp_raft_leader) == 0
         for: 30s
         labels: {severity: critical}
         annotations:
           summary: "RouteSight Control Plane has no Raft leader"
           runbook: "docs/runbook.md#cp-no-leader"
-          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_is_leader&g0.range_input=1h"
-          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22routesight-cp%22%20AND%20stream%3A%3D%22audit%22"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_cp_raft_leader&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22audit%22"
       - alert: RouteSightCPSafeMode
         expr: routesight_cp_safe_mode == 1
         for: 1m
@@ -78,13 +79,13 @@ groups:
           runbook: "docs/runbook.md#cp-rebuild"
           vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight_master_key_load_failures_total%7Breason%3D%22key_mismatch%22%7D&g0.range_input=1h"
       - alert: RouteSightAuditWriteErrors
-        expr: increase(routesight_audit_write_errors_total[5m]) > 0
+        expr: increase(routesight_audit_emit_failures_total[5m]) > 0
         labels: {severity: critical}
         annotations:
           summary: "Control Plane audit log write failures on {{ $labels.node }}"
           runbook: "docs/runbook.md#audit-write-errors"
-          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_audit_write_errors_total%5B5m%5D)&g0.range_input=1h"
-          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22routesight-cp%22%20AND%20stream%3A%3D%22audit%22"
+          vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=rate(routesight_audit_emit_failures_total%5B5m%5D)&g0.range_input=1h"
+          vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22audit%22"
       - alert: RouteSightAuthzDeniedSpike
         expr: sum by (node) (rate(routesight_cp_authz_denied_total[5m])) > 5
         for: 2m
@@ -204,11 +205,11 @@ groups:
         expr: |
           (routesight:probe_loss_ratio:5m > 0.05)
           unless on(agent) max by (agent) (routesight:restart_grace{agent!=""})
-          unless on(target) label_replace(max by (agent) (routesight:restart_grace{agent!=""}), "target", "$1", "agent", "(.*)")
+          unless on(dst) label_replace(max by (agent) (routesight:restart_grace{agent!=""}), "dst", "$1", "agent", "(.*)")
         for: 2m
         labels: {severity: critical}
         annotations:
-          summary: "High packet loss (>5%) on {{ $labels.agent }} -> {{ $labels.target }} ({{ $labels.probe }})"
+          summary: "High packet loss (>5%) on {{ $labels.src }} -> {{ $labels.dst }} ({{ $labels.probe }})"
           runbook: "docs/runbook.md#probe-high-loss"
           vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight%3Aprobe_loss_ratio%3A5m%20%3E%200.05&g0.range_input=1h"
           vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22trigger_fire%22%2C%20%22probe%3Apath_trace%22%2C%20%22probe%3Apath_hop%22)"
@@ -216,11 +217,11 @@ groups:
         expr: |
           (routesight:probe_rtt_p95:5m > 0.25)
           unless on(agent) max by (agent) (routesight:restart_grace{agent!=""})
-          unless on(target) label_replace(max by (agent) (routesight:restart_grace{agent!=""}), "target", "$1", "agent", "(.*)")
+          unless on(dst) label_replace(max by (agent) (routesight:restart_grace{agent!=""}), "dst", "$1", "agent", "(.*)")
         for: 5m
         labels: {severity: warning}
         annotations:
-          summary: "Elevated p95 RTT (>250ms) on {{ $labels.agent }} -> {{ $labels.target }}"
+          summary: "Elevated p95 RTT (>250ms) on {{ $labels.src }} -> {{ $labels.dst }}"
           runbook: "docs/runbook.md#probe-latency-degraded"
           vmui_url: "http://127.0.0.1:8428/vmui/#/?g0.expr=routesight%3Aprobe_rtt_p95%3A5m%20%3E%200.25&g0.range_input=1h"
           vlui_url: "http://127.0.0.1:9428/select/vmui/#/?query=service%3A%3D%22events%22%20AND%20event_type%3Ain(%22probe%3Apmtud_sweep%22%2C%20%22probe%3Aowd_rebase%22)"
