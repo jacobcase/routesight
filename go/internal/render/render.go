@@ -69,6 +69,8 @@ func isUnsafeRune(r rune) bool {
 		return true
 	}
 	switch {
+	case r == 0x061c: // Arabic letter mark (bidi)
+		return true
 	case r == 0xfeff: // BOM
 		return true
 	case r >= 0x200b && r <= 0x200f: // zero-width & LRM/RLM

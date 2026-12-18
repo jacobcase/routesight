@@ -49,6 +49,7 @@ type cacheEntry struct {
 	lastErr    string
 	backoff    time.Duration
 	nextRetry  time.Time
+	lastAccess time.Time
 }
 
 // Cache is a TTL-aware, singleflight-deduplicated, concurrency-bounded DNS cache.
@@ -92,12 +93,18 @@ func (c *Cache) Resolve(ctx context.Context, name string, ipv6 bool) ([]netip.Ad
 		return nil, nil
 	}
 
+	rooted := strings.HasSuffix(name, ".")
 	key := CacheKey{Name: strings.ToLower(strings.TrimSuffix(name, ".")), IPv6: ipv6}
+	queryName := key.Name
+	if rooted {
+		queryName = key.Name + "."
+	}
 	now := c.now()
 
 	c.mu.Lock()
 	e, ok := c.entries[key]
 	if ok {
+		e.lastAccess = now
 		if now.Before(e.expiresAt) {
 			addrs := append([]netip.Addr(nil), e.addrs...)
 			neg := e.negative
@@ -117,7 +124,7 @@ func (c *Cache) Resolve(ctx context.Context, name string, ipv6 bool) ([]netip.Ad
 					}()
 					rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
-					_, _ = c.refresh(rctx, key)
+					_, _ = c.refresh(rctx, key, queryName)
 				}()
 			}
 			if neg {
@@ -137,7 +144,7 @@ func (c *Cache) Resolve(ctx context.Context, name string, ipv6 bool) ([]netip.Ad
 	}
 	c.mu.Unlock()
 
-	return c.refresh(ctx, key)
+	return c.refresh(ctx, key, queryName)
 }
 
 type backoffErr struct{ msg string }
@@ -154,7 +161,7 @@ type zonedErr struct{}
 
 func (*zonedErr) Error() string { return "zoned IPv6 address not permitted" }
 
-func (c *Cache) refresh(ctx context.Context, key CacheKey) ([]netip.Addr, error) {
+func (c *Cache) refresh(ctx context.Context, key CacheKey, queryName string) ([]netip.Addr, error) {
 	sfKey := key.Name + "|v4"
 	if key.IPv6 {
 		sfKey = key.Name + "|v6"
@@ -169,17 +176,36 @@ func (c *Cache) refresh(ctx context.Context, key CacheKey) ([]netip.Addr, error)
 			return nil, qctx.Err()
 		}
 
-		res, err := c.resolver.Query(qctx, key.Name, key.IPv6, c.opts)
+		res, err := c.resolver.Query(qctx, queryName, key.IPv6, c.opts)
 		now := c.now()
 
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		// Bound cache growth by pruning expired entries when large.
-		if len(c.entries) > 4096 {
+		// Bound cache growth: prune expired entries first, then LRU-evict oldest live entries past 4096.
+		if len(c.entries) >= 4096 {
 			for k, ent := range c.entries {
 				if !now.Before(ent.expiresAt) && !now.Before(ent.nextRetry) && !ent.refreshing {
 					delete(c.entries, k)
 				}
+			}
+			for len(c.entries) >= 4096 {
+				var oldestKey CacheKey
+				var oldestTime time.Time
+				found := false
+				for k, ent := range c.entries {
+					if ent.refreshing || k == key {
+						continue
+					}
+					if !found || ent.lastAccess.Before(oldestTime) {
+						oldestKey = k
+						oldestTime = ent.lastAccess
+						found = true
+					}
+				}
+				if !found {
+					break
+				}
+				delete(c.entries, oldestKey)
 			}
 		}
 		e := c.entries[key]
@@ -187,6 +213,7 @@ func (c *Cache) refresh(ctx context.Context, key CacheKey) ([]netip.Addr, error)
 			e = &cacheEntry{}
 			c.entries[key] = e
 		}
+		e.lastAccess = now
 		if err != nil {
 			// Transient error: never negatively cache; clear if expired (fail-closed), exponential backoff 1s..30s.
 			e.lastErr = err.Error()

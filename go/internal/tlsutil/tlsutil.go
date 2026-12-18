@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -417,14 +418,19 @@ func Cluster(clusterCert *ReloadingCert, bundle *ReloadingTrustBundle, verifyIde
 				intermediates.AddCert(ic)
 			}
 			leaf := cs.PeerCertificates[0]
-			opts := x509.VerifyOptions{
-				Roots:         pool,
-				Intermediates: intermediates,
-				CurrentTime:   time.Now(),
-				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-			}
-			if _, err := leaf.Verify(opts); err != nil {
-				return fmt.Errorf("cluster peer cert verification failed: %w", err)
+			now := time.Now()
+			// Verify BOTH ServerAuth and ClientAuth EKUs explicitly (passing both in a
+			// single VerifyOptions.KeyUsages slice uses OR semantics in Go's crypto/x509).
+			for _, ku := range []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth} {
+				opts := x509.VerifyOptions{
+					Roots:         pool,
+					Intermediates: intermediates,
+					CurrentTime:   now,
+					KeyUsages:     []x509.ExtKeyUsage{ku},
+				}
+				if _, err := leaf.Verify(opts); err != nil {
+					return fmt.Errorf("cluster peer cert verification failed (eku=%d): %w", ku, err)
+				}
 			}
 			if verifyIdentity != nil {
 				return verifyIdentity(leaf)
@@ -459,15 +465,64 @@ func VerifyClusterIdentityHostname(leaf *x509.Certificate, identity string) erro
 	return nil
 }
 
+// OutboundReloading builds a TLS 1.3 client *tls.Config backed by a live
+// ReloadingTrustBundle so rotated CAs take effect on new connections without
+// restarting or re-dialing with a stale CertPool. Never falls back to system roots.
+func OutboundReloading(bundle *ReloadingTrustBundle, clientCert *ReloadingCert, serverName string) (*tls.Config, error) {
+	if bundle == nil {
+		return nil, errors.New("outbound TLS requires pinned trust_bundle (system roots forbidden)")
+	}
+	cfg := &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, //nolint:gosec // G402: full X.509 chain + hostname verification runs unconditionally in VerifyConnection against the live ReloadingTrustBundle.
+		ServerName:         serverName,
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("server presented no certificate")
+			}
+			pool := bundle.Pool()
+			if pool == nil {
+				return errors.New("outbound trust bundle empty")
+			}
+			intermediates := x509.NewCertPool()
+			for _, ic := range cs.PeerCertificates[1:] {
+				intermediates.AddCert(ic)
+			}
+			verifyName := serverName
+			if verifyName == "" {
+				verifyName = cs.ServerName
+			}
+			opts := x509.VerifyOptions{
+				DNSName:       verifyName,
+				Roots:         pool,
+				Intermediates: intermediates,
+				CurrentTime:   time.Now(),
+				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			}
+			if _, err := cs.PeerCertificates[0].Verify(opts); err != nil {
+				return fmt.Errorf("server certificate verification failed: %w", err)
+			}
+			return nil
+		},
+	}
+	if clientCert != nil {
+		cfg.GetClientCertificate = clientCert.GetClientCertificate
+	}
+	return cfg, nil
+}
+
 // ProbeTLSConfig returns a TLS 1.3 client configuration for Probe 3 (TCP+TLS),
-// cloning base when provided and applying serverName. Confines all tls.Config
-// construction inside internal/tlsutil.
+// cloning base when provided and applying serverName. Fails closed with an empty
+// root pool (never system CAs) when base is nil.
 func ProbeTLSConfig(base *tls.Config, serverName string) *tls.Config {
 	if base != nil {
 		c := base.Clone()
 		c.InsecureSkipVerify = false
 		if c.MinVersion < tls.VersionTLS13 {
 			c.MinVersion = tls.VersionTLS13
+		}
+		if c.RootCAs == nil {
+			c.RootCAs = x509.NewCertPool()
 		}
 		if serverName != "" {
 			c.ServerName = serverName
@@ -476,8 +531,137 @@ func ProbeTLSConfig(base *tls.Config, serverName string) *tls.Config {
 	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
+		RootCAs:    x509.NewCertPool(),
 		ServerName: serverName,
 	}
+}
+
+// CheckNotSameFile verifies candidatePath does not resolve to the same underlying
+// file as any forbiddenPath (cross-role key isolation per security-spec.md §mTLS).
+func CheckNotSameFile(candidatePath string, forbiddenPaths []string) error {
+	if candidatePath == "" || len(forbiddenPaths) == 0 {
+		return nil
+	}
+	candInfo, err := os.Stat(candidatePath)
+	if err != nil {
+		return err
+	}
+	for _, fp := range forbiddenPaths {
+		if fp == "" {
+			continue
+		}
+		fInfo, ferr := os.Stat(fp)
+		if ferr != nil {
+			continue
+		}
+		if os.SameFile(candInfo, fInfo) {
+			return fmt.Errorf("cross-role key isolation violation: %s matches forbidden daemon credential file %s", candidatePath, fp)
+		}
+	}
+	return nil
+}
+
+// ProbeTLSConfigFromOption builds a Probe 3 client *tls.Config from a Named TLS Option's
+// CA bundle PEM and optional agent-local client cert/key paths (enforcing cross-role os.SameFile isolation).
+func ProbeTLSConfigFromOption(caPEM []byte, certPath, keyPath, serverName string, forbiddenPaths []string) (*tls.Config, error) {
+	if len(caPEM) == 0 {
+		return nil, errors.New("probe3 TLS requires a Named TLS Option CA bundle (system CA fallback forbidden)")
+	}
+	certs, err := ParseStrictCertBundlePEM(caPEM)
+	if err != nil {
+		return nil, fmt.Errorf("parse Named TLS Option CA bundle: %w", err)
+	}
+	pool := x509.NewCertPool()
+	for _, c := range certs {
+		pool.AddCert(c)
+	}
+	cfg := &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: false,
+		RootCAs:            pool,
+		ServerName:         serverName,
+	}
+	if certPath != "" || keyPath != "" {
+		if certPath == "" || keyPath == "" {
+			return nil, errors.New("probe3 mTLS requires both cert_path and key_path")
+		}
+		if err := CheckNotSameFile(certPath, forbiddenPaths); err != nil {
+			return nil, err
+		}
+		if err := CheckNotSameFile(keyPath, forbiddenPaths); err != nil {
+			return nil, err
+		}
+		rc, err := NewReloadingCert(certPath, keyPath, "", nil, nil)
+		if err != nil {
+			return nil, fmt.Errorf("load probe3 client identity: %w", err)
+		}
+		cfg.GetClientCertificate = rc.GetClientCertificate
+	}
+	return cfg, nil
+}
+
+// ProbeListenerTLSConfigFromOption builds a Probe 3 TCP listener server *tls.Config
+// from a Named TLS Option's agent-local cert/key and optional client CA bundle PEM.
+func ProbeListenerTLSConfigFromOption(caPEM []byte, certPath, keyPath string, forbiddenPaths []string) (*tls.Config, error) {
+	if certPath == "" || keyPath == "" {
+		return nil, errors.New("probe3 TLS listener requires cert_path and key_path")
+	}
+	if err := CheckNotSameFile(certPath, forbiddenPaths); err != nil {
+		return nil, err
+	}
+	if err := CheckNotSameFile(keyPath, forbiddenPaths); err != nil {
+		return nil, err
+	}
+	rc, err := NewReloadingCert(certPath, keyPath, "", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("load probe3 listener identity: %w", err)
+	}
+	cfg := &tls.Config{
+		MinVersion:             tls.VersionTLS13,
+		SessionTicketsDisabled: true,
+		GetCertificate:         rc.GetCertificate,
+	}
+	if len(caPEM) > 0 {
+		certs, err := ParseStrictCertBundlePEM(caPEM)
+		if err != nil {
+			return nil, fmt.Errorf("parse probe3 listener CA bundle: %w", err)
+		}
+		pool := x509.NewCertPool()
+		for _, c := range certs {
+			pool.AddCert(c)
+		}
+		cfg.ClientCAs = pool
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	return cfg, nil
+}
+
+// ParseStrictCertBundlePEM parses a PEM bundle requiring >= 1 CERTIFICATE block and no other block types.
+func ParseStrictCertBundlePEM(pemData []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
+	rest := pemData
+	for {
+		blk, next := pem.Decode(rest)
+		if blk == nil {
+			if len(strings.TrimSpace(string(rest))) > 0 {
+				return nil, errors.New("trailing non-PEM data in certificate bundle")
+			}
+			break
+		}
+		rest = next
+		if blk.Type != "CERTIFICATE" {
+			return nil, fmt.Errorf("unexpected PEM block type %q (only CERTIFICATE allowed)", blk.Type)
+		}
+		c, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("parse x509 certificate: %w", err)
+		}
+		certs = append(certs, c)
+	}
+	if len(certs) == 0 {
+		return nil, errors.New("certificate bundle contains no CERTIFICATE blocks")
+	}
+	return certs, nil
 }
 
 // HTTPClient builds a TLS 1.3 *http.Client honoring a reloading trust bundle
